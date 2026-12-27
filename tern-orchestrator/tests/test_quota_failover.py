@@ -48,7 +48,7 @@ def test_parse_stencil_quota_and_read_opencode_spend(tmp_path):
     assert spent["available"] is False and spent["quota_exhausted"] is True
 
 
-def test_handoff_writer_order_stencil_then_opencode_then_glimmer_high(monkeypatch, tmp_path):
+def test_handoff_writer_order_opencode_then_stencil_then_glimmer_high(monkeypatch, tmp_path):
     monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
     calls = []
 
@@ -65,19 +65,19 @@ def test_handoff_writer_order_stencil_then_opencode_then_glimmer_high(monkeypatc
     monkeypatch.setattr(handoff_writer, "_run_omp_writer", fake_writer)
     monkeypatch.setattr(handoff_writer, "ensure_glimmer", lambda: not fail_flags.get("glimmer_down"))
 
-    # 1. Stencil available -> uses stencil equivalent model first
+    # 1. Both available -> OpenCode writes it, and the pass is left alone
     fail_flags = {}
     subs = {"stencil": {"available": True}, "opencode": {"available": True}}
     text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs, exe=["omp"])
+    assert writer == "opencode:opencode-zen/gemini-4-neon"
+    assert calls == [("opencode-zen/gemini-4-neon", "medium")]
+
+    # 2. OpenCode budget spent -> falls through to the pass
+    calls.clear()
+    subs2 = {"stencil": {"available": True}, "opencode": {"available": False}}
+    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs2, exe=["omp"])
     assert writer == "stencil:stencil/google/gemini-4-neon"
     assert calls[-1] == ("stencil/google/gemini-4-neon", "medium")
-
-    # 2. Stencil exhausted -> falls through to opencode equivalent model
-    calls.clear()
-    subs2 = {"stencil": {"available": False}, "opencode": {"available": True}}
-    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs2, exe=["omp"])
-    assert writer == "opencode:opencode-zen/gemini-4-neon"
-    assert calls[-1] == ("opencode-zen/gemini-4-neon", "medium")
 
     # 3. Stencil & opencode exhausted -> falls through to local Glimmer at high thinking
     calls.clear()
@@ -121,6 +121,50 @@ def test_delegate_spawn_auto_reroutes_exhausted_provider_to_omp(monkeypatch):
     (args, kwargs) = started[0]
     assert args[0] == "omp" and args[3] == "stencil/google/gemini-4-neon"
     assert kwargs["rerouted_from"] == "agy"
+
+
+@pytest.mark.parametrize("used, free", [(0.499, True), (0.5, False), (1.0, False)])
+def test_helpers_leave_the_second_half_of_the_pass_to_the_owner(monkeypatch, used, free):
+    monkeypatch.setitem(panel.OVERFLOW, "stencil_week_max", 50.0)
+    monkeypatch.setattr(handoff_writer, "read_opencode_spend", lambda **kw: None)
+
+    def usage(resets):
+        return json.dumps({"reports": [{"provider": "stencil", "limits": [
+            {"window": {"id": "5h", "resetsAt": resets}, "amount": {"usedFraction": 0.9}},
+            {"window": {"id": "7d", "resetsAt": resets}, "amount": {"usedFraction": used}},
+        ]}]})
+
+    sub = handoff_writer.omp_subscriptions(["omp"], stencil_raw=usage(9_000_000_000_000))["stencil"]
+    assert sub["available"] is free and sub["quota_exhausted"] is not free
+    if used == 0.5:
+        assert "helpers stop at 50%" in sub["problem"]
+    # A week that has already ended no longer counts.
+    assert handoff_writer.omp_subscriptions(["omp"], stencil_raw=usage(1_000))["stencil"]["available"]
+
+
+@pytest.mark.parametrize("asked", [
+    {"provider": "agy", "model": "gemini-4-neon"},  # overflow: agy and the pass are both out
+    {"provider": "omp", "model": "opencode-zen/claude-opus-5-6"},  # named outright
+])
+def test_a_new_helper_on_opencode_needs_the_owners_yes(monkeypatch, asked):
+    started = []
+    monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
+    monkeypatch.setattr(jobs, "spawn", lambda *a, **kw: started.append(a) or "omp-123456")
+    monkeypatch.setattr(server, "_started", lambda jid, compact: {"delegate_id": jid, "status": "starting"})
+    states = {
+        "agy": {"available": False, "quota_exhausted": True, "problem": "quota exhausted: 7d 100% used"},
+        "omp": {"available": False, "quota_exhausted": True, "subscriptions": {
+            "stencil": {"available": False, "quota_exhausted": True},
+            "opencode": {"available": True, "quota_exhausted": False},
+        }},
+    }
+    monkeypatch.setattr(server, "_describe", lambda p: states[p.name])
+    ask = {**asked, "prompt": "hi", "cwd": "C:/x"}
+    (is_err, body), = call(("delegate_spawn", ask))
+    assert is_err and "costs the owner money" in str(body) and not started
+    (is_err, body), = call(("delegate_spawn", {**ask, "confirm_spend": True}))
+    assert not is_err, body
+    assert started[0][0] == "omp" and started[0][3].startswith("opencode-zen/")
 
 
 def test_chat_handoff_auto_reroutes_exhausted_slot_to_omp(monkeypatch, tmp_path):
@@ -250,7 +294,7 @@ def test_cli_reroute_delegate_and_chat(monkeypatch, tmp_path, repo, capsys):
         "model": "gemini-4-neon",
         "effort": "high",
         "access": "write",
-        "label": "Judge Pulsar",
+        "label": "Judge parser",
         "cwd": str(repo),
         "worktree": None,
         "git": None,
@@ -261,7 +305,7 @@ def test_cli_reroute_delegate_and_chat(monkeypatch, tmp_path, repo, capsys):
         "pane": 77,
     }
     (job_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
-    (turn1 / "prompt.md").write_text("Review pulsar beam", encoding="utf-8")
+    (turn1 / "prompt.md").write_text("Review the parser", encoding="utf-8")
     (turn1 / "spec.json").write_text(json.dumps({"started_at": 100.0}), encoding="utf-8")
     (turn1 / "result.json").write_text(
         json.dumps({"status": "failed", "error": "Individual quota reached", "stderr": ""}),

@@ -17,10 +17,18 @@ retired = [
 session_max = 95
 week_max = 97
 
-# Mid-job quota handoff writer fallback chain: equivalent model on omp pass (stencil),
-# then OpenCode Console (opencode), then local Glimmer at high thinking ($0).
+# When a subscription runs out, helpers may overflow to the omp pass (stencil) or to prepaid
+# OpenCode. `stencil_week_max`: they leave the pass alone once this much of its week is used, so
+# the rest stays the owner's. `confirm_spend`: starting a helper there costs money, so ask first.
+# Handoffs (a note, a moved chat, a job that ran out halfway) may use OpenCode without asking.
+[overflow]
+stencil_week_max = 50
+confirm_spend = ["opencode"]
+
+# Who writes a handoff note: the equivalent model on OpenCode Console (opencode), then on the omp
+# pass (stencil), then local Glimmer at high thinking ($0).
 [handoff]
-order = ["stencil", "opencode", "glimmer"]
+order = ["opencode", "stencil", "glimmer"]
 glimmer_model = "llama.cpp/muse-glimmer-30b"
 glimmer_effort = "high"
 

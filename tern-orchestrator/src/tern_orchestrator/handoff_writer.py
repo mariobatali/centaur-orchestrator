@@ -4,8 +4,8 @@ When a delegate or lead chat hits quota max, this module:
   1. Probes `omp pass` (`stencil`) and OpenCode Console (`opencode`, respecting the Tern plugin's
      `opencode.json` spend budget and `~/.omp/stats.db`).
   2. Builds a bounded handoff note from the original brief, partial logs, and live worktree git diff.
-  3. Authors the handoff in the exact configured fallback order:
-        equivalent model on omp pass (`stencil`) -> OpenCode (`opencode`) -> local Glimmer (`high`)
+  3. Authors the handoff in the order `[handoff]` in routes.toml sets:
+        equivalent model on OpenCode (`opencode`) -> omp pass (`stencil`) -> local Glimmer (`high`)
      falling back to a deterministic markdown summary if no LLM writer is reachable.
 """
 
@@ -244,6 +244,14 @@ def omp_subscriptions(
 
     subs: dict[str, dict[str, Any]] = {}
     if (st_quota := parse_stencil_quota(stencil_raw)) is not None:
+        cap = float(panel.OVERFLOW["stencil_week_max"])
+        week = next(
+            (w for w in st_quota["windows"] if w["label"] == "7d" and not w["expired"]), None
+        )
+        if not st_quota["exhausted"] and week and week["used_percent"] >= cap:
+            # Not empty: the rest of the week is kept for the owner's own chats.
+            kept = f"7d {week['used_percent']:g}% used, helpers stop at {cap:g}%"
+            st_quota = {**st_quota, "exhausted": True, "exhausted_reason": kept}
         exhausted = bool(st_quota.get("exhausted"))
         reason = st_quota.get("exhausted_reason") or st_quota.get("summary")
         subs["stencil"] = {
@@ -463,7 +471,7 @@ def write_handoff(
     skip_subscriptions: set[str] | tuple[str, ...] = (),
     timeout_s: float = HANDOFF_TIMEOUT_S,
 ) -> tuple[str, str]:
-    """Generate a handoff note via `stencil -> opencode -> glimmer (high) -> deterministic`.
+    """Generate a handoff note in the order `[handoff]` in routes.toml sets, then `deterministic`.
 
     Returns `(handoff_markdown, writer_label)`.
     """
@@ -477,7 +485,7 @@ def write_handoff(
         subs = omp_subscriptions(exe)
     skip = {s.lower() for s in skip_subscriptions}
     handoff_cfg = panel.HANDOFF
-    order = handoff_cfg.get("order") or ("stencil", "opencode", "glimmer")
+    order = handoff_cfg.get("order") or ("opencode", "stencil", "glimmer")
     glimmer_model = str(handoff_cfg.get("glimmer_model") or "llama.cpp/muse-glimmer-30b")
     glimmer_effort = str(handoff_cfg.get("glimmer_effort") or "high")
 

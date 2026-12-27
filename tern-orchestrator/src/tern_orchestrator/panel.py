@@ -16,10 +16,12 @@ DEFAULT_SLOTS = {"claude": "opus", "codex": "astra", "agy": "helium", "omp": "he
 FALLBACK_MODELS = {"claude": "opus"}
 FALLBACK_CONFIRM_EFFORTS = {"claude": ("xhigh", "max"), "codex": ("xhigh", "max", "ultra")}
 DEFAULT_HANDOFF: dict[str, Any] = {
-    "order": ("stencil", "opencode", "glimmer"),
+    "order": ("opencode", "stencil", "glimmer"),
     "glimmer_model": "llama.cpp/muse-glimmer-30b",
     "glimmer_effort": "high",
 }
+# Used when the registry can't be read, so it errs towards not spending.
+DEFAULT_OVERFLOW: dict[str, Any] = {"stencil_week_max": 50.0, "confirm_spend": ("opencode",)}
 
 
 def main_checkout(root: Path) -> tuple[Path, ...]:
@@ -140,6 +142,22 @@ def load_handoff(path: Path | None = None) -> dict[str, Any]:
     }
 
 
+def load_overflow(path: Path | None = None) -> dict[str, Any]:
+    """How much of the omp pass helpers may use, and which overflow the owner must approve first."""
+    raw = _load_doc(path).get("overflow")
+    raw = raw if isinstance(raw, dict) else {}
+    cap = raw.get("stencil_week_max")
+    ask = raw.get("confirm_spend")
+    return {
+        "stencil_week_max": float(cap)
+        if isinstance(cap, (int, float)) and not isinstance(cap, bool)
+        else DEFAULT_OVERFLOW["stencil_week_max"],
+        "confirm_spend": tuple(str(x).lower() for x in ask)
+        if isinstance(ask, list)
+        else DEFAULT_OVERFLOW["confirm_spend"],
+    }
+
+
 def load_confirm_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]:
     """{provider: efforts the owner must approve first}, or the fallback when the registry can't be read."""
     doc = _load_doc(path)
@@ -161,6 +179,7 @@ def load_confirm_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]
 SLOTS = load_slots()
 FALLBACKS = load_fallbacks()
 HANDOFF = load_handoff()
+OVERFLOW = load_overflow()
 CONFIRM_EFFORTS = load_confirm_efforts()
 
 

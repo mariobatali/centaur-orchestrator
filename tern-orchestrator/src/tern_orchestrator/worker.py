@@ -373,7 +373,7 @@ def run(
             parsed["usage"] = _add(first["usage"], parsed["usage"])
             errors += "\n" + read("stderr-2.log")
     # Mid-job quota failover: if the active subscription hit its quota/spend limit,
-    # write a handoff (omp pass -> opencode -> glimmer high -> deterministic) and
+    # write a handoff (`[handoff]` order in routes.toml, else deterministic) and
     # continue in-place in the same worktree on the next available subscription.
     rerouted: str | None = None
     handoff_file: str | None = None

@@ -652,6 +652,9 @@ def delegate_spawn(
     confirm_effort: Annotated[
         bool, Field(description="True only once the owner has approved this costly effort for this job")
     ] = False,
+    confirm_spend: Annotated[
+        bool, Field(description="True only once the owner has approved spending OpenCode money on this job")
+    ] = False,
 ) -> dict[str, Any]:
     """Start a delegate in the background in Tern and return at once with its delegate_id.
     Follow with its wait_command in the background, or delegate_wait. It can't ask questions, and
@@ -695,6 +698,13 @@ def delegate_spawn(
                 f"{provider} can't take this now: {problem}. "
                 "Use the next model `centaur route <task>` gives"
             )
+    target_sub = panel.subscription_for(provider, model)
+    if target_sub in panel.OVERFLOW["confirm_spend"] and not confirm_spend:
+        why = f"{rerouted_from} has run out, and this would move to" if rerouted_from else "this would run on"
+        raise DelegateError(
+            f"{why} {target_sub}, which costs the owner money: ask them first, then spawn again with "
+            "confirm_spend=true, or use the next model `centaur route <task>` gives"
+        )
     extra = {"rerouted_from": rerouted_from} if rerouted_from else {}
     job_id = jobs.spawn(
         provider, prompt, cwd, model, effort, access, worktree, label, compact, notes, **extra

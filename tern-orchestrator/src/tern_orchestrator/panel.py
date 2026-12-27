@@ -16,10 +16,10 @@ DEFAULT_SLOTS = {"claude": "opus", "codex": "astra", "agy": "helium", "omp": "he
 FALLBACK_MODELS = {"claude": "opus"}
 FALLBACK_CONFIRM_EFFORTS = {"claude": ("xhigh", "max"), "codex": ("xhigh", "max", "ultra")}
 DEFAULT_HANDOFF: dict[str, Any] = {
-    "order": ("subscriptions", "opencode", "stencil", "glimmer"),
+    "order": ("subscriptions", "glimmer", "opencode", "stencil"),
     "subscription_slots": ("helium", "astra", "sonnet"),
     "glimmer_model": "llama.cpp/muse-glimmer-30b",
-    "glimmer_effort": "high",
+    "glimmer_effort": "medium",
 }
 # Used when the registry can't be read, so it errs towards not spending.
 DEFAULT_OVERFLOW: dict[str, Any] = {"stencil_week_max": 50.0, "confirm_spend": ("opencode",)}

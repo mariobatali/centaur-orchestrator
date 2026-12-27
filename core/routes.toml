@@ -26,13 +26,13 @@ stencil_week_max = 50
 confirm_spend = ["opencode"]
 
 # Who writes a handoff note. `subscriptions`: whichever of `subscription_slots` has the most quota
-# left, as those are paid for already. Then the equivalent model on OpenCode Console (opencode), on
-# the omp pass (stencil), and last local Glimmer at high thinking ($0).
+# left, as those are paid for already. Then local Glimmer ($0; medium takes half as long as high and loses nothing), and only then
+# the equivalent model on OpenCode Console (opencode) or the omp pass (stencil).
 [handoff]
-order = ["subscriptions", "opencode", "stencil", "glimmer"]
+order = ["subscriptions", "glimmer", "opencode", "stencil"]
 subscription_slots = ["helium", "astra", "sonnet"]
 glimmer_model = "llama.cpp/muse-glimmer-30b"
-glimmer_effort = "high"
+glimmer_effort = "medium"
 
 # `confirm_efforts` need the owner's approval first: `centaur route` answers CONFIRM, and Tern's
 # `delegate_spawn` refuses them without `confirm_effort=true`.

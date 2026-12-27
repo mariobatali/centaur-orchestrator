@@ -5,8 +5,8 @@ When a delegate or lead chat hits quota max, this module:
      `opencode.json` spend budget and `~/.omp/stats.db`).
   2. Builds a bounded handoff note from the original brief, partial logs, and live worktree git diff.
   3. Authors the handoff in the order `[handoff]` in routes.toml sets:
-        the subscription with the most quota left -> equivalent model on OpenCode (`opencode`)
-        -> omp pass (`stencil`) -> local Glimmer (`high`)
+        the subscription with the most quota left -> local Glimmer -> equivalent model on
+        OpenCode (`opencode`) -> omp pass (`stencil`)
      falling back to a deterministic markdown summary if no LLM writer is reachable.
 """
 
@@ -30,6 +30,7 @@ from . import DelegateError, panel, providers
 GLIMMER_HEALTH_URL = "http://127.0.0.1:8080/health"
 GLIMMER_BOOT_TIMEOUT_S = 45.0
 HANDOFF_TIMEOUT_S = 120.0
+GLIMMER_TIMEOUT_S = 180.0  # a full-length record took it 95 s at high on 2026-12-27
 MAX_CONTEXT_CHARS = 40_000
 GLIMMER_CONTEXT_CHARS = 22_000
 AGY_CONTEXT_CHARS = 22_000  # agy takes its prompt on the command line, which Windows caps
@@ -535,9 +536,9 @@ def write_handoff(
     """
     skip = {s.lower() for s in skip_subscriptions}
     handoff_cfg = panel.HANDOFF
-    order = handoff_cfg.get("order") or ("subscriptions", "opencode", "stencil", "glimmer")
+    order = handoff_cfg.get("order") or ("subscriptions", "glimmer", "opencode", "stencil")
     glimmer_model = str(handoff_cfg.get("glimmer_model") or "llama.cpp/muse-glimmer-30b")
-    glimmer_effort = str(handoff_cfg.get("glimmer_effort") or "high")
+    glimmer_effort = str(handoff_cfg.get("glimmer_effort") or "medium")
 
     for target in order:
         key = str(target).lower()
@@ -572,7 +573,7 @@ def write_handoff(
                 clipped = _clip(context, GLIMMER_CONTEXT_CHARS)
                 prompt = f"{_HANDOFF_INSTRUCTIONS}\n\n---\n\n{clipped}"
                 if text := _run_omp_writer(
-                    exe, glimmer_model, glimmer_effort, prompt, cwd, timeout_s=timeout_s
+                    exe, glimmer_model, glimmer_effort, prompt, cwd, timeout_s=max(timeout_s, GLIMMER_TIMEOUT_S)
                 ):
                     return text, f"glimmer:{glimmer_model}({glimmer_effort})"
 

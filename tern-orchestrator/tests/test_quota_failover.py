@@ -48,49 +48,37 @@ def test_parse_stencil_quota_and_read_opencode_spend(tmp_path):
     assert spent["available"] is False and spent["quota_exhausted"] is True
 
 
-def test_handoff_writer_order_opencode_then_stencil_then_glimmer_high(monkeypatch, tmp_path):
+def test_handoff_writer_order_glimmer_then_opencode_then_stencil(monkeypatch, tmp_path):
     monkeypatch.setattr(handoff_writer, "subscription_writers", lambda skip: [])
     monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
-    calls = []
+    calls, down = [], set()
 
     def fake_writer(exe, model, effort, prompt, cwd, *, timeout_s=120):
-        calls.append((model, effort))
-        if model.startswith("stencil/") and fail_flags.get("stencil"):
-            return None
-        if model.startswith("opencode-zen/") and fail_flags.get("opencode"):
-            return None
-        if model.startswith("llama.cpp/") and fail_flags.get("glimmer"):
-            return None
-        return f"## Goal\nhandoff by {model}"
+        calls.append((model, effort, timeout_s))
+        return None if model.split("/")[0] in down else f"## Goal\nhandoff by {model}"
 
     monkeypatch.setattr(handoff_writer, "_run_omp_writer", fake_writer)
-    monkeypatch.setattr(handoff_writer, "ensure_glimmer", lambda: not fail_flags.get("glimmer_down"))
+    monkeypatch.setattr(handoff_writer, "ensure_glimmer", lambda: "server" not in down)
 
-    # 1. Both available -> OpenCode writes it, and the pass is left alone
-    fail_flags = {}
-    subs = {"stencil": {"available": True}, "opencode": {"available": True}}
-    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs, exe=["omp"])
-    assert writer == "opencode:opencode-zen/gemini-4-neon"
-    assert calls == [("opencode-zen/gemini-4-neon", "medium")]
+    def note(stencil=True, opencode=True):
+        calls.clear()
+        subs = {"stencil": {"available": stencil}, "opencode": {"available": opencode}}
+        return handoff_writer.write_handoff("ctx", slot="neon", subs=subs, exe=["omp"])
 
-    # 2. OpenCode budget spent -> falls through to the pass
-    calls.clear()
-    subs2 = {"stencil": {"available": True}, "opencode": {"available": False}}
-    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs2, exe=["omp"])
-    assert writer == "stencil:stencil/google/gemini-4-neon"
-    assert calls[-1] == ("stencil/google/gemini-4-neon", "medium")
-
-    # 3. Stencil & opencode exhausted -> falls through to local Glimmer at high thinking
-    calls.clear()
-    subs3 = {"stencil": {"available": False}, "opencode": {"available": False}}
-    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs3, exe=["omp"])
-    assert writer.startswith("glimmer:llama.cpp/muse-glimmer-30b(high)")
-    assert calls[-1] == ("llama.cpp/muse-glimmer-30b", "high")
-
-    # 4. Glimmer down too -> deterministic fallback
-    fail_flags = {"glimmer_down": True}
-    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs3, exe=["omp"])
-    assert writer == "deterministic" and "deterministic fallback" in text
+    # 1. Glimmer is free, so it comes before anything paid, with longer to finish.
+    assert note()[1] == "glimmer:llama.cpp/muse-glimmer-30b(medium)"
+    assert calls == [("llama.cpp/muse-glimmer-30b", "medium", 180.0)]
+    # 2. It fails, or its server won't start -> OpenCode.
+    down.add("llama.cpp")
+    assert note()[1] == "opencode:opencode-zen/gemini-4-neon"
+    assert calls[1:] == [("opencode-zen/gemini-4-neon", "medium", 120.0)]
+    down.add("server")
+    assert note()[1].startswith("opencode:") and len(calls) == 1
+    # 3. OpenCode's budget is spent -> the pass.
+    assert note(opencode=False)[1] == "stencil:stencil/google/gemini-4-neon"
+    # 4. Nothing left -> a plain copy of the record.
+    text, writer = note(stencil=False, opencode=False)
+    assert writer == "deterministic" and "deterministic fallback" in text and not calls
 
 
 def test_delegate_spawn_auto_reroutes_exhausted_provider_to_omp(monkeypatch):
@@ -130,7 +118,7 @@ def test_a_subscription_with_room_writes_the_note_before_any_omp_model(monkeypat
 
     report = {"claude": room(17.0, 70.0), "codex": room(15.0, 29.0), "agy": room(1.0, 16.0)}
     monkeypatch.setattr(server, "quota_report", lambda: report)
-    monkeypatch.setitem(panel.HANDOFF, "order", ("subscriptions", "opencode", "stencil", "glimmer"))
+    monkeypatch.setitem(panel.HANDOFF, "order", ("subscriptions", "opencode", "stencil"))
     monkeypatch.setitem(panel.HANDOFF, "subscription_slots", ("helium", "astra", "sonnet"))
     asked, broken = [], set()
 

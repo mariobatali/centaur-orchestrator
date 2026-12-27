@@ -105,6 +105,7 @@ local function start(auto: boolean, windows: any)
 	h.reset(NOON)
 	last_quota_refresh_req, quota_cache.mtime_check, quota_cache.doc = 0, 0, nil
 	schedule.auto, schedule.items, schedule.handled = false, {}, {}
+	table.clear(recent_resumes)
 	table.clear(asked)
 	read_usage(windows)
 	h.request({ op = "auto", on = auto })
@@ -515,6 +516,7 @@ h.tick()
 table.sort(h.closed)
 check("clean_parked closes idle/dead parked panes and keeps open tab + working parked pane",
 	#h.closed == 2 and h.closed[1] == 30 and h.closed[2] == 40)
+check("clean outcome", h.kv.agents.last_op.text == "Closed 2 parked panes")
 check("parked_cleanable drops to 0 after cleanup",
 	h.kv and h.kv.agents and h.kv.agents.parked_cleanable == 0)
 
@@ -589,12 +591,42 @@ h.agent(1, "idle", CLAUDE_5H)
 h.request({ op = "route", pane = "1", target = "claude" })
 h.tick()
 check("async route: spawned process and deferred callback", #h.ran == 1 and #h.pending_procs == 1)
+check("async route: publishes target and retains message", h.kv.agents.list[1].routing_to == "claude"
+	and h.kv.agents.list[1].last == CLAUDE_5H)
 -- Calling pending_procs here runs AFTER tick() dropped its cx; touching old cx throws!
 h.flush_procs()
 check("async route: callback queued toast without touching expired cx", #h.toasts == 0)
 h.tick()
 check("async route: next tick delivers completion toast",
 	#h.toasts == 1 and h.toasts[1].level == "success" and h.toasts[1].title == "Routed to Claude Code")
+
+check("route success published", h.kv.agents.list[1].routing_to == nil
+	and h.kv.agents.last_op.level == "success" and h.kv.agents.last_op.text == "Routed to Claude Code")
+h.route_reply = { ok = false, error = "offline" }
+h.request({ op = "route", pane = "1", target = "codex", id = "try2" })
+h.tick()
+h.request({ op = "route", pane = "1", target = "agy" })
+h.request({ op = "now", pane = "1" })
+h.tick()
+check("routing blocks duplicate route and resume", #h.ran == 2 and #h.asked == 0 and h.kv.agents.list[1].routing_to == "codex")
+h.flush_procs()
+h.tick()
+check("route failure published", h.kv.agents.list[1].routing_to == nil and h.kv.agents.last_op.level == "error"
+	and h.kv.agents.last_op.text == "Route to Codex failed" and h.kv.agents.last_op.id == "try2" and h.kv.agents.last_op.body == "offline")
+
+start(false, USED_5H)
+check("auto outcome", h.kv.agents.last_op.text == "Auto-resume: OFF")
+h.agent(1, "idle", CLAUDE_5H)
+for _, op in { "arm", "cancel", "arm_in", "now" } do
+	h.request({ op = op, pane = "1", id = op })
+	h.tick()
+	local result = h.kv.agents.last_op
+	check(op .. " outcome", result.id == op and result.at == h.now and result.level == "success" and #result.text > 0)
+end
+h.agent(1, "idle", "Ready")
+h.request({ op = "arm", pane = "1" })
+h.tick()
+check("invalid arm outcome", h.kv.agents.last_op.level == "warning" and h.kv.agents.last_op.text == "Not quota-limited")
 
 h.reset(at(24, 14, 0))
 h.tabs = {
@@ -632,13 +664,144 @@ check("rename guard", #h.ran == 1 and h.toasts[1].title == "Already renaming tab
 h.flush_procs()
 check("rename cleanup", not h.files[argv[4]] and #h.toasts == 1 and not renaming_tabs)
 h.tick()
+check("rename success published", h.kv.agents.last_op.text == "Renamed 1 tab")
 check("rename toast", not h.kv.agents.renaming_tabs and h.toasts[2].title == "Renamed 1 tab" and h.toasts[2].body == "local")
 h.route_reply = { ok = false, error = "offline" }
 h.request({ op = "rename_tabs" })
 h.tick()
 h.flush_procs()
 h.tick()
+check("rename error published", h.kv.agents.last_op.level == "error" and h.kv.agents.last_op.text == "Couldn't rename tabs")
 check("rename failure", h.toasts[3].level == "error" and h.toasts[3].body == "offline" and not h.files[h.ran[2][4]])
+
+-- A receipt for a successful send is independent of a cancelled schedule.
+do
+	start(false, USED_5H)
+	h.agent(1, "idle", CLAUDE_5H)
+	local function send(id)
+		h.request({ op = "now", pane = "1", id = id })
+	end
+	h.request({ op = "cancel", pane = "1" })
+	h.tick()
+	send("first")
+	send("second")
+	h.tick()
+	check("cancel allows now, same tick duplicate blocked", #h.asked == 1 and h.kv.agents.last_op.text == "Already sent continue")
+	send("next")
+	h.tick()
+	check("next tick duplicate acknowledged", #h.asked == 1 and h.kv.agents.last_op.id == "next" and h.kv.agents.last_op.level == "info")
+	h.now += 28
+	send("boundary")
+	h.tick()
+	check("30s cooldown expires", #h.asked == 2)
+	h.agent(1, "idle", CLAUDE_WEEK)
+	send("changed")
+	h.tick()
+	check("different stop permits resume", #h.asked == 3)
+	h.agent(1, "working", CLAUDE_WEEK)
+	h.tick()
+	h.agent(1, "idle", CLAUDE_WEEK)
+	send("working")
+	h.tick()
+	check("working resets cooldown", #h.asked == 4)
+
+	stopped()
+	h.now = schedule.items["1"].at
+	h.tick()
+	check("scheduled resume published", h.kv.agents.last_op.level == "success"
+		and h.kv.agents.last_op.text:match("^Resumed ") and #h.asked == 1)
+	send("after-schedule")
+	h.tick()
+	check("manual duplicate after scheduled send blocked", #h.asked == 1)
+	stopped()
+	h.ask_fails = true
+	h.now = schedule.items["1"].at + GIVE_UP_S
+	h.tick()
+	h.ask_fails = false
+	check("give-up published", h.kv.agents.last_op.level == "warning" and h.kv.agents.last_op.text == "Gave up resuming an agent"
+		and h.kv.agents.last_op.body == "Its input never became ready.")
+	send("retry")
+	h.tick()
+	check("failed ask does not start cooldown", #h.asked == 1)
+end
+
+do
+	start(false, ROOM)
+	h.agent(1, "working", "draft")
+	h.tick()
+	local first = h.kv.agents
+	h.agent(1, "working", "more text")
+	h.now += 58
+	h.tick()
+	check("no streaming writes before 60s", h.kv.agents == first)
+	h.tick()
+	check("heartbeat at 60s keeps revision", h.kv.agents ~= first and h.kv.agents.status_rev == first.status_rev
+		and h.kv.agents.list[1].last == "more text")
+	local rev = first.status_rev
+	local function changed(label)
+		h.tick()
+		check(label, h.kv.agents.status_rev > rev)
+		rev = h.kv.agents.status_rev
+	end
+	h.agent(1, "idle", "done")
+	changed("state bumps revision")
+	h.agent(1, "idle", CLAUDE_5H)
+	changed("limited bumps revision")
+	h.files[DELEGATE_PANES .. "1.json"] = { delegate_id = "test" }
+	h.agent(1, "idle", "review done: 0 ✗, 12 ✓")
+	changed("delegate metadata bumps revision")
+	h.agent(1, "idle", "  ✗ failed")
+	changed("leading failure bumps revision")
+	h.agent(1, "idle", "✗ changed reason")
+	h.tick()
+	check("error text alone stays calm", h.kv.agents.status_rev == rev)
+	h.defer_proc = true
+	h.request({ op = "route", pane = "1", target = "codex" })
+	changed("routing bumps revision")
+	h.flush_procs()
+	changed("route completion bumps revision")
+	local result = h.kv.agents.last_op
+	h.request({ op = "refresh", id = "manual" })
+	h.tick()
+	check("refresh forces write without replacing result", h.kv.agents.refresh_id == "manual"
+		and h.kv.agents.at == h.now and h.kv.agents.status_rev == rev
+		and h.kv.agents.last_op.text == "Routed to Codex" and h.kv.agents.last_op.at == result.at)
+	record("warning", "test", nil, string.rep("x", 400))
+	changed("outcome published")
+	check("detail clipped", #h.kv.agents.last_op.body <= MAX_TEXT + 3)
+	last_op.body = "new reason"
+	changed("body alone bumps revision")
+	-- CF1: routing_panes clears on vanished pane or exited state, and stale callbacks cannot clear a newer route.
+	h.defer_proc = true
+	h.agent(1, "idle", "done")
+	h.request({ op = "route", pane = "1", target = "codex", id = "rt-vanish" })
+	h.tick()
+	check("routing started on pane 1", h.kv.agents.list[1].routing_to == "codex")
+	h.agents = {}
+	h.tick()
+	check("vanished pane prunes routing_panes", routing_panes["1"] == nil)
+	h.agent(1, "idle", "new session")
+	h.tick()
+	check("reused pane id stays clean", h.kv.agents.list[1].routing_to == nil)
+	h.request({ op = "route", pane = "1", target = "claude", id = "rt-new" })
+	h.tick()
+	check("reused pane can route anew", h.kv.agents.list[1].routing_to == "claude")
+	-- Fire only the first (stale) callback: must not wipe the newer claude route.
+	table.remove(h.pending_procs, 1)()
+	h.tick()
+	check("stale callback preserves newer route", h.kv.agents.list[1].routing_to == "claude")
+	h.agent(1, "exited", "done")
+	h.tick()
+	check("exited pane clears routing_to", h.kv.agents.list[1].routing_to == nil and routing_panes["1"] == nil)
+	h.flush_procs()
+	h.tick()
+	-- CF4: done_ids keeps multiple request ids from one tick.
+	h.agent(1, "idle", "Ready")
+	h.request({ op = "arm", pane = "1", id = "req-a" })
+	h.request({ op = "auto", on = true, id = "req-b" })
+	h.tick()
+	check("done_ids tracks concurrent receipts", h.kv.agents.done_ids["req-a"] ~= nil and h.kv.agents.done_ids["req-b"] ~= nil)
+end
 
 if failures > 0 then
 	error("tests failed")

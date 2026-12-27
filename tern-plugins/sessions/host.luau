@@ -7,9 +7,13 @@
 
 local ui = tern.ui
 
-local POLL_MS = 2000
-local STATS_POLL_MS = 15000
-local STALE_S = 20
+local POLL_MS = 60000
+local STATS_POLL_MS = 60000
+local WATCH_MS = 10000
+local FAST_POLL_MS = 2000
+local STALE_S = 150
+local PENDING_S = 10
+local FEEDBACK_S = 120
 local MAX_LINE = 160
 
 local RANK = { waiting_input = 1, limited = 2, working = 3, idle = 4, unknown = 5 }
@@ -26,17 +30,19 @@ local STATS_SCRIPT = string.gsub(tern.plugin.dir .. "/session_stats.mjs", "/", "
 
 local req_seq = 0
 local running = {}
-local session_stats = { data = nil :: any, busy = false, at = 0 }
+local session_stats = { data = nil :: any, busy = false, seq = 0, err = nil :: string? }
 
-local function request(cx, req)
+local function request(cx, req, quiet)
 	req_seq += 1
+	req.id = os.time() .. "-" .. req_seq
 	local ok = pcall(function()
 		tern.fs.mkdir(REQUESTS)
-		tern.fs.write(REQUESTS .. "/" .. os.time() .. "-" .. req_seq .. ".json", tern.json.encode(req))
+		tern.fs.write(REQUESTS .. "/" .. req.id .. ".json", tern.json.encode(req))
 	end)
-	if not ok then
+	if not ok and not quiet then
 		cx:toast("error", "Couldn't reach the desktop half")
 	end
+	return ok
 end
 
 local function when(t: number?): string
@@ -120,20 +126,6 @@ local function alive(state): boolean
 	return false
 end
 
-local function render_all()
-	local list = {}
-	for _, st in running do
-		table.insert(list, st)
-	end
-	for _, st in list do
-		if alive(st) then
-			pcall(function()
-				st.cx:render()
-			end)
-		end
-	end
-end
-
 local function ago(t: number?): string
 	if not t then
 		return ""
@@ -180,25 +172,43 @@ end
 -- Async local session stats (Codex/Claude context + tokens, delegate turns)
 ---------------------------------------------------------------------------
 
-local function poll_session_stats()
-	if session_stats.busy or not tern.fs.exists(STATS_SCRIPT) then
-		return
-	end
-	session_stats.busy = true
-	local ok = pcall(tern.process.run, { "node", STATS_SCRIPT }, { cwd = tern.plugin.data, timeout_ms = 8000 }, function(res)
-		session_stats.busy = false
-		if res.status == 0 and type(res.stdout) == "string" and res.stdout ~= "" then
-			local okj, doc = pcall(tern.json.decode, res.stdout)
-			if okj and type(doc) == "table" then
-				session_stats.data = doc
-				session_stats.at = os.time()
-				render_all()
-			end
+local function finish_stats(doc, err)
+	session_stats.busy = false
+	session_stats.seq += 1
+	session_stats.err = err
+	if doc then session_stats.data = doc end
+	-- Opening a tab should show its first metrics promptly. Subsequent renders
+	-- belong to the watch timer, including the completion of manual refreshes.
+	for _, state in running do
+		if state.initial_stats then
+			state.initial_stats = false
+			if doc and alive(state) then pcall(function() state.cx:render() end) end
 		end
-	end)
-	if not ok then
-		session_stats.busy = false
 	end
+end
+
+local function poll_session_stats()
+	if session_stats.busy then return end
+	session_stats.busy = true
+	local ok = pcall(function()
+		if not tern.fs.exists(STATS_SCRIPT) then
+			finish_stats(nil, "Stats script unavailable")
+			return
+		end
+		tern.process.run({ "node", STATS_SCRIPT }, { cwd = tern.plugin.data, timeout_ms = 8000 }, function(res)
+			if not res or res.status ~= 0 then
+				finish_stats(nil, "Stats process failed")
+				return
+			end
+			local decoded, doc = pcall(tern.json.decode, res.stdout)
+			if decoded and type(doc) == "table" then
+				finish_stats(doc, nil)
+			else
+				finish_stats(nil, "Invalid stats response")
+			end
+		end)
+	end)
+	if not ok then finish_stats(nil, "Couldn't run stats") end
 end
 
 local function stats_loop()
@@ -210,7 +220,6 @@ local function stats_loop()
 	end)
 end
 
-tern.timer(500, poll_session_stats)
 stats_loop()
 
 local function metrics_line(a): string?
@@ -328,6 +337,14 @@ local function provider_worst(doc, id: string, now: number): (number?, string?, 
 	return worst_used, worst_label, worst_reset, worst_pill
 end
 
+local function row(key, role, kids, gap)
+	return ui.node("row", { key = key, role = role, wrap = true, gap = gap or "sm" }, kids)
+end
+
+local function session_divider(key)
+	return ui.node("row", { key = key, role = "session-divider" }, {})
+end
+
 local function quota_strip(doc)
 	if type(doc) ~= "table" then
 		return nil
@@ -355,7 +372,7 @@ local function quota_strip(doc)
 	if #chips == 0 then
 		return nil
 	end
-	return with(ui.row(chips), { key = "quota-strip", role = "quota-strip" })
+	return row("quota-strip", "quota-strip", chips)
 end
 
 ---------------------------------------------------------------------------
@@ -363,28 +380,52 @@ end
 ---------------------------------------------------------------------------
 
 local function is_failed_delegate(a): boolean
-	return a.is_delegate == true and type(a.last) == "string" and string.find(a.last, "✗", 1, true) ~= nil
+	return a.is_delegate == true and type(a.last) == "string" and string.match(a.last, "^%s*✗") ~= nil
 end
 
-local function refresh(state)
+local function snapshot()
+	local ok, snap = pcall(tern.kv.get, "agents")
+	return if ok and type(snap) == "table" then snap else {}
+end
+
+local function stale(snap)
+	return type(snap.at) ~= "number" or os.time() - snap.at > STALE_S
+end
+
+local function settle_refresh(state, snap, pending)
+	local desktop = not pending.wait_desktop or snap.refresh_id == pending.id
+	local stats = not session_stats.busy and session_stats.seq > pending.stats_seq
+	if not (desktop and stats) and os.time() - pending.at < PENDING_S then return end
+	state.pending.refresh = nil
+	local warning = if not desktop or pending.send_failed then "Desktop refresh not confirmed"
+		elseif not stats or session_stats.err then "Sessions refreshed (stats unavailable)"
+		elseif not pending.quota_ok then "Sessions refreshed (quota unavailable)"
+		elseif state.stale then "Desktop paused · refreshed local stats" else nil
+	state.feedback = {
+		at = os.time(), level = if warning then "warning" else "info",
+		text = warning or "Sessions refreshed",
+	}
+end
+
+local function refresh(state, snap)
 	local panes = {}
 	for _, p in tern.pane.list() do
 		panes[p.pane] = p
 	end
-	local okv, snap = pcall(tern.kv.get, "agents")
-	if not okv then
-		snap = nil
-	end
-	local at = if type(snap) == "table" and type(snap.at) == "number" then snap.at else nil
-	state.renaming_tabs = type(snap) == "table" and snap.renaming_tabs == true
-	state.stale = at == nil or (os.time() - at) > STALE_S
-	state.auto = type(snap) == "table" and snap.auto == true
-	state.parked_cleanable = if type(snap) == "table" and type(snap.parked_cleanable) == "number" then snap.parked_cleanable else 0
+	state.at = if type(snap.at) == "number" then snap.at else nil
+	state.status_rev = snap.status_rev
+	state.last_render_at = os.time()
+	state.last_op = if type(snap.last_op) == "table" then snap.last_op else nil
+	state.done_ids = if type(snap.done_ids) == "table" then snap.done_ids else nil
+	state.renaming_tabs = snap.renaming_tabs == true
+	state.stale = stale(snap)
+	state.auto = snap.auto == true
+	state.parked_cleanable = if type(snap.parked_cleanable) == "number" then snap.parked_cleanable else 0
 	state.quota = read_quota() or state.quota
 
 	local agents = {}
 	local seen = {}
-	if type(snap) == "table" and type(snap.list) == "table" then
+	if type(snap.list) == "table" then
 		for _, a in snap.list do
 			local pane = if type(a) == "table" then a.pane else nil
 			local info = if pane ~= nil then panes[pane] else nil
@@ -393,7 +434,7 @@ local function refresh(state)
 				if a.parked == true and a.is_delegate ~= true and st ~= "working" then
 					continue
 				end
-				seen[pane] = true
+				seen[pane] = a
 				local prev = state.since[pane]
 				if not prev or prev.state ~= st then
 					state.since[pane] = { state = st, t = os.time() }
@@ -403,6 +444,7 @@ local function refresh(state)
 					state = st,
 					name = short_name(if type(a.tab_name) == "string" and a.tab_name ~= "" then a.tab_name else info.title, a.command, a.short_model or a.model),
 					last = a.last,
+					routing_to = if type(a.routing_to) == "string" then a.routing_to else nil,
 					model = a.short_model or a.model,
 					cwd = a.cwd or info.cwd,
 					since = state.since[pane].t,
@@ -417,6 +459,31 @@ local function refresh(state)
 					omp_turns = a.omp_turns,
 					omp_chars = a.omp_chars,
 				})
+			end
+		end
+	end
+	-- A request may finish between polls. Match its receipt or the expected state,
+	-- never an unrelated heartbeat. Once running, the desktop owns the busy flag.
+	for key, pending in state.pending do
+		if key == "refresh" then
+			settle_refresh(state, snap, pending)
+			continue
+		end
+		local a = seen[tonumber(key)]
+		local op = pending.op
+		local confirmed = (pending.id and ((state.last_op and state.last_op.id == pending.id)
+				or (state.done_ids and state.done_ids[pending.id] ~= nil)))
+			or (op == "auto" and state.auto == pending.on)
+			or (op == "rename_tabs" and state.renaming_tabs)
+			or (op == "clean_parked" and state.parked_cleanable < pending.count)
+			or (a and ((op == "route" and a.routing_to)
+				or (op == "arm" and a.resume_at)
+				or (op == "cancel" and not a.resume_at)
+				or (op == "now" and (a.state == "working" or not a.limited))))
+		if confirmed or os.time() - pending.at >= PENDING_S then
+			state.pending[key] = nil
+			if not confirmed then
+				state.feedback = { at = os.time(), level = "warning", text = "No confirmation yet" }
 			end
 		end
 	end
@@ -460,19 +527,55 @@ local function refresh(state)
 	end
 end
 
-local function poll(state)
-	if not alive(state) or state.timer then
-		return
+local function active(state)
+	if next(state.pending) or state.opening then return true end
+	if state.stale then return false end
+	if state.renaming_tabs then return true end
+	for _, a in state.agents do
+		if a.routing_to then return true end
 	end
-	state.timer = tern.timer(POLL_MS, function()
-		if not alive(state) then
-			return
-		end
+	return false
+end
+
+local function poll(state)
+	local fast = active(state)
+	local delay = if fast then FAST_POLL_MS else WATCH_MS
+	if state.timer then
+		if state.delay == delay then return end
+		state.timer:cancel()
+	end
+	state.delay = delay
+	state.timer = tern.timer(delay, function()
+		if running[state.cx.pane] ~= state then return end
 		state.timer = nil
-		pcall(refresh, state)
-		state.cx:render()
+		local snap = snapshot()
+		if fast or snap.status_rev ~= state.status_rev or stale(snap) ~= state.stale
+			or (os.time() - state.last_render_at) * 1000 >= POLL_MS then
+			if not alive(state) then return end
+			if state.opening and (snap.refresh_id == state.opening.id or os.time() - state.opening.at >= PENDING_S) then
+				state.opening = nil
+			end
+			pcall(refresh, state, snap)
+			state.cx:render()
+		end
 		poll(state)
 	end)
+end
+
+local function trigger_refresh(state, cx)
+	if state.pending.refresh then return end
+	refresh(state, snapshot())
+	local req = { op = "refresh" }
+	local sent = not state.stale and request(cx, req)
+	state.pending.refresh = {
+		op = "refresh", id = req.id, at = os.time(), prev_at = state.at,
+		wait_desktop = sent, send_failed = not state.stale and not sent,
+		stats_seq = session_stats.seq, quota_ok = pcall(tern.fs.write, QUOTA_REFRESH_FILE, tostring(os.time())),
+	}
+	state.opening = nil
+	poll(state)
+	poll_session_stats()
+	cx:render()
 end
 
 local function jump(state, pane, cx, window)
@@ -519,8 +622,13 @@ local function counts(agents)
 	return c
 end
 
-local function chip(label: string, act: string, tone: string, key: string)
-	return with(ui.badge(label, tone), { actions = { click = act }, key = key })
+local function button(label, action, key, icon, busy, on, primary)
+	return ui.button(label, {
+		key = key, size = "md", icon = icon, title = label,
+		variant = if on or primary then "primary" else "default",
+		on = on == true, busy = busy == true, disabled = busy == true,
+		actions = { click = action },
+	})
 end
 
 local ROUTE_TARGETS = {
@@ -538,7 +646,7 @@ local ROUTE_LABELS = {
 	agy = "agy",
 }
 
-local function route_chips(a, quota_doc)
+local function route_buttons(a, quota_doc)
 	local p = tostring(a.pane)
 	local now = os.time()
 	local out = {}
@@ -547,8 +655,8 @@ local function route_chips(a, quota_doc)
 			local used = provider_worst(quota_doc, t.quota_id, now)
 			-- Skip targets currently at 100% exhausted; still allow routing if quota is unknown or <99.5%.
 			if used == nil or used < 0.995 then
-				local tone = if used ~= nil and used >= 0.95 then "warning" else "neutral"
-				table.insert(out, chip(t.label, "route=" .. p .. ":" .. t.id, tone, "rt-" .. t.id))
+				local label = t.label .. (if used and used >= 0.95 then " · low quota" else "")
+				table.insert(out, button(label, "route=" .. p .. ":" .. t.id, "rt-" .. t.id))
 			end
 		end
 	end
@@ -558,42 +666,54 @@ end
 -- Action row underneath a session card (sibling so tapping buttons never jumps).
 -- Working (in-flight) sessions are never eligible. Quota-limited sessions and failed delegates show
 -- Route-to buttons immediately; idle/waiting lead chats show a compact "Route ›" expander.
+local BUSY = {
+	arm = "Scheduling…", now = "Sending continue…", cancel = "Cancelling…",
+	refresh = "Refreshing…", clean_parked = "Cleaning parked…", rename_tabs = "Renaming tabs…",
+}
+
 local function action_row(a, state)
+	local p = tostring(a.pane)
+	local pending = state.pending[p]
+	local target = a.routing_to or (pending and pending.target)
+	if target or pending then
+		local label = if target then "Routing to " .. (ROUTE_LABELS[target] or target) .. "…" else BUSY[pending.op]
+		local action = if target then "route=" .. p .. ":" .. target else pending.op .. "=" .. p
+		return row("r" .. p, "session-actions", { button(label, action, "busy", nil, true) }, "md")
+	end
 	if a.state == "working" then
 		return nil
 	end
-	local p = tostring(a.pane)
 	local kids = {}
 	local show_routes_inline = false
 	if a.resume_at then
 		local est = if a.resume_estimated then "~" else ""
 		local eta = span(a.resume_at - os.time())
 		table.insert(kids, with(ui.text(ui.span("⏰ resumes " .. est .. when(a.resume_at) .. " (" .. eta .. ")", "accent")), { key = "when" }))
-		table.insert(kids, chip("Resume now", "now=" .. p, "neutral", "now"))
-		table.insert(kids, chip("Cancel", "cancel=" .. p, "neutral", "cancel"))
+		table.insert(kids, button("Resume now", "now=" .. p, "now", "play"))
+		table.insert(kids, button("Cancel", "cancel=" .. p, "cancel"))
 		show_routes_inline = true
 	elseif a.state == "limited" then
-		table.insert(kids, chip("Resume at reset", "arm=" .. p, "accent", "arm"))
-		table.insert(kids, chip("Resume now", "now=" .. p, "neutral", "now"))
+		table.insert(kids, button("Resume at reset", "arm=" .. p, "arm", "clock", false, false, true))
+		table.insert(kids, button("Resume now", "now=" .. p, "now", "play"))
 		show_routes_inline = true
 	elseif is_failed_delegate(a) then
 		show_routes_inline = true
 	elseif not a.is_delegate and (a.state == "waiting_input" or a.state == "idle") then
 		local open = state.route_open and state.route_open[p] == true
-		table.insert(kids, chip(if open then "Route ▾" else "Route ›", "route_toggle=" .. p, "neutral", "rt-toggle"))
+		table.insert(kids, button(if open then "Route ▾" else "Route ›", "route_toggle=" .. p, "rt-toggle", nil, false, open))
 		show_routes_inline = open
 	else
 		return nil
 	end
 	if show_routes_inline then
-		for _, c in route_chips(a, state.quota) do
+		for _, c in route_buttons(a, state.quota) do
 			table.insert(kids, c)
 		end
 	end
 	if #kids == 0 then
 		return nil
 	end
-	return with(ui.row(kids), { key = "r" .. p, role = "session-actions" })
+	return row("r" .. p, "session-actions", kids, "md")
 end
 
 local function card_for(a, stale)
@@ -640,9 +760,8 @@ local function card_for(a, stale)
 	if mline then
 		table.insert(body, with(ui.text(ui.span(mline, "dim")), { key = "m" }))
 	end
-	local line = clip(a.last, MAX_LINE)
-	if line ~= "" then
-		table.insert(body, with(ui.text(ui.span(line, if a.state == "idle" then "muted" else nil)), { key = "l" }))
+	if is_failed_delegate(a) then
+		table.insert(body, with(ui.text(ui.span(clip(a.last, MAX_LINE), "error")), { key = "l" }))
 	end
 	local card = ui.card({ ui.span(a.name, "strong") }, body, {
 		icon = ICON[a.state],
@@ -654,6 +773,82 @@ local function card_for(a, stale)
 		actions = { click = "open=" .. tostring(a.pane) },
 		role = "card-" .. a.state,
 	})
+end
+
+local function legend()
+	local icons = {}
+	for _, st in { "waiting_input", "limited", "working", "idle" } do
+		table.insert(icons, ui.node("row", { key = st, gap = "xs" }, {
+			ui.node("icon", { name = ICON[st] }), ui.text(ui.span(LABEL[st])),
+		}))
+	end
+	table.insert(icons, ui.text(ui.span("⏰ Scheduled resume")))
+	return with(ui.card("Legend", {
+		ui.text(ui.span("Tab marks", "strong")),
+		ui.text(ui.span("● running · ◌ starting · ✓ done · ✗ failed · ■ stopped · ? lost · ↩ moved lead")),
+		ui.text(ui.span("Session icons", "strong")),
+		row("icons", "legend-icons", icons),
+	}), { key = "legend", role = "legend" })
+end
+
+local function age(at)
+	local seconds = os.time() - at
+	if seconds <= 0 then return "now" end
+	return (if seconds < 60 then seconds .. "s" else ago(at)) .. " ago"
+end
+
+local MARK = { success = "✓", warning = "⚠", error = "✗", info = "ⓘ" }
+local function manager_status(state, armed, auto_label, auto, renaming)
+	local sync = if state.stale then "Paused" else "Live · updated " .. age(state.at)
+	local badges = {
+		ui.badge(sync, if state.stale then "warning" else "success"),
+		ui.badge(auto_label, if auto then "accent" else "neutral"),
+	}
+	if armed > 0 then
+		table.insert(badges, ui.badge("⏰ " .. armed .. " scheduled", "accent"))
+	end
+	local body = { row("sync", "manager-badges", badges) }
+	local active = {}
+	if state.stale then
+		table.insert(body, ui.text(ui.span("Open Tern on PC to refresh", "warning")))
+	else
+		if renaming then table.insert(active, BUSY.rename_tabs) end
+		local routes = 0
+		for _, a in state.agents do
+			local pending = state.pending[tostring(a.pane)]
+			if a.routing_to or (pending and pending.target) then
+				routes += 1
+			elseif pending then
+				table.insert(active, BUSY[pending.op])
+			end
+		end
+		if routes > 0 then
+			table.insert(active, "Routing " .. routes .. (if routes == 1 then " session…" else " sessions…"))
+		end
+		if state.pending.clean_parked then table.insert(active, BUSY.clean_parked) end
+		if state.pending.auto then table.insert(active, "Saving auto-resume…") end
+	end
+	if state.pending.refresh then table.insert(active, BUSY.refresh) end
+	if #active > 0 then
+		table.insert(body, ui.text(ui.span(table.concat(active, " · "), "accent")))
+	end
+	local op = state.last_op
+	if not op or type(op.at) ~= "number" or type(op.text) ~= "string" or os.time() - op.at > FEEDBACK_S then op = nil end
+	local fb = state.feedback
+	if fb and os.time() - fb.at <= FEEDBACK_S then
+		local op_alert = op and (op.level == "error" or op.level == "warning")
+		local fb_alert = fb.level == "error" or fb.level == "warning"
+		if not op or (fb.at > op.at and (fb_alert or not op_alert)) then
+			op = fb
+		end
+	end
+	if op then
+		local tone = if op.level == "info" then "muted" else op.level
+		local detail = if (op.level == "error" or op.level == "warning") and type(op.body) == "string" and op.body ~= ""
+			then ": " .. clip(op.body, MAX_LINE) else ""
+		table.insert(body, ui.text(ui.span((MARK[op.level] or "ⓘ") .. " " .. op.text .. detail .. " · " .. age(op.at), tone)))
+	end
+	return with(ui.card(nil, body), { key = "manager-status", role = "manager-status" })
 end
 
 local function view(state)
@@ -676,78 +871,57 @@ local function view(state)
 		table.insert(summary, ui.span("No agents running", "muted"))
 	end
 
-	table.insert(
-		kids,
-		with(
-			ui.row({
-				with(ui.text(summary), { key = "s" }),
-				with(
-					ui.row({
-						chip("Refresh", "refresh=all", "neutral", "ref"),
-						chip("Usage ›", "usage=open", "neutral", "go"),
-					}),
-					{ key = "hdr-btns" }
-				),
-			}),
-			{ key = "summary", role = "inbox-summary" }
-		)
-	)
-
+	local pending = state.pending
+	local refreshing = pending.refresh ~= nil
+	table.insert(kids, row("summary", "inbox-summary", {
+		with(ui.text(summary), { key = "s" }),
+		row("hdr-btns", "header-actions", {
+			button(if refreshing then BUSY.refresh else "Refresh", "refresh=all", "ref", "repeat", refreshing),
+			button("Usage ›", "usage=open", "go", "gauge"),
+			button("Legend", "legend=toggle", "legend-toggle", nil, false, state.show_legend),
+		}, "md"),
+	}))
 	local qstrip = quota_strip(state.quota)
-	if qstrip then
-		table.insert(kids, qstrip)
-	end
+	if qstrip then table.insert(kids, qstrip) end
 
-	if state.stale then
-		table.insert(
-			kids,
-			with(ui.text(ui.span("Session states are paused: open Tern on the PC to refresh them.", "warning")), {
-				key = "stale",
-			})
-		)
-	end
+	local auto = if pending.auto then pending.auto.on else state.auto
+	local auto_label = if auto then "Auto-resume: ON" else "Auto-resume: OFF"
+	local renaming = state.renaming_tabs or pending.rename_tabs ~= nil
+	table.insert(kids, manager_status(state, c.armed, auto_label, auto, renaming))
 
+	local top_sessions = 0
 	for _, a in state.agents do
+		if not a.nested then
+			if top_sessions > 0 then
+				table.insert(kids, session_divider("div-" .. tostring(a.pane)))
+			end
+			top_sessions += 1
+		end
 		table.insert(kids, card_for(a, state.stale))
 		if not state.stale then
-			local row = action_row(a, state)
-			if row then
-				table.insert(kids, row)
+			local actions = action_row(a, state)
+			if actions then
+				table.insert(kids, actions)
 			end
 		end
 	end
 
-	local footer = {}
 	if not state.stale then
-		table.insert(
-			footer,
-			chip(
-				if state.auto then "Auto-resume (quota): on" else "Auto-resume (quota): off",
-				"auto=" .. (if state.auto then "0" else "1"),
-				if state.auto then "accent" else "neutral",
-				"auto"
-			)
-		)
-		table.insert(footer, chip(
-			if state.renaming_tabs then "Renaming tabs…" else "Rename tabs",
-			"rename_tabs=all", if state.renaming_tabs then "accent" else "neutral", "rename-tabs"
-		))
-		if (state.parked_cleanable or 0) > 0 then
-			table.insert(
-				footer,
-				chip(
-					"Clean parked (" .. tostring(state.parked_cleanable) .. ")",
-					"clean_parked=all",
-					"neutral",
-					"clean-parked"
-				)
-			)
+		if top_sessions > 0 then
+			table.insert(kids, session_divider("div-footer"))
 		end
-		if c.armed > 0 then
-			table.insert(footer, with(ui.badge("⏰ " .. tostring(c.armed) .. " scheduled", "accent"), { key = "armed-count" }))
+		local footer = {
+			button(auto_label, if auto then "auto=0" else "auto=1", "auto", "clock", pending.auto ~= nil, auto),
+			button(if renaming then BUSY.rename_tabs else "Rename tabs", "rename_tabs=all", "rename-tabs", "tag", renaming),
+		}
+		if state.parked_cleanable > 0 then
+			local cleaning = pending.clean_parked ~= nil
+			table.insert(footer, button(if cleaning then "Cleaning…" else "Clean parked (" .. state.parked_cleanable .. ")",
+				"clean_parked=all", "clean-parked", "trash", cleaning))
 		end
+		table.insert(kids, row("footer", "inbox-footer", footer, "md"))
 	end
-	table.insert(kids, with(ui.row(footer), { key = "footer", role = "inbox-footer" }))
+	if state.show_legend then table.insert(kids, legend()) end
 	return ui.col(kids)
 end
 
@@ -758,9 +932,17 @@ tern.block.define("inbox", {
 		if previous and previous.timer then
 			previous.timer:cancel()
 		end
-		local state = { cx = cx, agents = {}, since = {}, route_open = {}, quota = read_quota(), stale = false, auto = false, timer = nil }
+		local state = {
+			cx = cx, agents = {}, since = {}, pending = {}, show_legend = true,
+			route_open = {}, quota = read_quota(), stale = false, auto = false, timer = nil,
+		}
 		running[cx.pane] = state
-		refresh(state)
+		refresh(state, snapshot())
+		if not state.stale and os.time() - state.at >= 5 then
+			local req = { op = "refresh" }
+			if request(cx, req, true) then state.opening = { id = req.id, at = os.time() } end
+		end
+		state.initial_stats = true
 		poll(state)
 		poll_session_stats()
 		return state
@@ -785,9 +967,7 @@ tern.block.define("inbox", {
 		end
 		local k = key.text or key.name
 		if k == "r" then
-			refresh(state)
-			poll_session_stats()
-			pcall(tern.fs.write, QUOTA_REFRESH_FILE, tostring(os.time()))
+			trigger_refresh(state, cx)
 			return true
 		end
 		local n = tonumber(k)
@@ -806,56 +986,56 @@ tern.block.define("inbox", {
 			jump(state, ev.value, cx, ev.window)
 		elseif ev.act == "usage" then
 			open_usage(state, cx, ev.window)
-		elseif ev.act == "refresh" then
-			refresh(state)
-			poll_session_stats()
-			pcall(tern.fs.write, QUOTA_REFRESH_FILE, tostring(os.time()))
+		elseif ev.act == "legend" then
+			state.show_legend = not state.show_legend
 			cx:render()
-		elseif ev.act == "arm" or ev.act == "cancel" or ev.act == "now" then
-			request(cx, { op = ev.act, pane = ev.value })
-			cx:toast(
-				"info",
-				if ev.act == "arm"
-					then "Scheduled resume at quota reset"
-					elseif ev.act == "cancel" then "Scheduled resume cancelled"
-					else "Sending continue…"
-			)
-		elseif ev.act == "arm30" then
-			request(cx, { op = "arm_in", pane = ev.value, seconds = 1800 })
-			cx:toast("info", "Scheduled continue in 30m")
+		elseif ev.act == "refresh" then
+			trigger_refresh(state, cx)
+		elseif state.stale then
+			return
 		elseif ev.act == "route_toggle" then
-			state.route_open = state.route_open or {}
 			state.route_open[ev.value] = not state.route_open[ev.value]
 			cx:render()
-		elseif ev.act == "route" then
-			local pane_id, target = string.match(ev.value, "^([^:]+):([%w_%-]+)$")
-			if pane_id and target and ROUTE_LABELS[target] then
-				if state.route_open then
-					state.route_open[pane_id] = nil
+		else
+			local op = ev.act
+			local key = op
+			local req = { op = op }
+			if op == "route" then
+				local pane, target = string.match(ev.value, "^(%d+):([%w_%-]+)$")
+				if not pane or not ROUTE_LABELS[target] then return end
+				key, req.pane, req.target = pane, pane, target
+			elseif op == "arm" or op == "now" or op == "cancel" or op == "arm30" then
+				key, req.pane = tostring(ev.value), tostring(ev.value)
+				if op == "arm30" then
+					op, req.op, req.seconds = "arm", "arm_in", 1800
 				end
-				request(cx, { op = "route", pane = pane_id, target = target })
-				cx:toast("info", "Routing to " .. ROUTE_LABELS[target] .. "…")
-				cx:render()
+			elseif op == "auto" then
+				req.on = ev.value == "1"
+			elseif op == "rename_tabs" then
+				if state.renaming_tabs or state.pending[key] then
+					cx:toast("info", "Already renaming tabs…")
+					return
+				end
+			elseif op ~= "clean_parked" then
+				return
 			end
-		elseif ev.act == "rename_tabs" then
-			if state.renaming_tabs then
-				cx:toast("info", "Already renaming tabs…")
+			if state.pending[key] then return end
+			if req.pane then
+				for _, a in state.agents do
+					if tostring(a.pane) == key and (a.routing_to or a.state == "working") then return end
+				end
+			end
+			if request(cx, req) then
+				state.pending[key] = {
+					op = op, at = os.time(), id = req.id, on = req.on, target = req.target, count = state.parked_cleanable,
+				}
+				poll(state)
+				if req.target then state.route_open[key] = nil end
+				if op == "rename_tabs" then cx:toast("info", "Renaming agent tabs…") end
 			else
-				request(cx, { op = "rename_tabs" })
-				cx:toast("info", "Renaming agent tabs…")
+				state.feedback = { at = os.time(), level = "error", text = "Couldn't reach the desktop half" }
 			end
-		elseif ev.act == "clean_parked" then
-			request(cx, { op = "clean_parked" })
-			cx:toast("info", "Cleaning idle parked panes…")
-		elseif ev.act == "auto" then
-			local turning_on = ev.value == "1"
-			request(cx, { op = "auto", on = turning_on })
-			cx:toast(
-				"info",
-				if turning_on
-					then "Auto-continue ON for quota-limited sessions"
-					else "Auto-continue OFF (manual arming)"
-			)
+			cx:render()
 		end
 	end,
 })

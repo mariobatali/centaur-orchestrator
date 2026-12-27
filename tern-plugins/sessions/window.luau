@@ -13,7 +13,8 @@
 
 local limits = require("./limits")
 
-local HEARTBEAT_MS = 4000
+local HEARTBEAT_MS = 60000
+local RESUME_COOLDOWN_S = 30
 local MAX_TEXT = 280
 local RESUME_TEXT = "continue"
 local RESET_SLACK_S = 90 -- wait past the reset before sending "continue"
@@ -108,7 +109,18 @@ local function is_superseded(
 end
 
 local renaming_tabs = false
-local last_sig = ""
+local routing_panes: { [string]: { target: string, token: number } } = {}
+local route_seq = 0
+type Level = "success" | "info" | "warning" | "error"
+type Outcome = { text: string, body: string?, level: Level, at: number, id: string? }
+local last_op: Outcome? = nil
+local DONE_ID_KEEP_S = 60
+local done_ids: { [string]: number } = {}
+
+local recent_resumes: { [string]: { msg: string?, at: number } } = {}
+local last_refresh_id: string? = nil
+local status_sig = ""
+local status_rev = 0
 local last_write = 0
 local last_quota_refresh_req = 0
 
@@ -148,6 +160,14 @@ local function one_line(s: string?): string?
 	local flat = string.gsub(s, "%s+", " ")
 	flat = string.gsub(flat, "^ ", "")
 	return utf8_cut(flat, MAX_TEXT)
+end
+
+local function record(level: Level, text: string, id: string?, body: string?)
+	local now = os.time()
+	last_op = { level = level, text = text, at = now, id = id, body = one_line(str(body)) }
+	if id then
+		done_ids[id] = now
+	end
 end
 
 ---------------------------------------------------------------------------
@@ -432,6 +452,7 @@ end
 -- again at the moment it is sent, because hours pass in between.
 local function auto_allowed(key: string, a: any): boolean
 	return schedule.auto
+		and not routing_panes[key]
 		and str(a.state) == "idle"
 		and not str(a.delivery_error)
 		and not is_delegate_pane(key)
@@ -622,6 +643,10 @@ local function publish(cx: any, force: boolean?)
 			local reset = if limited then limits.manual_reset(deliv_err or raw, windows, is_gemini(provider, model), now) else nil
 
 			local it, done, said = schedule.items[key], schedule.handled[key], said_last(a)
+			local recent = recent_resumes[key]
+			if recent and (state == "working" or recent.msg ~= said) then
+				recent_resumes[key] = nil
+			end
 			if done and (state == "working" or (said and done.msg ~= said)) then
 				schedule.handled[key], done = nil, nil
 				save_schedule()
@@ -650,6 +675,9 @@ local function publish(cx: any, force: boolean?)
 				end
 			end
 
+			if state == "exited" and routing_panes[key] then
+				routing_panes[key] = nil
+			end
 			local turns, chars = omp_stats(cx, a.pane, state, model, command)
 			local tab_name = tab_names[a.pane]
 			local rec = if is_delegate then read_state_doc(key, { DELEGATE_PANES, LEGACY_DELEGATE_PANES }, 16384) else nil
@@ -660,6 +688,7 @@ local function publish(cx: any, force: boolean?)
 				state = state,
 				tab_name = tab_name,
 				last = last,
+				routing_to = if routing_panes[key] then routing_panes[key].target else nil,
 				model = model,
 				short_model = short_model(model, command),
 				command = command,
@@ -679,12 +708,26 @@ local function publish(cx: any, force: boolean?)
 			}
 			table.insert(out, item)
 			if is_delegate then
+				table.insert(sig, if last and string.match(last, "^%s*✗") then "failed" else "delegate")
 				table.insert(sig, (item.delegate_id or "") .. ":" .. tostring(item.parent_pane) .. ":" .. (item.delegate_label or ""))
 			end
-			table.insert(
-				sig,
-				key .. ":" .. state .. ":" .. (if limited then "L" else "n") .. ":" .. (if parked then "P" else "p") .. ":" .. (tab_name or "") .. ":" .. (last or "") .. ":" .. tostring(item.resume_at) .. ":" .. tostring(reset)
-			)
+			table.insert(sig, table.concat({
+				key, state, if limited then "L" else "n", if parked then "P" else "p",
+				tab_name or "", tostring(item.resume_at), tostring(reset), item.routing_to or "",
+			}, ":"))
+		end
+	end
+	for key, recent in recent_resumes do
+		if now - recent.at >= RESUME_COOLDOWN_S then recent_resumes[key] = nil end
+	end
+	for k in routing_panes do
+		if not seen_panes[k] then
+			routing_panes[k] = nil
+		end
+	end
+	for id_key, at_t in done_ids do
+		if now - at_t >= DONE_ID_KEEP_S then
+			done_ids[id_key] = nil
 		end
 	end
 	for k in transcript_cache do
@@ -694,16 +737,28 @@ local function publish(cx: any, force: boolean?)
 	end
 	local parked_cleanable = 0
 	for pid in parked_map do
-		if not working_panes[pid] then
+		if not working_panes[pid] and not routing_panes[tostring(pid)] then
 			parked_cleanable += 1
 		end
 	end
 	table.insert(sig, "P" .. tostring(parked_cleanable))
-	local s = table.concat(sig, "|")
-	if force or s ~= last_sig or (now - last_write) * 1000 >= HEARTBEAT_MS then
-		last_sig = s
-		last_write = now
-		pcall(tern.kv.set, "agents", { at = now, auto = schedule.auto, renaming_tabs = renaming_tabs, parked_cleanable = parked_cleanable, list = out })
+	if last_op then
+		table.insert(sig, table.concat({ last_op.level, last_op.text, last_op.body or "", tostring(last_op.at), last_op.id or "" }, ":"))
+	end
+	-- A heartbeat carries fresh text and metrics without treating streaming replies as status changes.
+	local current = table.concat(sig, "|")
+	local changed = current ~= status_sig
+	if changed then
+		status_sig = current
+		status_rev += 1
+	end
+	if force or changed or (now - last_write) * 1000 >= HEARTBEAT_MS then
+		local ok_write = pcall(tern.kv.set, "agents", {
+			at = now, status_rev = status_rev, refresh_id = last_refresh_id,
+			last_op = last_op, done_ids = done_ids, auto = schedule.auto, renaming_tabs = renaming_tabs,
+			parked_cleanable = parked_cleanable, list = out,
+		})
+		last_write = if ok_write then now else 0
 	end
 end
 
@@ -725,9 +780,13 @@ local function resume_now(cx: any, pane_key: string): boolean
 	if not a then
 		return false
 	end
+	local msg = said_last(a)
 	local ok = pcall(function()
 		cx.agents:ask(a.pane, RESUME_TEXT)
 	end)
+	if ok then
+		recent_resumes[pane_key] = { msg = msg, at = os.time() }
+	end
 	return ok
 end
 
@@ -738,9 +797,21 @@ local ALLOWED_ROUTE_TARGETS = {
 	stencil = "omp pass",
 	opencode = "OpenCode",
 }
-local routing_panes: { [string]: boolean } = {}
 local pending_toasts: { { level: string, title: string, body: string? } } = {}
 local pending_publish = false
+
+-- Process callbacks outlive their WindowCx. Only the next tick touches the UI.
+local function completed(id: string?, level: Level, title: string, body: string?)
+	record(level, title, id, body)
+	table.insert(pending_toasts, { level = level, title = title, body = body })
+	pending_publish = true
+end
+
+local function report(cx: any, id: string?, level: Level, title: string, body: string?)
+	record(level, title, id, body)
+	publish(cx, true)
+	cx:toast(level, title, body)
+end
 
 local function flush_pending(cx: any)
 	if #pending_toasts == 0 then
@@ -830,7 +901,7 @@ local function rename_context(cx: any)
 	return rows
 end
 
-local function rename_tabs(cx: any)
+local function rename_tabs(cx: any, id: string?)
 	if renaming_tabs then
 		cx:toast("info", "Already renaming tabs…")
 		return
@@ -839,20 +910,14 @@ local function rename_tabs(cx: any)
 	local function finish(res: any)
 		pcall(tern.fs.remove, path)
 		renaming_tabs = false
-		pending_publish = true
 		local ok, doc = pcall(tern.json.decode, res.stdout or "")
 		if not ok or type(doc) ~= "table" then doc = {} end
 		if res.status == 0 and doc.ok then
-			table.insert(pending_toasts, {
-				level = if doc.errors and #doc.errors > 0 then "error" else "success",
-				title = "Renamed " .. tostring(#(doc.renamed or {})) .. (if doc.renamed and #doc.renamed == 1 then " tab" else " tabs"),
-				body = doc.writer or doc.summary,
-			})
+			local count = #(doc.renamed or {})
+			completed(id, if doc.errors and #doc.errors > 0 then "error" else "success",
+				"Renamed " .. count .. (if count == 1 then " tab" else " tabs"), doc.writer or doc.summary)
 		else
-			table.insert(pending_toasts, {
-				level = "error", title = "Couldn't rename tabs",
-				body = one_line(str(doc.error) or str(res.stderr)),
-			})
+			completed(id, "error", "Couldn't rename tabs", one_line(str(doc.error) or str(res.stderr)))
 		end
 	end
 	renaming_tabs = true
@@ -860,7 +925,7 @@ local function rename_tabs(cx: any)
 		local rows = rename_context(cx)
 		if #rows == 0 then
 			renaming_tabs = false
-			cx:toast("info", "No agent tabs to rename")
+			report(cx, id, "info", "No agent tabs to rename", nil)
 			return
 		end
 		tern.fs.write(path, tern.json.encode(rows))
@@ -902,22 +967,25 @@ local function route_hints(cx: any, a: any): {string}
 	return hints
 end
 
-local function route_session(cx: any, key: string, a: any, target: string)
+local function route_session(cx: any, key: string, a: any, target: string, id: string?)
 	local target_name = ALLOWED_ROUTE_TARGETS[target]
 	if not target_name then
-		cx:toast("warning", "Unknown route target")
+		report(cx, id, "warning", "Unknown route target", nil)
 		return
 	end
 	if str(a.state) == "working" then
-		cx:toast("info", "Session is in flight", "Wait until it finishes before routing.")
+		report(cx, id, "warning", "Session is in flight", "Wait until it finishes before routing.")
 		return
 	end
 	if routing_panes[key] then
 		cx:toast("info", "Already routing this session…")
 		return
 	end
-	routing_panes[key] = true
+	route_seq += 1
+	local token = route_seq
+	routing_panes[key] = { target = target, token = token }
 	finish_stop(key, said_last(a))
+	publish(cx, true)
 	local argv = { tern_orch_exe(), "reroute", "--pane", key, "--to", target, "--json" }
 	local cwd, model, cmd = str(a.cwd), str(a.model), str(a.command)
 	if cwd then
@@ -952,7 +1020,9 @@ local function route_session(cx: any, key: string, a: any, target: string)
 	-- once the hook returns. Queue UI feedback + forced publish for the next tick(cx).
 	local ok, err = pcall(tern.process.run, argv, { cwd = REPO_ROOT, timeout_ms = 180000 }, function(res)
 		if hints_file then pcall(tern.fs.remove, hints_file) end
-		routing_panes[key] = nil
+		if routing_panes[key] and routing_panes[key].token == token then
+			routing_panes[key] = nil
+		end
 		local doc = nil
 		if res.stdout ~= nil and res.stdout ~= "" then
 			local okj, parsed = pcall(tern.json.decode, res.stdout)
@@ -962,30 +1032,24 @@ local function route_session(cx: any, key: string, a: any, target: string)
 		end
 		if res.status == 0 and doc and doc.ok then
 			watch_reroute(doc)
-			table.insert(pending_toasts, {
-				level = "success",
-				title = "Routed to " .. target_name,
-				body = str(doc.summary) or target_name,
-			})
+			completed(id, "success", "Routed to " .. target_name, str(doc.summary) or target_name)
 		else
 			local why = (doc and str(doc.error)) or one_line(str(res.stderr)) or "reroute failed"
-			table.insert(pending_toasts, {
-				level = "error",
-				title = "Route to " .. target_name .. " failed",
-				body = why,
-			})
+			completed(id, "error", "Route to " .. target_name .. " failed", why)
 		end
-		pending_publish = true
 	end)
 	if not ok then
 		if hints_file then pcall(tern.fs.remove, hints_file) end
-		routing_panes[key] = nil
-		cx:toast("error", "Couldn't run tern-orch reroute", one_line(tostring(err)))
+		if routing_panes[key] and routing_panes[key].token == token then
+			routing_panes[key] = nil
+		end
+		report(cx, id, "error", "Couldn't run tern-orch reroute", one_line(tostring(err)))
 	end
 end
 
-local function clean_parked(cx: any): (number, number)
+local function clean_parked(cx: any, id: string?): (number, number)
 	if not cx or not cx.session or not cx.layout then
+		record("error", "Couldn't clean parked panes", id)
 		return 0, 0
 	end
 	local working: { [number]: boolean } = {}
@@ -994,10 +1058,10 @@ local function clean_parked(cx: any): (number, number)
 			working[a.pane] = true
 		end
 	end
-	local closed, skipped_working = 0, 0
+	local closed, skipped_working, failed = 0, 0, 0
 	local sched_changed = false
 	for pid in parked_panes(cx) do
-		if working[pid] then
+		if working[pid] or routing_panes[tostring(pid)] then
 			skipped_working += 1
 		else
 			local ok = pcall(function()
@@ -1010,20 +1074,23 @@ local function clean_parked(cx: any): (number, number)
 					schedule.items[key] = nil
 					sched_changed = true
 				end
+			else
+				failed += 1
 			end
 		end
 	end
 	if sched_changed then
 		save_schedule()
 	end
-	publish(cx, true)
-	if closed > 0 then
+	if failed > 0 then
+		report(cx, id, "error", "Closed " .. closed .. " parked panes, " .. failed .. " failed", nil)
+	elseif closed > 0 then
 		local note = if skipped_working > 0 then ("Kept " .. tostring(skipped_working) .. " working.") else nil
-		cx:toast("success", "Closed " .. tostring(closed) .. " parked pane" .. (if closed == 1 then "" else "s"), note)
+		report(cx, id, "success", "Closed " .. tostring(closed) .. " parked pane" .. (if closed == 1 then "" else "s"), note)
 	elseif skipped_working > 0 then
-		cx:toast("info", "No idle parked panes", "Kept " .. tostring(skipped_working) .. " still working.")
+		report(cx, id, "info", "No idle parked panes", "Kept " .. tostring(skipped_working) .. " still working.")
 	else
-		cx:toast("info", "No parked panes to clean")
+		report(cx, id, "info", "No parked panes to clean", nil)
 	end
 	return closed, skipped_working
 end
@@ -1041,8 +1108,8 @@ local function safe_start_cwd(cwd: string?): boolean
 	if not cwd or #cwd < 3 or #cwd > 260 then
 		return false
 	end
-	local norm = string.lower(string.gsub(cwd, "/", "\\"))
-	local root = string.lower(string.gsub(WORKSPACE, "/", "\\"))
+	local norm = string.lower((string.gsub(cwd, "/", "\\")))
+	local root = string.lower((string.gsub(WORKSPACE, "/", "\\")))
 	if root == "" then
 		return false
 	end
@@ -1076,14 +1143,18 @@ local function handle_requests(cx: any)
 		if okj and type(req) == "table" then
 			local key = tostring(req.pane or "")
 			local a = find_agent(key)
+			local id = str(req.id)
 			if req.op == "ask" or req.op == "interrupt" or req.op == "stop" then
 				local it = schedule.items[key]
 				if it and it.auto then -- the owner is busy with this chat, even if it is missing right now
 					finish_stop(key, if a then said_last(a) else nil)
 				end
 			end
-			if req.op == "rename_tabs" then
-				rename_tabs(cx)
+			if req.op == "refresh" then
+				last_refresh_id = id
+				publish(cx, true)
+			elseif req.op == "rename_tabs" then
+				rename_tabs(cx, id)
 			elseif req.op == "ask" and a and str(req.text) then
 				local ok = pcall(function()
 					cx.agents:ask(a.pane, req.text)
@@ -1120,10 +1191,13 @@ local function handle_requests(cx: any)
 			elseif req.op == "auto" then
 				schedule.auto = req.on == true
 				save_schedule()
+				record("success", if schedule.auto then "Auto-resume: ON" else "Auto-resume: OFF", id)
 				publish(cx, true)
+			elseif routing_panes[key] and (req.op == "now" or req.op == "arm" or req.op == "arm_in" or req.op == "cancel") then
+				report(cx, id, "warning", "Already routing this session…", nil)
 			elseif req.op == "arm" and a then
 				if not is_agent_limited(a) then
-					cx:toast("info", "Not quota-limited", "Only sessions stopped by quota can be scheduled.")
+					report(cx, id, "warning", "Not quota-limited", "Only sessions stopped by quota can be scheduled.")
 				else
 					local model = str(a.model)
 					local provider = provider_of(model, str(a.command))
@@ -1135,34 +1209,45 @@ local function handle_requests(cx: any)
 						request_quota_refresh()
 						arm(key, os.time() + UNKNOWN_RETRY_S, said_last(a), true)
 					end
+					record("success", if reset then "Resume scheduled at reset" else "Retry scheduled in 30m", id)
 					publish(cx, true)
 				end
 			elseif req.op == "arm_in" and a then
 				if not is_agent_limited(a) then
-					cx:toast("info", "Not quota-limited", "Only sessions stopped by quota can be scheduled.")
+					report(cx, id, "warning", "Not quota-limited", "Only sessions stopped by quota can be scheduled.")
 				else
 					local secs = tonumber(req.seconds) or 1800
 					secs = math.clamp(secs, 60, 24 * 3600)
 					arm(key, os.time() + secs, said_last(a), false)
+					record("success", "Resume scheduled", id)
 					publish(cx, true)
 				end
 			elseif req.op == "cancel" then
 				finish_stop(key, if a then said_last(a) else nil)
+				record("success", "Scheduled resume cancelled", id)
 				publish(cx, true)
 			elseif req.op == "now" and a then
-				if not is_agent_limited(a) and not schedule.items[key] then
-					cx:toast("info", "Not quota-limited", "Open the tab directly to reply to a finished session.")
+				-- Cancellation also marks a stop handled. Only a successful send starts this cooldown.
+				local recent = recent_resumes[key]
+				if recent and recent.msg == said_last(a) and os.time() - recent.at < RESUME_COOLDOWN_S then
+					report(cx, id, "info", "Already sent continue", nil)
+				elseif not is_agent_limited(a) and not schedule.items[key] then
+					report(cx, id, "warning", "Not quota-limited", "Open the tab directly to reply to a finished session.")
 				else
 					finish_stop(key, said_last(a))
-					if not resume_now(cx, key) then
-						cx:toast("warning", "Couldn't resume yet", "The agent's input isn't ready.")
+					if resume_now(cx, key) then
+						record("success", "Sent continue", id)
+						publish(cx, true)
+					else
+						report(cx, id, "warning", "Couldn't resume yet", "The agent's input isn't ready.")
 					end
-					publish(cx, true)
 				end
 			elseif req.op == "route" and a and str(req.target) then
-				route_session(cx, key, a, string.lower(req.target))
+				route_session(cx, key, a, string.lower(req.target), id)
 			elseif req.op == "clean_parked" then
-				clean_parked(cx)
+				clean_parked(cx, id)
+			elseif req.op == "arm" or req.op == "arm_in" or req.op == "now" or req.op == "route" then
+				report(cx, id, "warning", "Session or route unavailable", nil)
 			end
 		end
 	end
@@ -1189,6 +1274,7 @@ local function run_schedule(cx: any)
 		if it.auto and not (a and (said_last(a) or str(a.state) == "exited")) then
 			-- Missing or blank, usually for a moment. Wait until it can be checked again, but not for good.
 			if now - it.at > GIVE_UP_S then
+				record("warning", "Gave up resuming an agent", nil, "Its input never became ready.")
 				schedule.items[key] = nil
 				changed = true
 			end
@@ -1207,10 +1293,12 @@ local function run_schedule(cx: any)
 				changed = true
 				local tab_names = live_tab_names(cx)
 				local name = tab_names[a.pane] or short_model(str(a.model), str(a.command)) or "Agent"
+				record("success", "Resumed " .. name, nil, nil)
 				if not cx:notify({ title = "Resumed " .. name, body = "Sent \"" .. RESUME_TEXT .. "\".", id = "resume-" .. key, pane = a.pane }) then
 					cx:toast("success", "Resumed " .. name, "Sent \"" .. RESUME_TEXT .. "\".")
 				end
 			elseif now - it.at > GIVE_UP_S then
+				record("warning", "Gave up resuming an agent", nil, "Its input never became ready.")
 				schedule.items[key] = nil
 				changed = true
 				cx:toast("warning", "Gave up resuming an agent", "Its input never became ready.")
@@ -1448,7 +1536,7 @@ tern.command({
 	id = "rename_tabs",
 	title = "Session Manager: Rename all agent tabs",
 	icon = "tag",
-	run = rename_tabs,
+	run = function(cx) rename_tabs(cx, nil) end,
 })
 
 tern.command({
@@ -1464,6 +1552,7 @@ tern.command({
 	icon = "clock",
 	run = function(cx)
 		schedule.auto = not schedule.auto
+		record("success", if schedule.auto then "Auto-resume: ON" else "Auto-resume: OFF", nil)
 		save_schedule()
 		publish(cx, true)
 		cx:toast(
@@ -1480,6 +1569,6 @@ tern.command({
 	title = "Session Manager: Clean idle parked panes",
 	icon = "trash",
 	run = function(cx)
-		clean_parked(cx)
+		clean_parked(cx, nil)
 	end,
 })

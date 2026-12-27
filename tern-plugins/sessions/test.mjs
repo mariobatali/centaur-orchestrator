@@ -38,7 +38,7 @@ local function make_cx()
 				return h.messages or {}
 			end,
 			list = function() check_alive(); if h.list_fails then error("busy") end return h.agents end,
-			ask = function(_, pane, text) check_alive(); table.insert(h.asked, pane .. ":" .. text) end,
+			ask = function(_, pane, text) check_alive(); if h.ask_fails then error("not ready") end; table.insert(h.asked, pane .. ":" .. text) end,
 		},
 		notify = function() check_alive(); return true end,
 		toast = function(_, level, title, body) check_alive(); table.insert(h.toasts, { level = level, title = title, body = body }) end,
@@ -147,13 +147,34 @@ h.reset(at(23, 12, 0))
 local function node(kids) return { kids = kids } end
 tern.ui = {
 	row = node, col = node, text = node,
-	card = function(title, body) return node(body) end,
-	span = function(label) return label end,
-	badge = function(label) return { label = label } end,
+	card = function(title, body, opts) return { title = title, kids = body, opts = opts } end,
+	node = function(kind, props, kids) return { kind = kind, p = props, kids = kids } end,
+	button = function(label, props)
+		assert(props.size == "md" and props.key and props.actions.click)
+		assert(type(props.on) == "boolean" and type(props.busy) == "boolean" and props.disabled == props.busy)
+		return { kind = "button", p = props, label = label }
+	end,
+	span = function(label, tone) h.tones[label] = tone; return label end,
+	badge = function(label, tone) return { kind = "badge", label = label, tone = tone } end,
 }
 tern.block = { define = function(_, hooks) h.host = hooks end }
-tern.kv.get = function(k) return copy(h.kv[k]) end
-tern.pane = { list = function() return h.panes end }
+local renders, reads, spawns, pane_reads = 0, 0, 0, 0
+tern.kv.get = function(k) reads += 1; return copy(h.kv[k]) end
+tern.timer = function(ms, fn)
+	local timer = { ms = ms, fire = fn, cancel = function(self) self.cancelled = true end }
+	if ms == 60000 then h.stats_timer = timer end
+	return timer
+end
+local run = tern.process.run
+tern.process.run = function(argv, opts, cb)
+	if argv[1] ~= "node" then return run(argv, opts, cb) end
+	spawns += 1
+	if h.stats_mode == "throw" then error("spawn failed") end
+	if h.stats_mode == "defer" then h.stats_cb = cb; return end
+	cb({ status = if h.stats_mode == "exit" then 1 else 0, stdout = if h.stats_mode == "invalid" then "bad json" else {} })
+end
+h.files[tern.plugin.dir .. "\\session_stats.mjs"] = true
+tern.pane = { list = function() pane_reads += 1; return h.panes end }
 do
 ${read("host.luau")}
 end
@@ -164,8 +185,11 @@ h.panes = {
 	{ pane = 4, is_delegate = true, parent_pane = 1, state = "idle", limited = true },
 	{ pane = 5, is_delegate = true, parent_pane = 1, state = "waiting_input" },
 }
-h.kv.agents = { at = h.now, list = h.panes }
-local cx = { pane = 100, toast = function(_, _, msg) h.toast = msg end }
+table.insert(h.panes, { pane = 100 })
+h.tones = {}
+for _, a in h.panes do a.last = "hidden reply" end
+h.kv.agents = { at = h.now, list = h.panes, parked_cleanable = 2 }
+local cx = { pane = 100, render = function() renders += 1 end, toast = function(_, _, msg) h.toast = msg end }
 local state = h.host.init(cx)
 local rows = h.host.view(state).main.kids[1].kids
 local byKey = {}
@@ -176,14 +200,63 @@ for i, row in rows do
 		assert(rows[i-1].p.key == "a1" or rows[i-1].p.key == "r1")
 	end
 end
+local function view()
+	local out = {}
+	for _, item in h.host.view(state).main.kids[1].kids do out[item.p.key] = item end
+	return out
+end
+local function click(action)
+	local act, val = action:match("^([^=]+)=(.*)$")
+	h.host.event(state, { ev = "action", act = act, value = val }, cx)
+end
+local function sync()
+	local timer = state.timer
+	assert(timer and not timer.cancelled)
+	timer.fire()
+end
+local function busy(btn, label)
+	assert(btn.kind == "button" and btn.label == label and btn.p.busy and btn.p.disabled, label)
+end
+local function status()
+	return view()["manager-status"].kids
+end
+for _, key in { "a1", "a3", "a4", "a5" } do
+	for _, item in byKey[key].kids do assert(item.kids ~= "hidden reply" and item.p.key ~= "l") end
+end
+assert(rows[2].p.role == "manager-status" and status()[1].kids[1].label == "Live · updated now")
+assert(status()[1].kids[2].label == "Auto-resume: OFF")
+assert(byKey.summary.kids[2].p.gap == "md" and byKey.r4.p.gap == "md" and byKey.footer.p.gap == "md")
+local dividers = 0
+for _, row in rows do
+	if row.p.role == "session-divider" then dividers += 1 end
+end
+assert(dividers == 4 and byKey["div-footer"] and not byKey["div-2"])
+local legend = rows[#rows]
+assert(legend.title == "Legend" and byKey.summary.kids[2].kids[3].p.on)
+for _, label in { "● running", "◌ starting", "✓ done", "✗ failed", "■ stopped", "? lost", "↩ moved lead" } do
+	assert(legend.kids[2].kids:find(label, 1, true))
+end
+local icons = legend.kids[4].kids
+for i, name in { "bell", "clock", "play", "check" } do
+	local pair = icons[i].kids
+	assert(pair[1].kind == "icon" and pair[1].p.name == name)
+	assert(pair[2].kids == ({ "Needs you", "Out of quota", "Working", "Done" })[i])
+end
+assert(icons[5].kids == "⏰ Scheduled resume")
+click(byKey.summary.kids[2].kids[3].p.actions.click)
+assert(not view().legend and not view().summary.kids[2].kids[3].p.on)
+click("legend=toggle")
+assert(view().legend)
 local rename = byKey.footer.kids[2]
 assert(rename.p.key == "rename-tabs" and rename.label == "Rename tabs" and rename.p.actions.click == "rename_tabs=all")
 local event = { ev = "action", act = "rename_tabs", value = "all" }
 h.host.event(state, event, cx)
 assert(h.toast == "Renaming agent tabs…" and h.files["data/requests/" .. h.now .. "-" .. 1 .. ".json"].op == "rename_tabs")
+busy(view().footer.kids[2], "Renaming tabs…")
+assert(status()[2].kids == "Renaming tabs…")
 h.kv.agents.renaming_tabs = true
-h.host.key(state, { text = "r" }, cx)
-assert(state.renaming_tabs)
+sync()
+assert(state.renaming_tabs and state.timer.ms == 2000)
 for _, row in h.host.view(state).main.kids[1].kids do
 	if row.p.key == "footer" then assert(row.kids[2].label == "Renaming tabs…") end
 end
@@ -199,8 +272,8 @@ local act, value = string.match(child.p.actions.click, "^(%w+)=(%d+)$")
 h.host.event(state, { ev = "action", act = act, value = value, window = "phone" }, cx)
 assert(table.concat(h.ran[#h.ran], " ") == "tern focus --window phone 2")
 h.panes[2].state = "idle"
-h.panes[2].last = "done"
-h.host.key(state, { text = "r" }, cx)
+h.panes[2].last = "review done: 0 ✗, 12 ✓"
+sync()
 local done = {}
 for _, row in h.host.view(state).main.kids[1].kids do
 	done[row.p.key] = row
@@ -208,7 +281,7 @@ end
 assert(done.a1.kids[1].label == "1 delegate")
 assert(done.a2.p.role == "delegate-row")
 h.panes[2].last = "✗ failed: sandbox error"
-h.host.key(state, { text = "r" }, cx)
+sync()
 local failed = {}
 for _, row in h.host.view(state).main.kids[1].kids do
 	failed[row.p.key] = row
@@ -216,6 +289,177 @@ end
 assert(failed.a2.p.role == "card-idle")
 assert(failed.a2.kids[#failed.a2.kids].kids == "✗ failed: sandbox error")
 assert(string.match(failed.r2.kids[1].p.actions.click, "^route=2:"))
+assert(h.tones["✗ failed: sandbox error"] == "error")
+local snap = h.kv.agents
+snap.renaming_tabs = false
+sync()
+assert(not view().footer.kids[2].p.busy)
+click("auto=1")
+local auto = view().footer.kids[1]
+busy(auto, "Auto-resume: ON")
+assert(auto.p.on and auto.p.variant == "primary" and status()[1].kids[2].tone == "accent")
+sync()
+assert(view().footer.kids[1].p.busy)
+snap.auto = true
+sync()
+assert(not view().footer.kids[1].p.busy)
+click("auto=0")
+busy(view().footer.kids[1], "Auto-resume: OFF")
+h.now += 10
+sync()
+assert(view().footer.kids[1].p.on and not view().footer.kids[1].p.busy)
+click("clean_parked=all")
+busy(view().footer.kids[3], "Cleaning…")
+assert(status()[2].kids == "Cleaning parked…")
+snap.parked_cleanable = 0
+sync()
+assert(not view().footer.kids[3])
+click("arm=4")
+busy(view().r4.kids[1], "Scheduling…")
+h.panes[4].resume_at = h.now + 100
+sync()
+assert(status()[1].kids[3].label == "⏰ 1 scheduled")
+click("cancel=4")
+busy(view().r4.kids[1], "Cancelling…")
+h.panes[4].resume_at = nil
+sync()
+click("now=4")
+busy(view().r4.kids[1], "Sending continue…")
+h.now += 1
+snap.last_op = { id = state.pending["4"].id, text = "Couldn't resume yet", level = "warning", at = h.now }
+sync()
+assert(not view().r4.kids[1].p.busy and status()[2].kids == "⚠ Couldn't resume yet · now")
+click("route_toggle=1")
+assert(view().r1.kids[1].p.on and #view().r1.kids > 1)
+click("route=4:codex")
+busy(view().r4.kids[1], "Routing to Codex…")
+assert(status()[2].kids == "Routing 1 session…")
+local n = #tern.fs.list("data/requests")
+click("now=4")
+click("route=4:agy")
+assert(#tern.fs.list("data/requests") == n)
+h.panes[4].routing_to = "codex"
+h.now += 12
+snap.at = h.now - 4
+sync()
+assert(status()[1].kids[1].label == "Live · updated 4s ago")
+assert(not state.pending["4"] and state.timer.ms == 2000)
+busy(view().r4.kids[1], "Routing to Codex…")
+click("arm=4")
+click("route=4:agy")
+assert(#tern.fs.list("data/requests") == n)
+h.panes[4].routing_to = nil
+snap.last_op = { text = "Routed to Codex", level = "success", at = h.now }
+sync()
+assert(not view().r4.kids[1].p.busy and status()[2].kids == "✓ Routed to Codex · now")
+assert(state.timer.ms == 10000 and h.stats_timer.ms == 60000 and spawns == 1)
+local idle = state.timer
+click("refresh=all")
+local pending = state.pending.refresh
+assert(idle.cancelled and state.timer.ms == 2000 and pending.wait_desktop)
+assert(h.files["data/requests/" .. pending.id .. ".json"].op == "refresh")
+assert(h.files["data/../quota/refresh-request"] == tostring(h.now))
+busy(view().summary.kids[2].kids[1], "Refreshing…")
+assert(status()[2].kids == "Refreshing…")
+assert(h.host.key(state, { text = "r" }, cx))
+click("refresh=all")
+assert(state.pending.refresh == pending and spawns == 2)
+h.now += 2
+sync()
+assert(state.pending.refresh and state.timer.ms == 2000)
+snap.refresh_id = pending.id
+sync()
+assert(not state.pending.refresh and state.timer.ms == 10000 and status()[2].kids == "ⓘ Sessions refreshed · now")
+
+local function step(seconds)
+	h.now += seconds
+	sync()
+end
+local before, kv, nodes, panes = renders, reads, spawns, pane_reads
+for _ = 1, 5 do step(10) end
+assert(renders == before and reads == kv + 5 and spawns == nodes and pane_reads == panes)
+step(10)
+assert(renders == before + 1 and not state.stale)
+h.stats_timer.fire()
+assert(spawns == nodes + 1 and renders == before + 1)
+snap.status_rev = 2
+snap.last_op = { text = "Route to Codex failed", level = "error", body = "offline: login expired", at = h.now + 10 }
+h.files["data/../quota/kv.json"] = { codex = { reading = { windows = ROOM } } }
+step(10)
+assert(renders == before + 2 and status()[2].kids == "✗ Route to Codex failed: offline: login expired · now")
+assert(view()["quota-strip"].kids[1].p.actions.click == "usage=open")
+snap.last_op = { text = "Gave up", level = "warning", body = "Input unavailable", at = h.now }
+snap.status_rev += 1
+step(10)
+assert(status()[2].kids == "⚠ Gave up: Input unavailable · 10s ago")
+
+h.stats_mode = "defer"
+assert(h.host.key(state, { text = "r" }, cx))
+busy(view().summary.kids[2].kids[1], "Refreshing…")
+assert(state.timer.ms == 2000 and state.pending.refresh.wait_desktop)
+-- CF3: an unrelated heartbeat (snap.at bump without matching refresh_id) must not confirm refresh.
+snap.at = h.now + 1
+h.stats_cb({ status = 0, stdout = {} })
+step(2)
+assert(state.pending.refresh)
+snap.refresh_id = state.pending.refresh.id
+step(2)
+assert(not state.pending.refresh and state.timer.ms == 10000)
+-- CF2: routine info refresh does not hide a recent warning/error last_op.
+assert(status()[2].kids == "⚠ Gave up: Input unavailable · 14s ago")
+snap.last_op = { text = "Routed to Codex", level = "success", at = h.now }
+for _, mode in { "exit", "invalid", "throw", "ok" } do
+	h.stats_mode = mode
+	click("refresh=all")
+	snap.refresh_id = state.pending.refresh.id
+	step(2)
+	assert(not state.pending.refresh)
+	assert(status()[2].kids == (if mode == "ok" then "ⓘ Sessions refreshed · now" else "⚠ Sessions refreshed (stats unavailable) · now"))
+end
+-- CF4: done_ids confirms an earlier pending request even when last_op moved on.
+click("now=4")
+click("auto=0")
+local now_id = state.pending["4"].id
+local auto_id = state.pending.auto.id
+snap.auto = false
+snap.last_op = { text = "Auto-resume: OFF", level = "success", at = h.now, id = auto_id }
+snap.done_ids = { [now_id] = h.now, [auto_id] = h.now }
+step(2)
+assert(not state.pending["4"] and not state.pending.auto)
+click("refresh=all")
+step(10)
+assert(not state.pending.refresh and status()[2].kids == "⚠ Desktop refresh not confirmed · now")
+h.stats_mode = "defer"
+click("refresh=all")
+snap.refresh_id = state.pending.refresh.id
+step(10)
+assert(not state.pending.refresh and status()[2].kids == "⚠ Sessions refreshed (stats unavailable) · now")
+h.stats_cb({ status = 0, stdout = {} })
+h.stats_mode = nil
+snap.at = h.now - 150
+step(0)
+assert(not state.stale)
+step(1)
+assert(state.stale and status()[1].kids[1].tone == "warning")
+local requests = #tern.fs.list("data/requests")
+click("refresh=all")
+assert(not state.pending.refresh.wait_desktop and #tern.fs.list("data/requests") == requests)
+step(2)
+assert(not state.pending.refresh)
+step(121)
+assert(status()[1].kids[1].label == "Paused" and #status() == 2 and not view().r4)
+snap.at = h.now
+sync()
+assert(not state.stale)
+snap.at = h.now - 4
+state = h.host.init(cx)
+assert(#tern.fs.list("data/requests") == requests and state.timer.ms == 10000)
+snap.at -= 1
+state = h.host.init(cx)
+assert(#tern.fs.list("data/requests") == requests + 1 and state.opening and not state.pending.refresh)
+snap.refresh_id = state.opening.id
+step(2)
+assert(not state.opening and state.timer.ms == 10000)
 print("host passed")
 `;
 
@@ -233,6 +477,8 @@ try {
 	writeFileSync(join(dir, "bundle.luau"), source);
 	process.stdout.write(execFileSync(process.env.LUAU || "luau", [join(dir, "bundle.luau")], { encoding: "utf8" }));
 } catch (e) {
+	const line = Number(String(e.stderr).match(/bundle\.luau:(\d+)/)?.[1]);
+	if (line) console.error(source.split("\n")[line - 1]);
 	process.stdout.write((e.stdout || "") + (e.stderr || e.message));
 	process.exitCode = 1;
 } finally {

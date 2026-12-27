@@ -10,10 +10,20 @@ and delegate context to name live, single-pane agent tabs by project and task.
 Split tabs, parked panes and delegate tabs keep their names.
 
 ## What it shows
+- Sessions refreshes once a minute. It checks for major changes every 10 seconds
+  and follows active operations every 2 seconds. Streaming replies stay quiet.
+  **Refresh** or **r** requests fresh desktop state, stats and quota readings.
+  The status bar warns if the desktop does not confirm or stats are unavailable.
 - **Live Quota Strip** at the top: Claude, Codex, and Gemini 5h/7d usage and
   reset times read from the Usage Limits plugin (`../limits`), with
-  **Refresh** and **Usage ›** jumping straight to the full page.
+  **Usage ›** or any quota badge opening the full page.
+- The **status bar** shows snapshot age, auto-resume, scheduled resumes and
+  active operations. The latest result stays visible for two minutes. If you
+  see **Paused**, open Tern on the PC to resume updates.
+- **Legend** toggles the guide at the bottom. It starts open and explains
+  Delegate Tabs marks, session icons and the scheduled resume alarm.
 - **Ongoing Agent Cards** sorted **Needs you → Out of quota → Working → Done**:
+  - Tab titles with message previews hidden. Failed delegates keep a short error line.
   - Shorthand model name (`astra`, `opus`, `neon`, `helium`),
     working repo, state, and age.
   - Context window % / tokens and turn counts (from local Codex/Claude session
@@ -38,9 +48,8 @@ Your own plugin's page can join them: write `plugin-data/inbox/pages/<id>.json` 
   mid-turn after partial output.
 - **Manual arming by default:** Out-of-quota cards show **Resume at reset**
   (sends `continue` 90 s after the provider's future reset time) and **Resume
-  now**; any waiting or idle session can also be resumed with **Continue**,
-  **At reset**, or **In 30m**.
-- **Auto-continue: off / on** toggle in the footer (and palette:
+  now**. Choose **Cancel** to remove a scheduled resume.
+- **Auto-resume: OFF / ON** toggle in the footer (and palette:
   **Session Manager: Toggle Auto-continue on quota reset**): when turned on,
   a chat that stopped on its CLI's own quota error is sent `continue` 90 s after the
   reset. It is strict, because it types into chats by itself:

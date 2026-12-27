@@ -130,6 +130,59 @@ def find_blocks(marker: str) -> list[int]:
     return found
 
 
+def pane_info(block: int) -> dict[str, Any] | None:
+    """Combine layout metadata with the process details of a live or parked pane."""
+    try:
+        doc = json.loads(_tern("inspect", "--json"))
+    except (DelegateError, ValueError, TypeError, OSError):
+        return None
+
+    def rows(parent, field):
+        values = parent.get(field) if isinstance(parent, dict) else None
+        return [v for v in values if isinstance(v, dict)] if isinstance(values, list) else []
+
+    matches = []
+    tab_name = None
+    for session in rows(doc, "sessions"):
+        for tab in rows(session, "tabs"):
+            blocks = rows(tab, "blocks")
+            for item in blocks:
+                if item.get("id") == block:
+                    matches.append(item)
+                    if len(blocks) == 1:
+                        tab_name = tab.get("name")
+        matches.extend(p for p in rows(session, "parked") if p.get("id") == block)
+    matches.extend(p for p in rows(doc, "panes") if p.get("pane") == block)
+    if not matches:
+        return None
+
+    info: dict[str, Any] = {
+        "pane": block, "title": None, "cwd": None, "args": [], "command": None,
+        "omp_session_file": None, "tab_name": tab_name if isinstance(tab_name, str) else None,
+        "exited": False, "live": None, "alive": True,
+    }
+    for item in matches:
+        for field in ("title", "cwd", "command", "omp_session_file"):
+            value = item.get(field)
+            if field == "command" and isinstance(value, list):
+                value = " ".join(v for v in value if isinstance(v, str))
+            if isinstance(value, str) and value.strip():
+                info[field] = value
+        args = item.get("args")
+        if isinstance(args, list) and args and all(isinstance(v, str) for v in args):
+            info["args"] = args
+        if "exited" in item:
+            ex = item.get("exited")
+            if ex is not None and ex != "" and ex is not False:
+                info["exited"] = True
+        if isinstance(item.get("live"), bool):
+            info["live"] = item["live"]
+    info["alive"] = (info["live"] is not False) and not info["exited"]
+    if not info["command"] and info["args"]:
+        info["command"] = " ".join(info["args"])
+    return info
+
+
 def omp_chats() -> dict[int, Path]:
     """The panes OMP runs in, each with the file its chat is saved in."""
     try:

@@ -7,7 +7,7 @@ import time
 import pytest
 from test_server import call
 
-from tern_orchestrator import DelegateError, handover, jobs, panel, server, tern
+from tern_orchestrator import DelegateError, cli, handover, jobs, panel, server, tern
 
 SLOTS = {
     "neon": {"provider": "agy", "model": "gemini-9-neon"},
@@ -53,6 +53,260 @@ def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(tern, "rename", lambda block, name: Desk.names.append(name))
     monkeypatch.setattr(tern, "tab_name", lambda block: None)
     return Desk
+
+
+@pytest.fixture
+def pair(desk, monkeypatch):
+    old = chat("claude-11111111", ago=65)
+    new = chat("claude-22222222")
+    old["key"] = "12345678-1234-4321-abcd-111111111111"
+    desk.chats = [new, old]
+    desk.panes = {1: {"command": "claude", "cwd": "."}, 2: {"command": "claude", "cwd": "."}}
+    monkeypatch.setattr(tern, "pane_info", desk.panes.get)
+    monkeypatch.setattr(tern, "omp_chats", lambda: {})
+
+    def listed(*args, given=None):
+        desk.asked.append((*args, given) if given is not None else args)
+        if "--containing-stdin" in args:
+            needles = json.loads(given or "[]")
+            assert args[:4] == ("--days", "30", "--app", "Claude") or args[:2] == ("--days", "30")
+            return [c for c in desk.chats if all(t.lower() in c.get("text", "").lower() for t in needles)]
+        if "--containing" not in args:
+            return desk.chats
+        assert args[:4] == ("--days", "30", "--app", "Claude")
+        return [c for c in desk.chats if all(t in c.get("text", "") for t in args[5:])]
+
+    monkeypatch.setattr(handover, "_listed", listed)
+    return desk
+
+
+def test_two_handoffs_in_one_folder(pair):
+    for pane, saved, filename in (
+        (1, pair.chats[1], "handoff-gemini-08dac931-b95f6f9f.md"),
+        (2, pair.chats[0], "handoff-codex-abcdefab-cdefabcd.md"),
+    ):
+        saved["text"] = f"Take over chat as lead: read /handoffs/{filename} first"
+        pair.panes[pane]["args"] = ["acp", "--typed=claude", saved["text"]]
+    assert handover.find_chat_for_pane(1) == pair.chats[1]
+    assert handover.find_chat_for_pane(2) == pair.chats[0]
+
+
+def test_fresh_transcript_combined_then_individual(pair):
+    hints = ["original request for a menu", "later answer about navigation"]
+    pair.chats[1]["text"] = " ".join(hints)
+    assert handover.find_chat_for_pane(1, hints=hints) == pair.chats[1]
+    assert len(pair.asked) == 2
+    assert handover.find_chat_for_pane(1, hints=[hints[0], "different formatting"]) == pair.chats[1]
+
+
+@pytest.mark.parametrize("flag", ["--resume", "-r", "--session-id", "--conversation-id", "codex resume"])
+def test_resume_key(pair, flag):
+    old = pair.chats[1]
+    if flag == "codex resume":
+        pair.panes[1]["command"] = "codex"
+        for c in pair.chats:
+            c["app"] = "Codex"
+    for token in (old["key"], old["key"][:8], old["id"]):
+        assert handover.find_chat_for_pane(1, command=f'{flag} "{token}"') == old
+
+
+def test_live_title_and_unique_truncation(pair):
+    pair.panes[1]["title"] = " ABOUT   Claude-11111111 "
+    assert handover.find_chat_for_pane(1) == pair.chats[1]
+    pair.chats[1]["title"] = "a" * 79 + "…"
+    pair.panes[1]["title"] = "a" * 90
+    assert handover.find_chat_for_pane(1) == pair.chats[1]
+
+
+def test_ambiguity_and_no_cross_app(pair):
+    with pytest.raises(DelegateError, match="ambiguous.*claude-22222222.*claude-11111111.*--chat"):
+        handover.find_chat_for_pane(1, title="Claude", command="--resume -r", hints=[
+            "short", "usage limit reached", "out of extra usage", "resets tomorrow", "rate limit reached",
+        ])
+    assert pair.asked == [("--days", "30", "--app", "Claude")]
+    pair.panes[1]["command"] = "codex"
+    with pytest.raises(DelegateError, match="no saved chat"):
+        handover.find_chat_for_pane(1)
+
+
+def test_omp_file_precedes_other_signals(pair):
+    pair.panes[1]["omp_session_file"] = "/sessions/key-dead-beef.jsonl"
+    pair.chats.append(chat("omp-deadbeef", app="OMP"))
+    assert handover.find_chat_for_pane(1) == pair.chats[-1]
+    assert pair.asked == [("--days", "30", "--app", "OMP")]
+
+
+def test_recent_move_and_explicit_override(pair, monkeypatch, capsys):
+    old = pair.chats[1]
+    pair.panes[1]["title"] = old["title"]
+    pair.panes[9] = {"pane": 9}
+    assert handover._leave_a_card(old["id"], 9, pane_override=2)
+    args = ["reroute", "--pane", "1", "--to", "codex", "--json"]
+    assert cli.main(args) != 0
+    assert "just routed from pane 2 to pane 9" in capsys.readouterr().out
+    assert not pair.tabs
+    monkeypatch.setattr(handover, "find_chat_for_pane", lambda *a, **kw: pytest.fail("auto lookup"))
+    monkeypatch.setattr(handover.handoff_writer, "write_handoff", lambda *a, **kw: ("note", "test"))
+    assert cli.main(args + ["--chat", old["id"]]) == 0
+    assert json.loads(capsys.readouterr().out)["moved"] == old["id"]
+    assert jobs.read_record(jobs.state_home() / "moved" / "1.json")["to"] == 7
+    assert ("--days", "36500") in pair.asked
+
+
+def test_concurrent_auto_routes_publish_only_one_move(pair, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    pair.chats = pair.chats[:1]
+    pair.panes[7] = {"pane": 7}
+    ready = Barrier(2, timeout=5)
+
+    def write(*args, **kwargs):
+        time.sleep(0.05)  # let the competing route reach the guard during the write
+        return "note", "test"
+
+    def route(pane):
+        ready.wait()
+        try:
+            return cli._reroute_chat_pane(pane, "codex")["moved"]
+        except DelegateError as exc:
+            assert "just routed" in str(exc)
+            return None
+
+    monkeypatch.setattr(handover.handoff_writer, "write_handoff", write)
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        results = list(threads.map(route, (1, 2)))
+    assert results.count(pair.chats[0]["id"]) == 1
+    assert len(pair.tabs) == 1
+
+
+def test_stale_closed_or_same_pane_moves(pair, monkeypatch):
+    assert handover._leave_a_card("claude-1", 9, pane_override=2)
+    assert handover._recent_moved_conflict("claude-1", 1) is None
+    pair.panes[9] = {"pane": 9}
+    assert handover._recent_moved_conflict("claude-1", 2) is None
+    assert handover._recent_moved_conflict("claude-2", 1) is None
+    future = time.time() + 301
+    monkeypatch.setattr(handover.time, "time", lambda: future)
+    assert handover._recent_moved_conflict("claude-1", 1) is None
+
+
+@pytest.mark.parametrize("content", [None, "{", '["saved hint"]', "[42]"])
+def test_reroute_hints_file(pair, tmp_path, monkeypatch, content):
+    path = tmp_path / "hints.json"
+    if content:
+        path.write_text(content, encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(cli, "_reroute_chat_pane", lambda *a, **kw: seen.update(kw) or {"ok": True})
+    assert cli.main(["reroute", "--pane", "1", "--to", "codex", "--json", "--hint", "a",
+                     "--hint", "b", "--title", "live", "--hints-file", str(path)]) == 0
+    assert seen["title"] == "live"
+    assert seen["hints"] == (["a", "b", "saved hint"] if content == '["saved hint"]' else ["a", "b"])
+
+
+def test_pane_info_merges_layout_parked_and_process(monkeypatch):
+    doc = {"sessions": [{"tabs": [
+        {"name": "solo", "blocks": [{"id": 1, "cwd": "work", "title": "title"}]},
+        {"name": "split", "blocks": [{"id": 2}, {"id": 3}]},
+    ], "parked": [{"id": 4, "command": ["codex", "resume"], "exited": "0", "live": False}]}],
+        "panes": [{"pane": 1, "args": ["omp"], "omp_session_file": "key.jsonl", "live": True}]}
+    monkeypatch.setattr(tern, "_tern", lambda *args: json.dumps(doc))
+    assert tern.pane_info(1) == dict(
+        pane=1, cwd="work", title="title", tab_name="solo", command="omp",
+        args=["omp"], omp_session_file="key.jsonl", exited=False, live=True, alive=True,
+    )
+    assert tern.pane_info(2)["tab_name"] is None
+    assert tern.pane_info(4)["command"] == "codex resume"
+    assert tern.pane_info(4)["exited"] is True and tern.pane_info(4)["alive"] is False
+    assert tern.pane_info(5) is None
+    monkeypatch.setattr(tern, "_tern", lambda *args: "invalid")
+    assert tern.pane_info(1) is None
+
+
+def test_strong_evidence_is_never_discarded_even_with_one_candidate(pair):
+    old, new = pair.chats[1], pair.chats[0]
+    old["folder"] = "/repo"
+    new["folder"] = "/repo/sub"
+    pair.panes[1]["cwd"] = "/repo/sub"
+    # --resume A still finds A even when cwd moved to subfolder containing only B.
+    assert handover.find_chat_for_pane(1, command=f'--resume "{old["key"]}"') == old
+    # Missing --resume ID refuses instead of silently picking the only other chat.
+    with pytest.raises(DelegateError, match="not found in saved chats"):
+        handover.find_chat_for_pane(1, command='--resume "deadbeef-dead-beef-dead-beefdeadbeef"')
+    # Missing handoff filename refuses instead of silently picking B.
+    with pytest.raises(DelegateError, match="not found in saved chats"):
+        handover.find_chat_for_pane(1, command="read /handoffs/handoff-gemini-00000000-11111111.md")
+    # Missing OMP session file refuses instead of picking another OMP chat.
+    pair.panes[1]["omp_session_file"] = "/sessions/missing-cafe1234.jsonl"
+    pair.chats.append(chat("omp-99999999", app="OMP", folder="/repo/sub"))
+    with pytest.raises(DelegateError, match="OMP session file.*not found"):
+        handover.find_chat_for_pane(1)
+    pair.panes[1].pop("omp_session_file")
+    # Only same-app chat in a DIFFERENT folder with no positive evidence refuses.
+    pair.chats = [old]
+    with pytest.raises(DelegateError, match="no saved Claude chat found in"):
+        handover.find_chat_for_pane(1)
+
+
+def test_conflicting_hints_clear_contradiction_unknown_app_and_path_words(pair):
+    old, new = pair.chats[1], pair.chats[0]
+    old["text"] = "handoff-gemini-08dac931-b95f6f9f.md login page layout work"
+    new["text"] = "parser cache rewrite details work"
+    # Conflicting hints (one matches old, one matches new) must refuse.
+    with pytest.raises(DelegateError, match="conflicting transcript hints"):
+        handover.find_chat_for_pane(1, hints=["parser cache rewrite details work", "login page layout work"])
+    # /clear contradiction: pane launched from old's handoff, but live hints/title match new.
+    pair.panes[1]["args"] = ["acp", "--typed=claude", "read /handoffs/handoff-gemini-08dac931-b95f6f9f.md"]
+    with pytest.raises(DelegateError, match="contradicts launch"):
+        handover.find_chat_for_pane(1, hints=["parser cache rewrite details work"])
+    with pytest.raises(DelegateError, match="contradicts launch"):
+        handover.find_chat_for_pane(1, title=new["title"])
+    # Unknown app (bare shell) with one chat in folder refuses without positive hint/title.
+    pair.chats = [old]
+    pair.panes[1] = {"command": "pwsh -NoLogo", "cwd": "."}
+    with pytest.raises(DelegateError, match="cannot determine app"):
+        handover.find_chat_for_pane(1)
+    # Path words like \Users\pi\ or worktree-omp-... must not misclassify executable.
+    assert handover._guess_app(r"C:\Users\pi\bin\codex.exe --model gpt", "") == "Codex"
+    assert handover._guess_app("cd /tmp/centaur_style-omp-2ae42c; claude --model opus", "") == "Claude"
+    assert handover._guess_app("pwsh -NoLogo", "") is None
+
+
+def test_exited_destination_pane_does_not_block_reroute(pair):
+    assert handover._leave_a_card("claude-1", 9, pane_override=2)
+    pair.panes[9] = {"pane": 9, "exited": True, "live": False, "alive": False}
+    assert handover._recent_moved_conflict("claude-1", 1) is None
+
+
+def test_cmd_shim_does_not_execute_injected_hint(tmp_path, monkeypatch):
+    import sys
+
+    if os.name != "nt":
+        pytest.skip("Windows .cmd shim test")
+    marker = tmp_path / "pwned.txt"
+    payload = f'see "x&echo INJECTED>{marker}&rem " please'
+    # Real .cmd shim delegating to a tiny Python script that reads stdin JSON (just like centaur.cmd).
+    script = tmp_path / "fake_centaur.py"
+    script.write_text(
+        "import json, sys\n"
+        "args = sys.argv[1:]\n"
+        "chats = [{'id': 'claude-11111111', 'app': 'Claude', 'title': 'Safe', 'folder': '.', 'at': 1, 'text': "
+        + repr(payload)
+        + "}]\n"
+        "if '--containing-stdin' in args:\n"
+        "    needles = json.loads(sys.stdin.read())\n"
+        "    chats = [c for c in chats if all(n in c['text'] for n in needles)]\n"
+        "print(json.dumps(chats))\n",
+        encoding="utf-8",
+    )
+    shim = tmp_path / "centaur.cmd"
+    shim.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
+    monkeypatch.setattr(handover.shutil, "which", lambda name: str(shim) if name == "centaur" else None)
+    monkeypatch.setattr(tern, "pane_info", lambda p: {"command": "claude", "cwd": "."})
+    monkeypatch.setattr(tern, "omp_chats", lambda: {})
+    matched = handover.find_chat_for_pane(1, hints=[payload])
+    assert matched["id"] == "claude-11111111"
+    assert not marker.exists()
 
 
 def test_the_new_lead_gets_the_note_the_record_and_the_owners_message(desk, tmp_path):

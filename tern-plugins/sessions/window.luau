@@ -766,6 +766,37 @@ local function tern_orch_exe(): string
 	return "tern-orch"
 end
 
+local function route_hints(cx: any, a: any): {string}
+	local messages = cx.agents:transcript(a.pane, { last = 200 })
+	local provider = provider_of(str(a.model), str(a.command))
+	local first, latest, answer
+	for _, m in messages do
+		local text = type(m) == "table" and str(m.text)
+		if not text or limits.is_limited(nil, text) or limits.is_stop(provider, text) then
+			continue
+		end
+		local flat = string.gsub(text, "%s+", " "):match("^%s*(.-)%s*$") or ""
+		if (utf8.len(flat) or 0) < 16 then
+			continue
+		end
+		-- Keep a literal substring. Display ellipses would prevent a transcript match.
+		local hint = string.sub(flat, 1, (utf8.offset(flat, 121) or (#flat + 1)) - 1):gsub("%s+$", "")
+		if m.role == "user" or m.role == "owner" then
+			first = first or hint
+			latest = hint
+		elseif m.role == "assistant" or m.role == "agent" then
+			answer = hint
+		end
+	end
+	local hints = {}
+	for _, hint in { first, latest, answer } do
+		if hint and not table.find(hints, hint) then
+			table.insert(hints, hint)
+		end
+	end
+	return hints
+end
+
 local function route_session(cx: any, key: string, a: any, target: string)
 	local target_name = ALLOWED_ROUTE_TARGETS[target]
 	if not target_name then
@@ -796,9 +827,26 @@ local function route_session(cx: any, key: string, a: any, target: string)
 		table.insert(argv, "--command")
 		table.insert(argv, cmd)
 	end
+	local titled, title = pcall(function() return str(cx.session:pane(a.pane).title) end)
+	if titled and title then
+		table.insert(argv, "--title=" .. title)
+	end
+	local hints_file = nil
+	local read, hints = pcall(route_hints, cx, a)
+	if read and #hints > 0 then
+		local path = DATA .. "/route-hints-" .. key .. "-" .. os.time() .. ".json"
+		if pcall(function() tern.fs.write(path, tern.json.encode(hints)) end) then
+			hints_file = path
+			table.insert(argv, "--hints-file")
+			table.insert(argv, path)
+		else
+			pcall(tern.fs.remove, path)
+		end
+	end
 	-- Never close over tick()'s scoped WindowCx inside an async process callback: Tern destructs it
 	-- once the hook returns. Queue UI feedback + forced publish for the next tick(cx).
 	local ok, err = pcall(tern.process.run, argv, { cwd = REPO_ROOT, timeout_ms = 180000 }, function(res)
+		if hints_file then pcall(tern.fs.remove, hints_file) end
 		routing_panes[key] = nil
 		local doc = nil
 		if res.stdout ~= nil and res.stdout ~= "" then
@@ -825,6 +873,7 @@ local function route_session(cx: any, key: string, a: any, target: string)
 		pending_publish = true
 	end)
 	if not ok then
+		if hints_file then pcall(tern.fs.remove, hints_file) end
 		routing_panes[key] = nil
 		cx:toast("error", "Couldn't run tern-orch reroute", one_line(tostring(err)))
 	end

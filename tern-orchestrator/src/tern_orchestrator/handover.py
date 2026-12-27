@@ -19,6 +19,7 @@ from typing import Any
 
 from . import DelegateError, handoff_writer, jobs, panel, tern
 
+MOVE_DUP_WINDOW_S = 300
 KEEP_S = 7 * 86400
 ACTIVE_S = 180  # a chat that is calling us wrote something this recently
 TIMEOUT_S = 60
@@ -74,9 +75,9 @@ def _centaur(*args: str, given: str | None = None) -> str:
     return done.stdout
 
 
-def _listed(*args: str) -> list[dict[str, Any]]:
+def _listed(*args: str, given: str | None = None) -> list[dict[str, Any]]:
     try:
-        return json.loads(_centaur("chats", "--json", *args))
+        return json.loads(_centaur("chats", "--json", *args, given=given))
     except ValueError as e:
         raise DelegateError(f"centaur chats gave an unexpected answer: {e}") from None
 
@@ -190,54 +191,269 @@ def _norm_folder(path: str) -> str:
     return os.path.normcase(os.path.normpath(path)) if path else ""
 
 
+_WRAPPER_CMDS = frozenset({
+    "env", "command", "pwsh", "powershell", "cmd", "sh", "bash", "zsh", "fish", "tern", "acp",
+})
+
+
 def _guess_app(command: str, model: str) -> str | None:
     cmd, mod = command.lower(), model.lower()
+    # A handoff prompt names the source app, not the one running this pane.
+    cmd = cmd.split("take over chat", 1)[0]
     if m := re.search(r"--typed=([a-z0-9_-]+)", cmd):
         typed = m.group(1)
         for word, name in _APPS:
             if word in typed:
                 return name
-    if "omp" in cmd or mod.startswith(("stencil/", "opencode-zen/", "llama.cpp/")):
+    if mod.startswith(("stencil/", "opencode-zen/", "llama.cpp/")):
         return "OMP"
-    for text in (cmd, mod):
-        for word, name in _APPS:
-            if word in text:
-                return name
+    apps = dict(_APPS)
+    # Match executable basenames per shell segment (never directory path segments like \Users\pi\ or worktree-omp-...).
+    for segment in re.split(r"[;&|\n]+", cmd):
+        tokens = [t.strip("\"'") for t in segment.split() if t.strip("\"'")]
+        if not tokens:
+            continue
+        head = Path(tokens[0]).stem.lower()
+        if head in ("cd", "set-location", "sl", "pushd"):
+            continue
+        for tok in tokens:
+            if tok.startswith("-") or "=" in tok:
+                continue
+            stem = Path(tok).stem.lower()
+            if stem in _WRAPPER_CMDS:
+                continue
+            if stem in apps:
+                return apps[stem]
+            break
+    if mod:
+        for token in re.findall(r"[a-z0-9]+", mod):
+            if token == "pi":
+                continue
+            if token in apps:
+                return apps[token]
     return None
 
 
+_SESSION = re.compile(
+    r"""(?:^|[\s'"])(?:--resume|-r|--session-id|--conversation-id|codex(?:\.exe)?['"]?\s+['"]?resume)"""
+    r"""['"]?(?:\s+|=)['"]?([a-z0-9][a-z0-9_.-]*)""", re.I,
+)
+_HANDOFF = re.compile(r"handoff-[a-z0-9]+-[0-9a-f]{8}-[0-9a-f]{8}\.md", re.I)
+_LIMIT = re.compile(r"out of extra usage|hit your .*limit|usage limit|resets|rate[- ]limit|quota", re.I)
+
+
+def _session_matches(chat: dict[str, Any], token: str) -> bool:
+    key = (chat.get("key") or "").lower()
+    if token in (key, chat["id"].lower()):
+        return True
+    fragment = re.sub("[^a-z0-9]", "", token)
+    compact = re.sub("[^a-z0-9]", "", key)
+    return len(fragment) >= 8 and (compact.startswith(fragment) or compact.endswith(fragment))
+
+
+def _intersect_chats(base: list[dict[str, Any]], other: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    ids = {c["id"] for c in other}
+    return [c for c in base if c["id"] in ids]
+
+
 def find_chat_for_pane(
-    pane: int, *, cwd: str = "", model: str = "", command: str = ""
+    pane: int, *, cwd: str = "", model: str = "", command: str = "", title: str = "",
+    hints: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Find the saved `centaur chats` entry for a live Tern pane."""
-    try:
-        omp_map = tern.omp_chats()
-    except DelegateError:
-        omp_map = {}
-    if saved := omp_map.get(pane):
-        suffix = re.sub(r"[^a-z0-9]", "", saved.stem.lower())[-8:]
-        want_id = f"omp-{suffix}"
-        found = [c for c in _listed("--days", "30") if c["id"] == want_id]
-        if found:
+    """Identify the saved chat for a live pane using positive evidence. Never guess by recency."""
+    live = tern.pane_info(pane) or {}
+    cwd = live.get("cwd") or cwd
+    command = " ".join(filter(None, (live.get("command"), " ".join(live.get("args") or []), command)))
+    saved = live.get("omp_session_file")
+    if not saved:
+        try:
+            saved = tern.omp_chats().get(pane)
+        except DelegateError:
+            pass
+    if saved:
+        suffix = re.sub(r"[^a-z0-9]", "", Path(saved).stem.lower())[-8:]
+        found = [c for c in _listed("--days", "30", "--app", "OMP") if c["id"] == f"omp-{suffix}"]
+        if len(found) == 1:
             return found[0]
+        raise DelegateError(
+            f"OMP session file for pane {pane} ({Path(saved).name}) was not found in saved chats "
+            "— pass --chat <id> to route the right one"
+        )
 
     app = _guess_app(command, model)
-    norm_cwd = _norm_folder(cwd)
-    chats = _listed("--days", "30")
-    by_folder = [c for c in chats if norm_cwd and _norm_folder(c.get("folder", "")) == norm_cwd]
-    if app:
-        exact = [c for c in by_folder if c.get("app") == app]
-        if exact:
-            return max(exact, key=lambda c: float(c.get("at") or 0))
-    if by_folder:
-        return max(by_folder, key=lambda c: float(c.get("at") or 0))
-    if app:
-        by_app = [c for c in chats if c.get("app") == app]
-        if by_app:
-            return max(by_app, key=lambda c: float(c.get("at") or 0))
-    raise DelegateError(
-        f"no saved chat found for pane {pane}" + (f" in {cwd}" if cwd else "")
+    query = ("--days", "30", *(("--app", app) if app else ()))
+    all_chats = [c for c in _listed(*query) if not app or c.get("app") == app]
+    if not all_chats:
+        raise DelegateError(f"no saved chat found for pane {pane}" + (f" in {cwd}" if cwd else ""))
+    folder = _norm_folder(cwd)
+    nearby = [c for c in all_chats if folder and _norm_folder(c.get("folder") or "") == folder]
+
+    def containing(candidates: list[dict[str, Any]], *texts: str) -> list[dict[str, Any]]:
+        # Pass search phrases over stdin JSON so Windows .cmd shims never re-parse chat text.
+        ids = {c["id"] for c in _listed(*query, "--containing-stdin", given=json.dumps(list(texts)))}
+        return [c for c in candidates if c["id"] in ids]
+
+    # 1. Strong launch evidence (evaluated against all_chats so subfolder cwd changes still match,
+    #    and never silently discarded when a session/handoff token is missing).
+    launch_hits: list[dict[str, Any]] | None = None
+    launch_label = ""
+    if tokens := _SESSION.findall(command.lower()):
+        matched = [c for c in all_chats if any(_session_matches(c, t) for t in tokens)]
+        if not matched:
+            raise DelegateError(
+                f"pane {pane} resumed session {tokens[0]!r}, which was not found in saved chats "
+                "— pass --chat <id> to route the right one"
+            )
+        launch_hits = matched
+        launch_label = f"resume {tokens[0]}"
+
+    for filename in dict.fromkeys(_HANDOFF.findall(command)):
+        matched = containing(all_chats, filename)
+        if not matched:
+            raise DelegateError(
+                f"pane {pane} opened from {filename}, which was not found in saved chats "
+                "— pass --chat <id> to route the right one"
+            )
+        if launch_hits is not None:
+            launch_hits = _intersect_chats(launch_hits, matched)
+            if not launch_hits:
+                raise DelegateError(
+                    f"pane {pane} launch flags conflict ({launch_label} vs {filename}) "
+                    "— pass --chat <id> to route the right one"
+                )
+        else:
+            launch_hits = matched
+            launch_label = filename
+
+    # 2. Live evidence (transcript hints and live pane title).
+    clean_hints = sorted(
+        (h for h in {" ".join(x.split()) for x in hints} if len(h) >= 12 and not _LIMIT.search(h)),
+        key=lambda h: (-len(h), h),
     )
+    hint_hits: list[dict[str, Any]] | None = None
+    if clean_hints:
+        together = containing(all_chats, *clean_hints)
+        if together:
+            hint_hits = together
+        elif len(clean_hints) > 1:
+            per = [m for h in clean_hints if (m := containing(all_chats, h))]
+            if per:
+                common = per[0]
+                for group in per[1:]:
+                    common = _intersect_chats(common, group)
+                if not common:
+                    raise DelegateError(
+                        f"conflicting transcript hints for pane {pane} matched different chats "
+                        "— pass --chat <id> to route the right one"
+                    )
+                hint_hits = common
+
+    def normalized(value: str | None) -> str:
+        return " ".join((value or "").lower().split())
+
+    title_hits: list[dict[str, Any]] | None = None
+    for value in (live.get("title"), title):
+        name = normalized(value)
+        if name in ("", "claude", "codex", "agy", "gemini", "omp", "pwsh", "pwsh.exe", "powershell.exe"):
+            continue
+        base_for_title = title_hits if title_hits is not None else all_chats
+        exact = [c for c in base_for_title if normalized(c.get("title")) == name]
+        if exact:
+            title_hits = exact
+            continue
+        prefixes = []
+        for c in base_for_title:
+            a, b = sorted((name.rstrip("…"), normalized(c.get("title")).rstrip("…")), key=len)
+            if len(a) >= 75 and b.startswith(a):
+                prefixes.append(c)
+        if len(prefixes) == 1:
+            title_hits = prefixes
+
+    # 3. Combine launch and live evidence; refuse contradictions (e.g. after /clear) and folder drift.
+    if launch_hits is not None:
+        pool = launch_hits
+        if hint_hits is not None:
+            both = _intersect_chats(pool, hint_hits)
+            if not both:
+                raise DelegateError(
+                    f"live transcript for pane {pane} contradicts launch {launch_label} (e.g. after /clear) "
+                    "— pass --chat <id> to route the right one"
+                )
+            pool = both
+        if title_hits is not None:
+            both = _intersect_chats(pool, title_hits)
+            if not both:
+                raise DelegateError(
+                    f"live title for pane {pane} contradicts launch {launch_label} (e.g. after /clear) "
+                    "— pass --chat <id> to route the right one"
+                )
+            pool = both
+        if len(pool) > 1 and nearby:
+            pool = _intersect_chats(pool, nearby) or pool
+    else:
+        positive: list[dict[str, Any]] | None = None
+        if hint_hits is not None and title_hits is not None:
+            positive = _intersect_chats(hint_hits, title_hits)
+            if not positive:
+                raise DelegateError(
+                    f"live transcript and title for pane {pane} matched different chats "
+                    "— pass --chat <id> to route the right one"
+                )
+        elif hint_hits is not None:
+            positive = hint_hits
+        elif title_hits is not None:
+            positive = title_hits
+
+        if positive is not None:
+            pool = _intersect_chats(positive, nearby) if nearby else positive
+            if not pool:
+                pool = positive
+        else:
+            if not nearby:
+                raise DelegateError(
+                    f"no saved {app or 'matching'} chat found in {cwd or 'this folder'} for pane {pane} "
+                    "— pass --chat <id> to route the right one"
+                )
+            if app is None:
+                raise DelegateError(
+                    f"cannot determine app for pane {pane} without transcript hints or title "
+                    "— pass --chat <id> to route the right one"
+                )
+            pool = nearby
+
+    if len(pool) == 1:
+        return pool[0]
+    choices = "; ".join(f'{c["id"]}: "{c.get("title", "")}"' for c in pool[:5])
+    where = f" in {cwd}" if nearby else ""
+    raise DelegateError(
+        f"ambiguous: {len(pool)} {app or 'saved'} chats{where} match pane {pane} ({choices}) "
+        "— pass --chat <id> to route the right one"
+    )
+
+
+def _recent_moved_conflict(chat_id: str, source_pane: int | None) -> dict | None:
+    now = time.time()
+    for path in (jobs.state_home() / "moved").glob("*.json"):
+        doc = jobs.read_record(path)
+        if doc.get("chat") != chat_id or doc.get("pane") == source_pane:
+            continue
+        at, dest = doc.get("at"), doc.get("to")
+        if not isinstance(at, (int, float)) or not 0 <= now - at <= MOVE_DUP_WINDOW_S:
+            continue
+        if isinstance(dest, int) and isinstance(doc.get("pane"), int):
+            dest_info = tern.pane_info(dest)
+            if dest_info and dest_info.get("alive", True):
+                return doc
+    return None
+
+
+def chat_by_id(chat: str) -> dict[str, Any]:
+    found = [c for c in _listed("--days", "36500") if c["id"] == chat]
+    if not found:
+        raise DelegateError(f"no chat {chat!r}; `centaur chats` lists them")
+    if len(found) > 1:
+        raise DelegateError(f"{len(found)} chats have the id {chat}: " + "; ".join(c["title"] for c in found))
+    return found[0]
 
 
 def _leave_a_card(chat: str, block: int, *, pane_override: int | None = None) -> bool:
@@ -288,12 +504,7 @@ def start(
     if effort not in EFFORTS:
         raise DelegateError(f"effort is one of: {', '.join(EFFORTS)}")
     if chat:
-        found = [c for c in _listed("--days", "36500") if c["id"] == chat]
-        if not found:
-            raise DelegateError(f"no chat {chat!r}; `centaur chats` lists them")
-        if len(found) > 1:
-            raise DelegateError(f"{len(found)} chats have the id {chat}: " + "; ".join(c["title"] for c in found))
-        old = found[0]
+        old = chat_by_id(chat)
         here = _called_from(chat, note)
     else:
         old = own_chat(client, note)

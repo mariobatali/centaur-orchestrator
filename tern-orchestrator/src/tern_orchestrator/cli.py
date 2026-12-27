@@ -787,11 +787,32 @@ def _reroute_delegate_job(delegate_id: str, target: str) -> dict[str, Any]:
 
 
 def _reroute_chat_pane(
-    pane: int, target: str, *, cwd: str = "", model: str = "", command: str = "", effort: str = "high"
+    pane: int, target: str, *, cwd: str = "", model: str = "", command: str = "", effort: str = "high",
+    title: str = "", hints: list[str] | tuple[str, ...] = (), chat: str | None = None,
 ) -> dict[str, Any]:
+    from . import handover
+
+    saved = handover.chat_by_id(chat) if chat is not None else handover.find_chat_for_pane(
+        pane, cwd=cwd, model=model, command=command, title=title, hints=hints
+    )
+    chat_id = saved["id"]
+    # Hold through publication of the moved card. Separate chats can still route concurrently.
+    lock = "route-" + re.sub(r"[^a-zA-Z0-9-]", "_", chat_id)
+    try:
+        with jobs._state_lock(lock):
+            if chat is None and (conflict := handover._recent_moved_conflict(chat_id, pane)):
+                raise DelegateError(
+                    f"chat {chat_id} was just routed from pane {conflict['pane']} to pane {conflict['to']}; "
+                    f"pass --chat {chat_id} to force"
+                )
+            return _move_chat(pane, target, saved, model, effort)
+    except OSError as exc:
+        raise DelegateError(f"could not reroute {chat_id}: {exc}") from exc
+
+
+def _move_chat(pane: int, target: str, chat: dict[str, Any], model: str, effort: str) -> dict[str, Any]:
     from . import handover, panel
 
-    chat = handover.find_chat_for_pane(pane, cwd=cwd, model=model, command=command)
     cur_provider = {
         "Claude": "claude",
         "Codex": "codex",
@@ -832,17 +853,30 @@ def cmd_reroute(args: argparse.Namespace) -> int:
     """Route an inactive delegate or lead chat to another provider/subscription with a written handoff."""
     try:
         did = args.delegate
-        if not did and args.pane is not None:
+        if args.chat is not None and (did or args.pane is None):
+            raise DelegateError("--chat requires --pane and cannot be used with --delegate")
+        if not did and args.pane is not None and args.chat is None:
             did = _delegate_for_pane(args.pane)
         if did:
             out = _reroute_delegate_job(did, args.to)
         elif args.pane is not None:
+            hints = list(args.hint)
+            if args.hints_file:
+                try:
+                    data = json.loads(Path(args.hints_file).read_text(encoding="utf-8-sig"))
+                    if isinstance(data, list) and all(isinstance(h, str) for h in data):
+                        hints.extend(data)
+                except (OSError, ValueError, RecursionError):
+                    pass
             out = _reroute_chat_pane(
                 args.pane,
                 args.to,
                 cwd=args.cwd or "",
                 model=args.model or "",
                 command=args.command_text or "",
+                title=args.title or "",
+                hints=hints,
+                chat=args.chat,
                 effort=args.effort,
             )
         else:
@@ -922,6 +956,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_rr.add_argument("--to", required=True, choices=_REROUTE_TARGETS, help="Target subscription/CLI")
     p_rr.add_argument("--delegate", help="Delegate ID to continue in-place in its worktree")
     p_rr.add_argument("--pane", type=int, help="Tern pane ID (delegate or lead chat)")
+    p_rr.add_argument("--chat", help="Explicit saved chat ID for this source pane")
+    p_rr.add_argument("--title", help="Live pane title")
+    p_rr.add_argument("--hint", action="append", default=[], help="Transcript fragment (repeatable)")
+    p_rr.add_argument("--hints-file", help="JSON array of transcript fragments")
     p_rr.add_argument("--cwd", help="Session working directory (helps locate lead chat)")
     p_rr.add_argument("--model", help="Current model name")
     p_rr.add_argument("--command", dest="command_text", help="Current command line")

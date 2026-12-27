@@ -53,6 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_chats = sub.add_parser("chats", help="List the owner's chats in any app, to pick one up in another")
     p_chats.add_argument("repo", nargs="?", help="Only chats in this repo (a name in machine.json, or a folder)")
     p_chats.add_argument("--find", default="", metavar="WORDS", help="Only chats with these words in the title")
+    p_chats.add_argument("--app", default="", help="Only chats saved by this app")
+    p_chats.add_argument("--containing", nargs="+", metavar="TEXT", help="Match all fragments in owner or agent messages")
+    p_chats.add_argument("--containing-stdin", action="store_true", help="Read a JSON array of fragments to match from standard input")
     p_chats.add_argument("--calling", nargs="+", metavar="TEXT", help="Only chats whose agent lately made a tool call that holds all of these")
     p_chats.add_argument("--days", type=float, default=chats.DAYS, help="How far back to look (default: %(default)s)")
     p_chats.add_argument("--json", action="store_true")
@@ -172,7 +175,7 @@ def _brief(topic: str, wanted: str | None, delegate: bool, skip: list[str]) -> N
     print(brief.for_lead(board.read(repo, found), found, wiki.brief(pages, repo.name.lower(), text, repos=repos) if pages else ""))
 
 
-def _chats(wanted: str | None, days: float) -> tuple[chats.Listed, Callable[[str], bool]]:
+def _chats(wanted: str | None, days: float, app: str = "") -> tuple[chats.Listed, Callable[[str], bool]]:
     """Chats inside the workspace, or in one repo and its worktrees, and the test for that. Never from anywhere else."""
     facts, root = _where()
     top = agents.same_folder(os.path.realpath(root))
@@ -185,7 +188,7 @@ def _chats(wanted: str | None, days: float) -> tuple[chats.Listed, Callable[[str
     if repo and not in_workspace(str(repo.main)):
         raise ValueError(f"{repo.main} is outside the workspace ({root}), and only its chats are read")
     inside = (lambda folder: repo.tree_of(os.path.realpath(folder)) is not None) if repo else in_workspace
-    return chats.find(inside, days=days, not_chats=agents.delegate_sessions((facts or {}).get("agents_command"), root)), in_workspace
+    return chats.find(inside, days=days, only_app=app, not_chats=agents.delegate_sessions((facts or {}).get("agents_command"), root)), in_workspace
 
 
 def _live_quota() -> dict | None:
@@ -266,10 +269,22 @@ def _dispatch(argv: list[str]) -> int:
         _brief(args.topic, args.repo, args.delegate, args.skip)
         return 0
     if args.command == "chats":
-        found, mine = _chats(args.repo, args.days)[0], chats.own_key()
-        listed = [c for c in found.chats if all(w in c.title.lower() for w in args.find.lower().split()) and (not args.calling or chats.called_with(c, args.calling))]
+        needles = list(args.containing or ())
+        if args.containing_stdin:
+            raw_stdin = sys.stdin.buffer.read().decode("utf-8", errors="replace").strip()
+            parsed = json.loads(raw_stdin) if raw_stdin else []
+            if not isinstance(parsed, list) or not all(isinstance(x, str) for x in parsed):
+                raise ValueError("--containing-stdin expects a JSON array of strings")
+            needles.extend(parsed)
+        found, mine = _chats(args.repo, args.days, args.app)[0], chats.own_key()
+        listed = [
+            c for c in found.chats
+            if all(w in c.title.lower() for w in args.find.lower().split())
+            and (not args.calling or chats.called_with(c, args.calling))
+            and (not needles or chats.contains_text(c, needles))
+        ]
         if args.json:
-            print(json.dumps([{"id": c.id, "app": c.app, "title": c.title, "model": c.model, "folder": chats.clean(c.folder), "at": c.at, "mine": c.key == mine} for c in listed]))
+            print(json.dumps([{"id": c.id, "key": c.key, "app": c.app, "title": c.title, "model": c.model, "folder": chats.clean(c.folder), "at": c.at, "mine": c.key == mine} for c in listed]))
             print("\n".join(found.unread), end="", file=sys.stderr)
         else:
             print("\n".join([chats.line(c, mine=mine) for c in listed[:30]] + found.unread) or "no chats found")

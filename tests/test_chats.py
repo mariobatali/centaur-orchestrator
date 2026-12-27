@@ -560,6 +560,29 @@ class CommandTests(Home):
             code = cli.main(list(args))
         return code, out.getvalue()
 
+    def test_app_key_and_message_fragments(self):
+        self.claude(extra=[("user", "compacted history", {"isCompactSummary": True})])
+        self.codex()
+        with patch.object(chats, "_codex_chats", side_effect=AssertionError("unrelated scan")):
+            args = ("chats", "--json", "--app", "cLaUdE", "--containing")
+            [found] = json.loads(self.run_cli(*args, "MAKE   THE boss", "look\nfirst.")[1])
+            self.assertEqual(found["key"], "aaaa-11111111")
+            for missing in ("boss.rs", "nope", "secret plan", "from a helper", "compacted history"):
+                self.assertEqual(json.loads(self.run_cli(*args, "make the boss", missing)[1]), [])
+        self.assertFalse(chats.contains_text(self.one("Claude"), [" ", "\n"]))
+
+    def test_search_edges_then_middle(self):
+        pad = ("user", "x" * (chats.EDGE + 100))
+        self.claude(extra=[pad, ("user", "deep middle"), pad, ("user", "last line")])
+        chat = self.one("Claude")
+        with patch.object(chats, "_entries", wraps=chats._entries) as entries:
+            self.assertTrue(chats.contains_text(chat, ["make the boss", "LAST LINE"]))
+            entries.assert_called_once_with(chat.source, chats.EDGE)
+            self.assertTrue(chats.contains_text(chat, ["deep middle", "last line"]))
+            self.assertEqual(entries.call_count, 3)
+        chat.source.unlink()
+        self.assertFalse(chats.contains_text(chat, ["last line"]))
+
     def test_the_commands(self):
         self.claude()
         self.claude("y-12121212", title="Mine", at=NOW - 5)
@@ -618,6 +641,22 @@ class CommandTests(Home):
         stdin = io.TextIOWrapper(io.BytesIO(f"use {KEY}\x1b[2J\r\nnow ✓".encode()))
         with patch.object(cli.sys, "stdin", stdin):
             self.assertEqual(self.run_cli("clean"), (0, "use [key removed]\nnow ✓"))
+
+    def test_containing_stdin_matches_shell_metachars_and_dashes(self):
+        tricky = 'see "x&echo INJECTED>pwned.txt&rem " please'
+        dashed = "- bullet item with spaces"
+        self.claude(name="aaaa-aaaa1111", title="First", extra=[("user", f"{tricky}\n{dashed}", {"origin": {"kind": "human"}})])
+        self.claude(name="bbbb-bbbb2222", title="Second", extra=[("user", "unrelated chat", {"origin": {"kind": "human"}})])
+        stdin = io.TextIOWrapper(io.BytesIO(json.dumps([tricky, dashed]).encode()))
+        with patch.object(cli.sys, "stdin", stdin):
+            code, out = self.run_cli("chats", "--json", "--app", "Claude", "--containing-stdin")
+        self.assertEqual(code, 0)
+        rows = json.loads(out)
+        self.assertEqual([r["id"] for r in rows], ["claude-aaaa1111"])
+        bad_stdin = io.TextIOWrapper(io.BytesIO(b'{"not":"a list"}'))
+        with patch.object(cli.sys, "stdin", bad_stdin):
+            code_bad, _ = self.run_cli("chats", "--json", "--containing-stdin")
+        self.assertEqual(code_bad, 1)
 
 
 if __name__ == "__main__":

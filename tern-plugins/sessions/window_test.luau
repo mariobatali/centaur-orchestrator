@@ -402,6 +402,46 @@ check("route: invokes tern-orch reroute with pane and target",
 	#h.ran == 1 and h.ran[1][2] == "reroute" and h.ran[1][4] == "1" and h.ran[1][6] == "codex")
 
 start(false, USED_5H)
+do
+	local cx = {
+		session = { pane = function(_, id) return { title = "Pane " .. id } end },
+		agents = { transcript = function(_, id, opts)
+			assert(id == 42 and opts.last == 200)
+			return {
+				{ role = "user", text = "ok" },
+				{ role = "owner", text = "  First request\nfor this pane  " },
+				{ role = "user", text = "Latest change for this pane" },
+				{ role = "assistant", text = string.rep("x", 150) },
+				{ role = "agent", text = CLAUDE_5H },
+				{ role = "user", text = "go" },
+			}
+		end },
+		toast = function() end,
+	}
+	h.defer_proc = true
+	h.agent(42, "idle", CLAUDE_5H)
+	route_session(cx, "42", h.agents[1], "codex")
+	local argv = h.ran[1]
+	local path = argv[table.find(argv, "--hints-file") + 1]
+	check("route: live title", table.find(argv, "--title=Pane 42") ~= nil)
+	local hints = h.files[path]
+	check("route: first, latest, answer without quota or added ellipsis", #hints == 3
+		and hints[1] == "First request for this pane" and hints[2] == "Latest change for this pane"
+		and hints[3] == string.rep("x", 120))
+	h.flush_procs()
+	check("route: callback removes hints", h.files[path] == nil)
+	cx.session.pane = function() return { title = "--json" } end
+	route_session(cx, "42", h.agents[1], "codex")
+	check("route: dash title uses --title= form", table.find(h.ran[#h.ran], "--title=--json") ~= nil)
+	h.flush_procs()
+	local run = tern.process.run
+	tern.process.run = function() error("spawn failed") end
+	route_session(cx, "42", h.agents[1], "codex")
+	tern.process.run = run
+	check("route: failed spawn removes hints", h.files[path] == nil and not routing_panes["42"])
+end
+
+start(false, USED_5H)
 h.agent(2, "working", "still building")
 h.request({ op = "route", pane = "2", target = "claude" })
 h.tick()

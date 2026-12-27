@@ -93,7 +93,7 @@ class Listed:
 
 
 def find(
-    inside: Callable[[str], bool], *, home: Path | None = None, now: float | None = None, days: float = DAYS, not_chats: Iterable[str] = ()
+    inside: Callable[[str], bool], *, home: Path | None = None, now: float | None = None, days: float = DAYS, not_chats: Iterable[str] = (), only_app: str = ""
 ) -> Listed:
     """The owner's chats whose folder is `inside`, newest first. `not_chats`: ids of delegates' sessions."""
     not_chats = frozenset(not_chats)
@@ -104,6 +104,8 @@ def find(
     except BAD_DATA:
         pass  # they would then be listed twice, which is better than not at all
     for app, each in (("T3", _t3_chats), ("Claude", _claude_chats), ("Codex", _codex_chats), ("Gemini", _agy_chats), ("OMP", _omp_chats)):
+        if only_app and app.lower() != only_app.lower():
+            continue
         damaged = 0
         try:
             for read in each(home, since):
@@ -167,6 +169,32 @@ def pick(chats: list[Chat], wanted: str) -> Chat:
 def line(chat: Chat, now: float | None = None, mine: str = "") -> str:
     own = ", this chat" if mine and chat.key == mine else ""
     return f"{chat.id}  {chat.title}  ({chat.app}, {chat.model}, {ago(chat.at, time.time() if now is None else now)}{own})"
+
+
+def contains_text(chat: Chat, texts: Iterable[str]) -> bool:
+    """Match each fragment within a single saved message, possibly in different turns."""
+    remaining = {" ".join(t.lower().split()) for t in texts} - {""}
+    if not remaining:
+        return False
+
+    def check(messages: Iterable[Part]) -> bool:
+        for part in messages:
+            if part.kind in ("owner", "agent"):
+                said = " ".join(part.text.lower().split())
+                remaining.difference_update({t for t in remaining if t in said})
+                if not remaining:
+                    return True
+        return False
+
+    try:
+        if chat.app != "T3":
+            if check(parts(chat, edge=EDGE)):
+                return True
+            if chat.source.stat().st_size <= 2 * EDGE:
+                return False
+        return check(parts(chat))
+    except BAD_DATA:
+        return False
 
 
 def called_with(chat: Chat, texts: Iterable[str]) -> bool:
@@ -381,7 +409,7 @@ def _from_uri(uri: str) -> str:
 # -- reading one -------------------------------------------------------------------------
 
 
-def parts(chat: Chat) -> list[Part]:
+def parts(chat: Chat, *, edge: int = 0) -> list[Part]:
     """What was said and done, in order. An entry in a shape we don't know is skipped, not the chat."""
     out: list[Part] = []
     try:
@@ -389,7 +417,7 @@ def parts(chat: Chat) -> list[Part]:
             out = _t3_parts(chat)
         else:
             state: dict[str, Any] = {"folder": chat.folder, "calls": {}}
-            for e in _entries(chat.source):
+            for e in _entries(chat.source, edge):
                 with contextlib.suppress(*BAD_DATA):
                     _READERS[chat.app](e, out, state)
     except BAD_DATA as exc:

@@ -5,7 +5,8 @@ When a delegate or lead chat hits quota max, this module:
      `opencode.json` spend budget and `~/.omp/stats.db`).
   2. Builds a bounded handoff note from the original brief, partial logs, and live worktree git diff.
   3. Authors the handoff in the order `[handoff]` in routes.toml sets:
-        equivalent model on OpenCode (`opencode`) -> omp pass (`stencil`) -> local Glimmer (`high`)
+        the subscription with the most quota left -> equivalent model on OpenCode (`opencode`)
+        -> omp pass (`stencil`) -> local Glimmer (`high`)
      falling back to a deterministic markdown summary if no LLM writer is reachable.
 """
 
@@ -31,6 +32,8 @@ GLIMMER_BOOT_TIMEOUT_S = 45.0
 HANDOFF_TIMEOUT_S = 120.0
 MAX_CONTEXT_CHARS = 40_000
 GLIMMER_CONTEXT_CHARS = 22_000
+AGY_CONTEXT_CHARS = 22_000  # agy takes its prompt on the command line, which Windows caps
+SUBSCRIPTION_MAX_USED = 95.0  # a window this full may run out before the note is written
 MAX_DIFF_CHARS = 16_000
 
 _WRITER_SYSTEM_PROMPT = (
@@ -454,6 +457,61 @@ def _run_omp_writer(
     return None
 
 
+def subscription_writers(skip: set[str]) -> list[tuple[str, str]]:
+    """`(provider, model)` for each subscription that can write a note, most quota left first."""
+    from . import server  # server imports this module
+
+    report = server.quota_report()
+    found: list[tuple[float, str, str]] = []
+    for name in panel.HANDOFF.get("subscription_slots") or ():
+        spec = panel.SLOTS.get(name)
+        if not spec or spec["provider"] in skip:
+            continue
+        info = report.get(spec["provider"]) or {}
+        used = max(info.get("session_used") or 0.0, info.get("week_used") or 0.0)
+        if info.get("available") and used < SUBSCRIPTION_MAX_USED:
+            found.append((used, spec["provider"], spec["model"]))
+    return [(provider, model) for _, provider, model in sorted(found, key=lambda f: f[0])]
+
+
+def _run_subscription_writer(
+    provider: str, model: str, context: str, cwd: str, *, timeout_s: float = HANDOFF_TIMEOUT_S
+) -> str | None:
+    from .jobs import WORKER_FLAG
+
+    if provider == "agy":
+        context = _clip(context, AGY_CONTEXT_CHARS)
+    # The first words also keep the note's own session out of `centaur chats`.
+    prompt = f"You are a delegate. {_WRITER_SYSTEM_PROMPT}\n\n{_HANDOFF_INSTRUCTIONS}\n\n---\n\n{context}"
+    where = cwd if Path(cwd).is_dir() else str(Path.cwd())
+    try:
+        exe = providers.find_exe(providers.get(provider))
+        argv, stdin = providers.build_command(
+            provider, exe, prompt, where, model=model, effort="medium", access="read", in_git=False
+        )
+        if provider == "claude":
+            argv.append("--no-session-persistence")
+        elif provider == "codex":
+            argv.insert(argv.index("exec") + 1, "--ephemeral")
+        done = subprocess.run(
+            argv,
+            cwd=where,
+            env={**providers.strip_env(provider), WORKER_FLAG: "1", "AGY_CLI_DISABLE_AUTO_UPDATE": "true"},
+            # Without input, an inherited stdin could keep the CLI waiting.
+            **({"stdin": subprocess.DEVNULL} if stdin is None else {"input": stdin}),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=timeout_s,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        )
+    except (DelegateError, OSError, subprocess.TimeoutExpired):
+        return None
+    parsed = providers.parse_output(provider, done.stdout, done.returncode)
+    return parsed["text"].strip() if parsed["ok"] else None
+
+
 def _deterministic_handoff(context: str) -> str:
     return (
         "## Handoff (deterministic fallback — no LLM writer succeeded)\n\n"
@@ -475,17 +533,9 @@ def write_handoff(
 
     Returns `(handoff_markdown, writer_label)`.
     """
-    if exe is None:
-        try:
-            exe = providers.find_exe(providers.get("omp"))
-        except DelegateError:
-            return _deterministic_handoff(context), "deterministic"
-
-    if subs is None:
-        subs = omp_subscriptions(exe)
     skip = {s.lower() for s in skip_subscriptions}
     handoff_cfg = panel.HANDOFF
-    order = handoff_cfg.get("order") or ("opencode", "stencil", "glimmer")
+    order = handoff_cfg.get("order") or ("subscriptions", "opencode", "stencil", "glimmer")
     glimmer_model = str(handoff_cfg.get("glimmer_model") or "llama.cpp/muse-glimmer-30b")
     glimmer_effort = str(handoff_cfg.get("glimmer_effort") or "high")
 
@@ -493,7 +543,19 @@ def write_handoff(
         key = str(target).lower()
         if key in skip:
             continue
+        if key == "subscriptions":
+            for provider, model in subscription_writers(skip):
+                if text := _run_subscription_writer(provider, model, context, cwd, timeout_s=timeout_s):
+                    return text, f"{provider}:{model}"
+            continue
+        if exe is None:  # the rest all go through omp
+            try:
+                exe = providers.find_exe(providers.get("omp"))
+            except DelegateError:
+                break
         if key in ("stencil", "opencode"):
+            if subs is None:
+                subs = omp_subscriptions(exe)
             info = subs.get(key)
             if not (isinstance(info, dict) and info.get("available")):
                 continue

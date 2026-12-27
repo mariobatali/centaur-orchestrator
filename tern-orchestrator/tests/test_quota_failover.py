@@ -49,6 +49,7 @@ def test_parse_stencil_quota_and_read_opencode_spend(tmp_path):
 
 
 def test_handoff_writer_order_opencode_then_stencil_then_glimmer_high(monkeypatch, tmp_path):
+    monkeypatch.setattr(handoff_writer, "subscription_writers", lambda skip: [])
     monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
     calls = []
 
@@ -121,6 +122,39 @@ def test_delegate_spawn_auto_reroutes_exhausted_provider_to_omp(monkeypatch):
     (args, kwargs) = started[0]
     assert args[0] == "omp" and args[3] == "stencil/google/gemini-4-neon"
     assert kwargs["rerouted_from"] == "agy"
+
+
+def test_a_subscription_with_room_writes_the_note_before_any_omp_model(monkeypatch):
+    def room(session, week, available=True):
+        return {"available": available, "session_used": session, "week_used": week}
+
+    report = {"claude": room(17.0, 70.0), "codex": room(15.0, 29.0), "agy": room(1.0, 16.0)}
+    monkeypatch.setattr(server, "quota_report", lambda: report)
+    monkeypatch.setitem(panel.HANDOFF, "order", ("subscriptions", "opencode", "stencil", "glimmer"))
+    monkeypatch.setitem(panel.HANDOFF, "subscription_slots", ("helium", "astra", "sonnet"))
+    asked, broken = [], set()
+
+    def write(provider, model, context, cwd, *, timeout_s):
+        asked.append(provider)
+        return None if provider in broken else f"note by {model}"
+
+    omp = []
+    monkeypatch.setattr(handoff_writer, "_run_subscription_writer", write)
+    monkeypatch.setattr(handoff_writer, "_run_omp_writer", lambda exe, model, *a, **kw: omp.append(model) or "paid note")
+    subs = {"stencil": {"available": True}, "opencode": {"available": True}}
+
+    def note(**kw):
+        asked.clear()
+        return handoff_writer.write_handoff("ctx", slot="neon", subs=subs, exe=["omp"], **kw)[1]
+
+    assert note() == f"agy:{panel.SLOTS['helium']['model']}" and asked == ["agy"]
+    # The one that just ran out is skipped, and one that fails hands over to the next.
+    broken.add("codex")
+    assert note(skip_subscriptions=("agy",)) == f"claude:{panel.SLOTS['sonnet']['model']}"
+    assert asked == ["codex", "claude"] and not omp
+    # Nearly full or out: only then does it cost anything.
+    report.update(claude=room(95.0, 10.0), codex=room(0.0, 100.0, False), agy=room(3.0, 99.0))
+    assert note().startswith("opencode:") and not asked and len(omp) == 1
 
 
 @pytest.mark.parametrize("used, free", [(0.499, True), (0.5, False), (1.0, False)])

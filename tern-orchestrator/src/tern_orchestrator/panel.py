@@ -16,7 +16,8 @@ DEFAULT_SLOTS = {"claude": "opus", "codex": "astra", "agy": "helium", "omp": "he
 FALLBACK_MODELS = {"claude": "opus"}
 FALLBACK_CONFIRM_EFFORTS = {"claude": ("xhigh", "max"), "codex": ("xhigh", "max", "ultra")}
 DEFAULT_HANDOFF: dict[str, Any] = {
-    "order": ("opencode", "stencil", "glimmer"),
+    "order": ("subscriptions", "opencode", "stencil", "glimmer"),
+    "subscription_slots": ("helium", "astra", "sonnet"),
     "glimmer_model": "llama.cpp/muse-glimmer-30b",
     "glimmer_effort": "high",
 }
@@ -135,8 +136,12 @@ def load_handoff(path: Path | None = None) -> dict[str, Any]:
         if isinstance(order, list)
         else ()
     )
+    slots = raw.get("subscription_slots")
     return {
         "order": parsed_order or DEFAULT_HANDOFF["order"],
+        "subscription_slots": tuple(str(x) for x in slots)
+        if isinstance(slots, list)
+        else DEFAULT_HANDOFF["subscription_slots"],
         "glimmer_model": str(raw.get("glimmer_model") or DEFAULT_HANDOFF["glimmer_model"]),
         "glimmer_effort": str(raw.get("glimmer_effort") or DEFAULT_HANDOFF["glimmer_effort"]),
     }

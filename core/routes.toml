@@ -25,10 +25,12 @@ week_max = 97
 stencil_week_max = 50
 confirm_spend = ["opencode"]
 
-# Who writes a handoff note: the equivalent model on OpenCode Console (opencode), then on the omp
-# pass (stencil), then local Glimmer at high thinking ($0).
+# Who writes a handoff note. `subscriptions`: whichever of `subscription_slots` has the most quota
+# left, as those are paid for already. Then the equivalent model on OpenCode Console (opencode), on
+# the omp pass (stencil), and last local Glimmer at high thinking ($0).
 [handoff]
-order = ["opencode", "stencil", "glimmer"]
+order = ["subscriptions", "opencode", "stencil", "glimmer"]
+subscription_slots = ["helium", "astra", "sonnet"]
 glimmer_model = "llama.cpp/muse-glimmer-30b"
 glimmer_effort = "high"
 

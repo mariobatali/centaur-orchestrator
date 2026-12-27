@@ -3,7 +3,9 @@
 -- clock, worked out by node, so the Luau date code is checked against something else.
 
 local failures = 0
+local checks = 0
 local function check(name: string, ok: any)
+	checks += 1
 	if not ok then
 		failures += 1
 		print("FAIL " .. name)
@@ -376,7 +378,6 @@ h.tick()
 check("pin: the count goes away", h.tabs[1].name == "Sessions")
 check("pin: a split tab stays put", tab_order({ "", "+quota.usage", "inbox.inbox" }) == "30 10 20 / 1")
 
-print(if failures == 0 then "all passed" else failures .. " failed")
 
 -- Provider classification & route requests -------------------------------------------------------
 
@@ -486,7 +487,9 @@ h.panes = {
 	{ pane = 30, parked = true },           -- parked quota-limited delegate: must stay visible for reroute
 	{ pane = 40, parked = true },           -- parked working pane: must stay visible
 }
-h.files[DELEGATE_PANES .. "30.json"] = { delegate_id = "agy-del1" }
+h.files[DELEGATE_PANES .. "30.json"] = { delegate_id = "agy-del1", parent_pane = 50, label = "review" }
+h.files[DELEGATE_MOVED .. "50.json"] = { to = 60 }
+h.files[LEGACY_DELEGATE_MOVED .. "60.json"] = { to = 10 }
 h.agents = {
 	{ pane = 10, state = "idle", last_message = "Ready.", command = "claude", model = "opus", cwd = "x" },
 	{ pane = 20, state = "idle", last_message = CLAUDE_5H, command = "claude", model = "opus", cwd = "x" },
@@ -495,7 +498,16 @@ h.agents = {
 }
 h.tick()
 local shown_ids = {}
-for _, item in h.kv.agents.list do shown_ids[item.pane] = true end
+for _, item in h.kv.agents.list do
+	shown_ids[item.pane] = true
+	if item.pane == 30 then
+		check("delegate snapshot follows handoffs", item.is_delegate and item.parent_pane == 10)
+		check("delegate snapshot identifies job", item.delegate_id == "agy-del1" and item.delegate_label == "review")
+	end
+end
+h.files[DELEGATE_MOVED .. "10.json"] = { to = 50 }
+check("handoff cycle terminates", follow_moved_pane(50) == 50)
+h.files[DELEGATE_MOVED .. "10.json"] = nil
 check("superseded: parked idle lead is hidden from active list", not shown_ids[20])
 check("superseded: open lead stays visible", shown_ids[10] == true)
 check("superseded: parked limited delegate stays visible", shown_ids[30] == true)
@@ -547,3 +559,4 @@ check("async route: next tick delivers completion toast",
 if failures > 0 then
 	error("tests failed")
 end
+print(checks .. " window checks passed")

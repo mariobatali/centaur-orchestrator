@@ -555,8 +555,9 @@ LANE_RULES = [
     "or fewer; wait for related jobs together; report one outcome, blockers first, then changes and "
     "verification, without repeated progress or raw output.",
     "Waiting, for Claude and Gemini leads in a chat: spawn and send return a `wait_command`. Run it as "
-    "a background shell command, with every running delegate's id on the one line, tell the owner in "
-    "one line what is running, and end your turn. You are woken when all have finished or one goes "
+    "one background shell command with all running ids. Post one line naming each running delegate "
+    "as [<provider> · <label>](<link>) for desktop jumps and exact card names in Parked for later "
+    "or Sessions on phone, then end your turn. You are woken when all have finished or one goes "
     "wrong, and the owner can talk to you until then. Don't poll or call delegate_wait as well; if your "
     "CLI cuts the command off first, run it again. Codex leads, non-interactive runs, or no "
     "`wait_command`: use delegate_wait.",
@@ -723,11 +724,17 @@ def clip(value: Any, limit: int = 240) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def delegate_link(delegate_id: str) -> str:
+    return f"tern-orchestrator://delegate/{delegate_id}"
+
+
 def _view(state: dict[str, Any], compact: bool) -> dict[str, Any]:
-    """Bound previews without modifying the stored result or default response."""
+    """Add a jump link and bound previews without modifying the stored result."""
+    if delegate_id := state.get("delegate_id"):
+        state = {**state, "link": delegate_link(delegate_id)}
     if not compact:
         return state
-    keys = ("delegate_id", "provider", "label", "status", "turn", "seconds", "access")
+    keys = ("delegate_id", "link", "provider", "label", "status", "turn", "seconds", "access")
     out = {k: state[k] for k in keys if k in state}
     for field in ("error", "rescued", "rerouted", "text"):
         if value := clip(state.get(field)):
@@ -772,7 +779,7 @@ def wait_command(*delegate_ids: str) -> str | None:
 
 
 def _started(delegate_id: str, compact: bool) -> dict[str, Any]:
-    out = dict(_view(jobs.status(delegate_id), compact))
+    out = _view({**jobs.status(delegate_id), "delegate_id": delegate_id}, compact)
     if out["status"] in jobs.ACTIVE and (command := wait_command(f"{delegate_id}:{out['turn']}")):
         out["wait_command"] = command
     for kind in ("team_notes", "earlier_notes"):

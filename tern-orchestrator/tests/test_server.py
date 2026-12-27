@@ -54,7 +54,9 @@ def test_spawn_wait_send_stop_round_trip(fake, repo):
         ("delegate_stop", lambda o: {"delegate_id": o[0][1]["delegate_id"]}),
     )
     assert not any(is_error for is_error, _ in results), results
-    spawned, first, _, second, listed, stopped = (payload for _, payload in results)
+    spawned, first, sent, second, listed, stopped = (payload for _, payload in results)
+    link = f"tern-orchestrator://delegate/{spawned['delegate_id']}"
+    assert spawned["link"] == sent["link"] == listed["delegates"][0]["link"] == link
     assert spawned["status"] in jobs.ACTIVE
     assert first["done"] and first["delegates"][0]["changes"]["new_files"] == ["brand_new.txt"]
     assert second["delegates"][0]["turn"] == 2
@@ -269,6 +271,8 @@ def test_compact_mcp_preserves_full_result(fake, repo):
     )
     assert not any(error for error, _ in results), results
     spawned, waited, short, full, recent = (body for _, body in results)
+    link = f"tern-orchestrator://delegate/{spawned['delegate_id']}"
+    assert spawned["link"] == short["link"] == full["link"] == recent["delegates"][0]["link"] == link
     assert waited["done"] and waited["delegates"] == [short]
     assert short["status"] == "completed" and short["new_file_count"] == 1
     assert short["diff_summary"] == full["changes"]["diff_stat"].splitlines()[-1].strip()
@@ -321,7 +325,7 @@ def test_grouped_compact_wait_survives_structured_error(monkeypatch):
     )
     assert not is_error and not s_err, body
     bad, good = body["delegates"]
-    assert good == {"delegate_id": "codex-bbbbbb", "status": "completed", "turn": 1, "text": "fine"}
+    assert good == {**states["codex-bbbbbb"], "link": "tern-orchestrator://delegate/codex-bbbbbb"}
     assert json.loads(bad["error"]) == states["claude-aaaaaa"]["error"]
     assert bad["text"].startswith('["partial"')
     assert short == bad
@@ -357,6 +361,7 @@ def test_delegate_send_compact(fake, repo):
     )
     assert not any(e for e, _ in results), results
     sent = results[2][1]
+    assert sent["link"] == f"tern-orchestrator://delegate/{sent['delegate_id']}"
     assert sent["turn"] == 2 and sent["status"] in (*jobs.ACTIVE, "completed")
     assert "cwd" not in sent and "prompt" not in sent
     assert results[3][1]["done"]
@@ -483,5 +488,6 @@ def test_orchestrator_capabilities_lists_unavailable_providers(monkeypatch):
     monkeypatch.setattr("tern_orchestrator.tern.version", lambda: "tern 1.0")
 
     caps = orchestrator_capabilities()
+    assert any("[<provider> · <label>](<link>)" in rule for rule in caps["lane_rules"])
     assert caps["unavailable_providers"] == ["claude"]
     assert caps["providers"]["claude"]["quota_exhausted"] is True

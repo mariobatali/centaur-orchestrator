@@ -532,6 +532,89 @@ local function tally_text(counts: { [string]: number }): string
 	return table.concat(parts, " ")
 end
 
+local function strip_tally(name: string): string
+	while true do
+		local gap = string.find(name, "  ", 1, true)
+		if not gap or gap == 1 then
+			return name
+		end
+		for _, token in string.split(string.sub(name, 1, gap - 1), " ") do
+			local mark = string.match(token, "^(%D+)%d+$")
+			if not mark or not table.find(MARK_ORDER, mark) then
+				return name
+			end
+		end
+		name = string.sub(name, gap + 2)
+	end
+end
+
+type ManagedName = { base: string, had_name: boolean, applied: string }
+local tab_names: { [string]: ManagedName } = {}
+
+local function load_tab_names()
+	local loaded: { [string]: ManagedName } = {}
+	local ok, saved = pcall(tern.kv.get, "tab_names")
+	if ok and type(saved) == "table" then
+		for key, entry in saved do
+			if type(entry) == "table" and type(entry.base) == "string"
+				and type(entry.had_name) == "boolean" and type(entry.applied) == "string" then
+				loaded[tostring(key)] = entry
+			end
+		end
+	end
+	tab_names = loaded
+end
+
+load_tab_names()
+
+-- Mobile reads the daemon name. Keep the original naming mode across plugin reloads and windows.
+local function sync_names(cx: WindowCx, tabs: { [number]: TabInfo })
+	load_tab_names()
+	local dirty = false
+	for key in tab_names do
+		if not tabs[tonumber(key) :: number] then
+			tab_names[key] = nil
+			dirty = true
+		end
+	end
+	for id, tab in tabs do
+		local key = tostring(id)
+		local prev, tally = tab_names[key], tallies[id]
+		if tab.panes ~= 1 or (not prev and not tally) then
+			continue
+		end
+		local named = tab.name ~= nil and tab.name ~= ""
+		local base = strip_tally(if named then tab.name :: string else tab.title or "")
+		if prev and (tab.name == prev.applied or base == prev.base) then
+			base, named = prev.base, prev.had_name
+			if not named and tab.title and tab.title ~= "" then
+				base = strip_tally(tab.title)
+			end
+		end
+		local want = if tally and base ~= "" then `{tally}  {base}` elseif named then base else nil
+		if tab.name ~= want then
+			local ok, result = pcall(function()
+				return cx.layout:name_tab(id, want)
+			end)
+			if not ok or result == false then
+				continue
+			end
+		end
+		if tally and want then
+			if not prev or prev.applied ~= want or prev.had_name ~= named or prev.base ~= base then
+				tab_names[key] = { base = base, had_name = named, applied = want }
+				dirty = true
+			end
+		elseif prev then
+			tab_names[key] = nil
+			dirty = true
+		end
+	end
+	if dirty then
+		pcall(tern.kv.set, "tab_names", tab_names)
+	end
+end
+
 local function sync_tabs(cx: WindowCx, force_scan: boolean?)
 	if syncing then
 		return
@@ -645,6 +728,9 @@ local function sync_tabs(cx: WindowCx, force_scan: boolean?)
 		pane_records = fresh_records
 
 		if not changed then
+			if next(tab_names) or next(tallies) then
+				sync_names(cx, index_tabs(cx))
+			end
 			return
 		end
 
@@ -794,6 +880,7 @@ local function sync_tabs(cx: WindowCx, force_scan: boolean?)
 			next_tallies[ptab] = tally_text(count)
 		end
 		tallies = next_tallies
+		sync_names(cx, tabs_by_id)
 		tern.chrome.refresh()
 	end)
 
@@ -848,8 +935,18 @@ tern.chrome.tab_title(function(tab: TabInfo): string?
 	local view = child_views[tab.id]
 	if not view then
 		local tally = tallies[tab.id]
+		if tally and tab.name and string.find(tab.name, tally .. "  ", 1, true) == 1 then
+			return nil
+		end
+		if not tally then
+			local prev = tab_names[tostring(tab.id)]
+			if prev and tab.name == prev.applied then
+				return if prev.had_name then prev.base else (if tab.title and tab.title ~= "" then tab.title else prev.base)
+			end
+			return nil
+		end
 		local name = if tab.name and tab.name ~= "" then tab.name else tab.title
-		return if tally and name and name ~= "" then `{tally}  {name}` else nil
+		return if name and name ~= "" then `{tally}  {strip_tally(name)}` else nil
 	end
 	local rec = view.record
 	local mark = STATUS_MARK[rec.status] or "●"
@@ -860,6 +957,61 @@ tern.chrome.tab_title(function(tab: TabInfo): string?
 	end
 	return `{branch}{mark} {rec.provider} · {label}`
 end)
+
+local function delegate_pane(cx: WindowCx, id: string): number?
+	local panes = cx.session:panes()
+	for _, p in panes do
+		local cached = pane_records[p.pane]
+		if cached and cached.delegate_id == id then
+			-- A pane id can be reused between the last poll and a click.
+			local rec = read_record(p.pane)
+			if rec and rec.delegate_id == id and ownership(cx, p.pane, rec) == "owned" then
+				return p.pane
+			end
+		end
+	end
+	for _, p in panes do
+		local rec = read_record(p.pane)
+		if rec and rec.delegate_id == id and ownership(cx, p.pane, rec) == "owned" then
+			return p.pane
+		end
+	end
+	return nil
+end
+
+if tern.route and tern.route.link then
+	tern.route.link(function(link, cx)
+		local url = if type(link) == "string" then link else link.url or link.uri
+		if type(url) ~= "string" then
+			return nil
+		end
+		local path = string.match(url, "^tern%-orchestrator://(.+)$") or string.match(url, "^tern%-orch://(.+)$")
+		if not path then
+			return nil
+		end
+		local id = string.match(path, "^delegate/([%w_%-]+)$")
+		local pane = string.match(path, "^pane/(%d+)$")
+		local pid: number? = nil
+		if id then
+			pid = delegate_pane(cx, id)
+		elseif pane then
+			for _, p in cx.session:panes() do
+				if p.pane == tonumber(pane) then
+					pid = p.pane
+					break
+				end
+			end
+		else
+			return nil
+		end
+		if pid then
+			cx.layout:focus(pid)
+		else
+			cx:toast("info", "Delegate is already closed")
+		end
+		return { handled = true }
+	end)
+end
 
 local function close_delegate_pane(cx: WindowCx, pane_id: number, rec: PaneRecord)
 	done_since[pane_id] = nil

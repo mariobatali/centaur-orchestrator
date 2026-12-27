@@ -13,6 +13,16 @@
 	min-height: 48px;
 	cursor: pointer;
 }
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row'] {
+	margin-left: 16px;
+	border-left: 2px solid var(--accent);
+	padding: 2px 8px;
+	min-height: 40px;
+	align-items: center;
+	gap: 8px;
+	overflow-wrap: anywhere;
+	cursor: pointer;
+}
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='card-waiting_input'] {
 	border-color: var(--warning);
 }

@@ -1,4 +1,4 @@
-// Tests limits.luau and window.luau outside Tern: node test.mjs
+// Tests limits.luau, window.luau and host.luau outside Tern: node test.mjs
 // Needs the `luau` runner (github.com/luau-lang/luau releases) on PATH, or its path in LUAU.
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -137,12 +137,77 @@ const times = [];
 for (let day = 23; day <= 28; day++)
 	for (let hour = 0; hour < 24; hour++) times.push(`["${day}-${hour}"]=${new Date(2026, 11, day, hour).getTime() / 1000}`);
 
+const hostTest = String.raw`
+h.reset(at(23, 12, 0))
+local function node(kids) return { kids = kids } end
+tern.ui = {
+	row = node, col = node, text = node,
+	card = function(title, body) return node(body) end,
+	span = function(label) return label end,
+	badge = function(label) return { label = label } end,
+}
+tern.block = { define = function(_, hooks) h.host = hooks end }
+tern.kv.get = function(k) return copy(h.kv[k]) end
+tern.pane = { list = function() return h.panes end }
+do
+${read("host.luau")}
+end
+h.panes = {
+	{ pane = 1, state = "idle" },
+	{ pane = 2, is_delegate = true, parked = true, parent_pane = 1, state = "working", short_model = "opus", delegate_label = "review" },
+	{ pane = 3, is_delegate = true, parent_pane = 99, state = "working" },
+	{ pane = 4, is_delegate = true, parent_pane = 1, state = "idle", limited = true },
+	{ pane = 5, is_delegate = true, parent_pane = 1, state = "waiting_input" },
+}
+h.kv.agents = { at = h.now, list = h.panes }
+local cx = { pane = 100 }
+local state = h.host.init(cx)
+local rows = h.host.view(state).main.kids[1].kids
+local byKey = {}
+for i, row in rows do
+	assert(not byKey[row.p.key])
+	byKey[row.p.key] = row
+	if row.p.key == "a2" then
+		assert(rows[i-1].p.key == "a1" or rows[i-1].p.key == "r1")
+	end
+end
+assert(byKey.a1.kids[1].label == "Waiting on 1")
+local child = byKey.a2
+assert(child.p.role == "delegate-row" and child.kids[2].kids == "opus · review")
+assert(byKey.a3.p.role == "card-working" and byKey.a5.p.role == "card-waiting_input")
+assert(byKey.a4.p.role == "card-limited" and byKey.r4.kids[1].p.actions.click == "arm=4")
+assert(string.match(byKey.r4.kids[3].p.actions.click, "^route=4:"))
+local act, value = string.match(child.p.actions.click, "^(%w+)=(%d+)$")
+h.host.event(state, { ev = "action", act = act, value = value, window = "phone" }, cx)
+assert(table.concat(h.ran[#h.ran], " ") == "tern focus --window phone 2")
+h.panes[2].state = "idle"
+h.panes[2].last = "done"
+h.host.key(state, { text = "r" }, cx)
+local done = {}
+for _, row in h.host.view(state).main.kids[1].kids do
+	done[row.p.key] = row
+end
+assert(done.a1.kids[1].label == "1 delegate")
+assert(done.a2.p.role == "delegate-row")
+h.panes[2].last = "✗ failed: sandbox error"
+h.host.key(state, { text = "r" }, cx)
+local failed = {}
+for _, row in h.host.view(state).main.kids[1].kids do
+	failed[row.p.key] = row
+end
+assert(failed.a2.p.role == "card-idle")
+assert(failed.a2.kids[#failed.a2.kids].kids == "✗ failed: sandbox error")
+assert(string.match(failed.r2.kids[1].p.actions.click, "^route=2:"))
+print("host passed")
+`;
+
 const source = [
 	`local UTC_BEHIND_S = ${new Date(2026, 11, 23).getTimezoneOffset() * 60}\nlocal TIMES = {${times.join(",")}}`,
 	harness,
 	`local limits = (function()\n${read("limits.luau")}\nend)()`,
 	read("window.luau").replace('local limits = require("./limits")\n', ""),
 	read("window_test.luau"),
+	hostTest,
 ].join("\n");
 
 const dir = mkdtempSync(join(tmpdir(), "tern-inbox-"));

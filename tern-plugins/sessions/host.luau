@@ -362,6 +362,10 @@ end
 -- Agent snapshot & UI
 ---------------------------------------------------------------------------
 
+local function is_failed_delegate(a): boolean
+	return a.is_delegate == true and type(a.last) == "string" and string.find(a.last, "✗", 1, true) ~= nil
+end
+
 local function refresh(state)
 	local panes = {}
 	for _, p in tern.pane.list() do
@@ -403,6 +407,8 @@ local function refresh(state)
 					since = state.since[pane].t,
 					provider = a.provider,
 					is_delegate = a.is_delegate == true,
+					parent_pane = a.parent_pane,
+					delegate_label = a.delegate_label,
 					parked = a.parked == true,
 					reset = if type(a.reset) == "number" then a.reset else nil,
 					resume_at = if type(a.resume_at) == "number" then a.resume_at else nil,
@@ -424,7 +430,33 @@ local function refresh(state)
 		end
 		return (x.since or 0) > (y.since or 0)
 	end)
-	state.agents = agents
+	-- Keep numeric shortcuts in display order. Actionable delegates keep full cards.
+	local leads = {}
+	for _, a in agents do
+		if not a.is_delegate then
+			leads[a.pane] = a
+		end
+	end
+	for _, a in agents do
+		local lead = a.is_delegate and leads[a.parent_pane]
+		if lead and a.state ~= "limited" and a.state ~= "waiting_input" and not is_failed_delegate(a) then
+			lead.children = lead.children or {}
+			table.insert(lead.children, a)
+			a.nested = true
+			if a.state == "working" then
+				lead.working = (lead.working or 0) + 1
+			end
+		end
+	end
+	state.agents = {}
+	for _, a in agents do
+		if not a.nested then
+			table.insert(state.agents, a)
+			for _, child in a.children or {} do
+				table.insert(state.agents, child)
+			end
+		end
+	end
 end
 
 local function poll(state)
@@ -522,10 +554,6 @@ local function route_chips(a, quota_doc)
 	return out
 end
 
-local function is_failed_delegate(a): boolean
-	return a.is_delegate == true and type(a.last) == "string" and string.find(a.last, "✗", 1, true) ~= nil
-end
-
 -- Action row underneath a session card (sibling so tapping buttons never jumps).
 -- Working (in-flight) sessions are never eligible. Quota-limited sessions and failed delegates show
 -- Route-to buttons immediately; idle/waiting lead chats show a compact "Route ›" expander.
@@ -568,6 +596,17 @@ local function action_row(a, state)
 end
 
 local function card_for(a, stale)
+	if a.nested then
+		local label = (a.model or a.provider or "Agent") .. " · " .. (a.delegate_label or a.name)
+		return with(ui.row({
+			with(ui.badge(LABEL[a.state], if stale then "muted" else TONE[a.state]), { key = "status" }),
+			with(ui.text(ui.span(label)), { key = "label" }),
+		}), {
+			key = "a" .. tostring(a.pane),
+			actions = { click = "open=" .. tostring(a.pane) },
+			role = "delegate-row",
+		})
+	end
 	local meta_parts = {}
 	if type(a.model) == "string" and a.model ~= "" then
 		table.insert(meta_parts, a.model)
@@ -590,6 +629,12 @@ local function card_for(a, stale)
 	end
 
 	local body = {}
+	if a.children then
+		local n = #a.children
+		local label = if a.working and not stale then "Waiting on " .. a.working
+			else tostring(n) .. (if n == 1 then " delegate" else " delegates")
+		table.insert(body, with(ui.badge(label, "accent"), { key = "delegates" }))
+	end
 	local mline = metrics_line(a)
 	if mline then
 		table.insert(body, with(ui.text(ui.span(mline, "dim")), { key = "m" }))

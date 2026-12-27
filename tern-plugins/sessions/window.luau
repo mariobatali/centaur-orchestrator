@@ -46,11 +46,11 @@ local function is_delegate_pane(key: string): boolean
 		or tern.fs.exists(LEGACY_DELEGATE_PANES .. key .. ".json")
 end
 
-local function read_moved_doc(key: string): any
-	for _, dir in { DELEGATE_MOVED, LEGACY_DELEGATE_MOVED } do
+local function read_state_doc(key: string, dirs: { string }, limit: number): any
+	for _, dir in dirs do
 		local path = dir .. key .. ".json"
 		if tern.fs.exists(path) then
-			local ok, text = pcall(tern.fs.read, path, 4096)
+			local ok, text = pcall(tern.fs.read, path, limit)
 			if ok then
 				local okj, doc = pcall(tern.json.decode, text)
 				if okj and type(doc) == "table" then
@@ -60,6 +60,27 @@ local function read_moved_doc(key: string): any
 		end
 	end
 	return nil
+end
+
+local function read_moved_doc(key: string): any
+	return read_state_doc(key, { DELEGATE_MOVED, LEGACY_DELEGATE_MOVED }, 4096)
+end
+
+local function follow_moved_pane(pane: number): number
+	local cur = pane
+	local seen: { [number]: boolean } = {}
+	for _ = 1, 20 do
+		if seen[cur] then
+			break
+		end
+		seen[cur] = true
+		local doc = read_moved_doc(tostring(cur))
+		if type(doc) ~= "table" or type(doc.to) ~= "number" or doc.to == cur then
+			break
+		end
+		cur = doc.to
+	end
+	return cur
 end
 
 -- True when this lead pane was handed off to another pane that is still live.
@@ -630,6 +651,8 @@ local function publish(cx: any, force: boolean?)
 
 			local turns, chars = omp_stats(cx, a.pane, state, model, command)
 			local tab_name = tab_names[a.pane]
+			local rec = if is_delegate then read_state_doc(key, { DELEGATE_PANES, LEGACY_DELEGATE_PANES }, 16384) else nil
+			local parent = rec and tonumber(rec.parent_pane)
 			it = schedule.items[key]
 			local item = {
 				pane = a.pane,
@@ -643,6 +666,9 @@ local function publish(cx: any, force: boolean?)
 				limited = limited,
 				provider = provider,
 				is_delegate = is_delegate,
+				delegate_id = rec and str(rec.delegate_id),
+				delegate_label = rec and str(rec.label),
+				parent_pane = if parent then follow_moved_pane(parent) else nil,
 				parked = parked,
 				reset = reset,
 				resume_at = if it and type(it.at) == "number" then it.at else nil,
@@ -651,6 +677,9 @@ local function publish(cx: any, force: boolean?)
 				omp_chars = chars,
 			}
 			table.insert(out, item)
+			if is_delegate then
+				table.insert(sig, (item.delegate_id or "") .. ":" .. tostring(item.parent_pane) .. ":" .. (item.delegate_label or ""))
+			end
 			table.insert(
 				sig,
 				key .. ":" .. state .. ":" .. (if limited then "L" else "n") .. ":" .. (if parked then "P" else "p") .. ":" .. (tab_name or "") .. ":" .. (last or "") .. ":" .. tostring(item.resume_at) .. ":" .. tostring(reset)
@@ -1039,23 +1068,6 @@ local function run_schedule(cx: any)
 		save_schedule()
 		publish(cx, true)
 	end
-end
-
-local function follow_moved_pane(pane: number): number
-	local cur = pane
-	local seen: { [number]: boolean } = {}
-	for _ = 1, 10 do
-		if seen[cur] then
-			break
-		end
-		seen[cur] = true
-		local doc = read_moved_doc(tostring(cur))
-		if type(doc) ~= "table" or type(doc.to) ~= "number" or doc.to == cur then
-			break
-		end
-		cur = doc.to
-	end
-	return cur
 end
 
 local function run_reroute_wakes(cx: any)

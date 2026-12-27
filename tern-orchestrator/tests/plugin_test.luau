@@ -47,7 +47,7 @@ local cx: any = {
 			return out
 		end,
 	},
-	toast = function() end,
+	toast = function(_, level, message) h.toast = level .. ":" .. message end,
 	session = {
 		tabs = function()
 			local out = {}
@@ -77,6 +77,15 @@ local cx: any = {
 		end,
 	},
 	layout = {
+		name_tab = function(_, id, name)
+			for _, t in h.tabs do
+				if t.id == id then
+					if #t.blocks ~= 1 then h.shared_rename = true end
+					assert(#t.blocks == 1)
+					t.name = name
+				end
+			end
+		end,
 		park = function(_, pane)
 			h.attempts = (h.attempts or 0) + 1
 			if h.refuses then
@@ -125,6 +134,7 @@ local os = {
 }
 local tern: any = {
 	plugin = { dir = "C:/orch/plugin" },
+	route = { link = function(f) h.link = f end },
 	getenv = function() end,
 	json = { encode = copy, decode = copy },
 	fs = {
@@ -240,6 +250,96 @@ local function check(name: string, got: any, want: any)
 	end
 end
 
+start()
+spawn(20)
+seconds(1)
+check("daemon tally", h.tabs[1].name, "●1  lead")
+check("desktop uses daemon name", h.title(h.tabs[1]), nil)
+h.tabs[1].name = "●10 ?2  ●1  renamed"
+seconds(1)
+check("manual rename strips old tallies", h.tabs[1].name, "●1  renamed")
+reload()
+check("reload preserves tally", h.tabs[1].name, "●1  renamed")
+cx.layout:close(20)
+seconds(1)
+check("restore explicit rename", h.tabs[1].name, "renamed")
+
+start()
+h.tabs[1].name, h.tabs[1].title = nil, "automatic"
+spawn(20)
+seconds(1)
+check("automatic display", h.tabs[1].name, "●1  automatic")
+h.tabs[1].title = "updated task"
+seconds(1)
+check("automatic tracks live title", h.tabs[1].name, "●1  updated task")
+reload()
+seconds(1)
+check("reload remembers automatic", h.kv.tab_names["1"].had_name, false)
+cx.layout:close(20)
+seconds(1)
+check("automatic restored", h.tabs[1].name, nil)
+
+-- Two windows sharing tern.kv: second window must not turn an auto-named tab into an explicit name.
+start()
+h.tabs[1].name, h.tabs[1].title = nil, "automatic"
+h.tabs[1].name = "●1  automatic"
+h.kv.tab_names = { ["1"] = { base = "automatic", had_name = false, applied = "●1  automatic" } }
+spawn(20)
+seconds(1)
+check("second window preserves had_name=false", h.kv.tab_names["1"].had_name, false)
+cx.layout:close(20)
+seconds(1)
+check("second window restores auto tab to nil", h.tabs[1].name, nil)
+
+start()
+h.tabs[1].name = "✗12 ✓3  lead"
+spawn(20)
+seconds(1)
+check("recover without stored metadata", h.tabs[1].name, "●1  lead")
+cx.layout:close(20)
+seconds(1)
+check("explicit base restored", h.tabs[1].name, "lead")
+
+start()
+h.tabs[1].name, h.tabs[1].title = "", "automatic"
+spawn(20)
+seconds(1)
+h.tabs[1].name = "mine"
+seconds(1)
+check("adopt explicit name", h.tabs[1].name, "●1  mine")
+cx.layout:close(20)
+seconds(1)
+check("keep explicit name", h.tabs[1].name, "mine")
+
+start()
+spawn(20)
+check("jump before scan", h.link({url = "tern-orchestrator://delegate/claude-20"}, cx).handled, true)
+check("live focus", h.focused, 20)
+h.focused = LEAD
+seconds(1)
+check("parked", cards(), "20")
+check("parked jump", h.link({url = "tern-orch://delegate/claude-20"}, cx).handled, true)
+check("parked focus", h.focused, 20)
+h.link({url = "tern-orch://pane/10"}, cx)
+check("live pane focus", h.focused, LEAD)
+h.link({url = "tern-orchestrator://pane/20"}, cx)
+check("parked pane focus", h.focused, 20)
+h.focused = LEAD
+h.files["C:/orch/.state/panes/20.json"].delegate_id = "replacement"
+h.link({url = "tern-orch://delegate/claude-20"}, cx)
+check("old delegate link skips reused pane", h.focused, LEAD)
+cx.layout:close(20)
+for _, path in { "delegate/claude-20", "pane/20" } do
+	h.toast = nil
+	check("closed handled", h.link({url = "tern-orch://" .. path}, cx).handled, true)
+	check("closed toast", h.toast, "info:Delegate is already closed")
+end
+check("web pass through", h.link({url = "https://example.org"}, cx), nil)
+check("invalid pass through", h.link({url = "tern-orch://delegate/../20"}, cx), nil)
+cx.layout:close(LEAD)
+seconds(1)
+check("closed name pruned", h.kv.tab_names["1"], nil)
+
 -- Ten delegates add no tab, and the lead's own title counts them.
 start()
 for pane = 20, 29 do
@@ -276,6 +376,10 @@ check("out beside the lead", titles(), "●1  lead")
 reload()
 seconds(3)
 check("still out after a reload", titles(), "●1  lead")
+check("shared tab never renamed", h.shared_rename, nil)
+cx.layout:close(21)
+seconds(1)
+check("split tab drops stale tally on desktop", titles(), "lead")
 record(20, "completed")
 seconds(20)
 check("open while in view", #h.tabs[1].blocks, 2)

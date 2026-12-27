@@ -78,6 +78,7 @@ local cx: any = {
 	},
 	layout = {
 		park = function(_, pane)
+			h.attempts = (h.attempts or 0) + 1
 			if h.refuses then
 				return false, "no"
 			end
@@ -328,6 +329,31 @@ record(20, "failed")
 seconds(1)
 check("failed at once", titles(), "✗1  lead")
 
+-- Both creation events and their quick retries can precede the pane record.
+local function late_record()
+	start()
+	new_tab(20, 1, "new delegate")
+	h.titles[20] = "claude-20 · job 20"
+	local poll = h.tick
+	h.on.pane_created({}, cx)
+	h.on.tab_created({}, cx)
+	h.tick(cx) -- 250 ms retry
+	h.tick = poll
+end
+late_record()
+seconds(4)
+record(20, "running")
+seconds(1)
+check("registered at five seconds", cards(), "20")
+
+late_record()
+seconds(7)
+record(20, "running")
+seconds(1)
+check("stopped looking for ordinary panes", cards(), "")
+h.commands.regroup(cx)
+check("explicit regroup still finds late records", cards(), "20")
+
 -- A pane that isn't provably the delegate's is never moved.
 start()
 spawn(20)
@@ -346,9 +372,33 @@ check("known by its command", titles(), "●1  lead")
 start()
 h.refuses = true
 spawn(20)
-seconds(2)
+seconds(10)
 check("refused", titles(), "lead | └ ● claude · job 20")
 check("refused, said once", #h.warnings, 1)
+check("bounded retries", h.attempts, 3)
+
+start()
+h.refuses = true
+spawn(20)
+seconds(1)
+h.commands.regroup(cx)
+h.commands.regroup(cx)
+check("event burst does not burn retries", h.attempts, 1)
+h.refuses = false
+seconds(1)
+check("temporary refusal recovered", cards(), "20")
+
+start()
+h.refuses = true
+spawn(20)
+seconds(1)
+h.focused = 20
+h.on.focus({}, cx)
+h.focused = LEAD
+h.on.focus({}, cx)
+h.refuses = false
+seconds(5)
+check("focused between retries stays out", cards(), "")
 
 -- Each session has its own deck.
 start(2)

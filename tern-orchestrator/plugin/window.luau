@@ -82,6 +82,8 @@ local STATE_DIRS = state_dirs()
 
 local AUTO_CLOSE_DELAY_S = tonumber(tern.getenv("TERN_ORCH_AUTO_CLOSE_S") or "") or 10
 local SETTLE_S = 2
+local DISCOVERY_S = 5
+local MAX_PARK_ATTEMPTS = 3
 local MOVE_WITHIN_S = 3600 -- pane ids can come back after a restart, so an old note moves nothing
 local auto_close_enabled = AUTO_CLOSE_DELAY_S > 0
 do
@@ -107,7 +109,8 @@ local parked_at: { [number]: number } = {} -- pane_id -> when it became a card
 local moved: { [number]: number } = {} -- pane_id of a parked or closed old lead -> the pane that took over
 local moved_seen = ""
 local pane_records: { [number]: PaneRecord } = {} -- pane_id -> PaneRecord
-local non_delegate_panes: { [number]: number } = {} -- pane_id -> miss count (re-checked a few times for spawn race)
+local scan_until: { [number]: number } = {} -- pane_id -> last second to check for a late record
+local park_failures: { [number]: { id: string, attempts: number, at: number } } = {}
 local done_since: { [number]: DoneMark } = {} -- pane_id -> (delegate, turn, since) completed & unfocused
 local verified: { [number]: string } = {} -- pane_id -> delegate_id whose worker was seen live in that pane
 local pending: { [number]: boolean } = {} -- pane_id -> has a record but ownership not yet confirmed
@@ -461,13 +464,14 @@ local function parent_session(cx: WindowCx, rec: PaneRecord, tab: TabInfo): numb
 	return if parent_tab and parent_tab.session ~= tab.session then parent_tab.session else nil
 end
 
--- Turns a delegate's new background tab into a card, once. If Tern refuses, it stays a tab.
+-- Turn a new background tab into a card. Never retry over the owner's placement.
 local function make_card(cx: WindowCx, pane_id: number, rec: PaneRecord)
 	if not cards_enabled or placed_keys()[place_key(pane_id, rec)] then
 		return
 	end
 	local info = cx.session:pane(pane_id)
 	if info and info.parked then
+		park_failures[pane_id] = nil
 		-- When another tab opens at the same moment, Tern brings the pane back. Watch until it stays.
 		local since = parked_at[pane_id] or os.time()
 		parked_at[pane_id] = since
@@ -484,8 +488,20 @@ local function make_card(cx: WindowCx, pane_id: number, rec: PaneRecord)
 	local focused = cx.session:focused()
 	local in_view = focused ~= nil and cx.session:tab_of(focused) == tab_id
 	if tab.panes > 1 or in_view then
+		park_failures[pane_id] = nil
 		set_placed(pane_id, rec, true)
 		return
+	end
+	-- Creation and title events may all arrive in the same tick. Space attempts
+	-- across clock seconds, checking focus and splits even while waiting.
+	local now = os.time()
+	local prior = park_failures[pane_id]
+	local attempts = 1
+	if prior and prior.id == rec.delegate_id then
+		if now <= prior.at then
+			return
+		end
+		attempts += prior.attempts
 	end
 	local ok, parked, why = pcall(function(): (boolean, string?)
 		local session = parent_session(cx, rec, tab)
@@ -495,8 +511,12 @@ local function make_card(cx: WindowCx, pane_id: number, rec: PaneRecord)
 		return cx.layout:park(pane_id)
 	end)
 	if ok and parked then
+		park_failures[pane_id] = nil
 		parked_at[pane_id] = os.time()
+	elseif attempts < MAX_PARK_ATTEMPTS then
+		park_failures[pane_id] = { id = rec.delegate_id, attempts = attempts, at = now }
 	else
+		park_failures[pane_id] = nil
 		tern.log.warn(`orchestrator: {rec.delegate_id} stays a tab:`, tostring(if ok then why else parked))
 		set_placed(pane_id, rec, true)
 	end
@@ -523,6 +543,7 @@ local function sync_tabs(cx: WindowCx, force_scan: boolean?)
 		local live_set: { [number]: boolean } = {}
 		local fresh_records: { [number]: PaneRecord } = {}
 		local changed = force_scan == true
+		local now = os.time()
 
 		for _, p in panes do
 			live_set[p.pane] = true
@@ -534,14 +555,13 @@ local function sync_tabs(cx: WindowCx, force_scan: boolean?)
 		for _, p in panes do
 			local pid = p.pane
 			local prev_rec = pane_records[pid]
-			local misses = non_delegate_panes[pid] or 0
-			-- Always re-read known delegate panes (for live status updates), panes whose ownership
-			-- is still unconfirmed, and newly seen panes (for the first ~3 polls to cover the race
-			-- between `tern new tab` and pane JSON write).
-			if force_scan or prev_rec ~= nil or pending[pid] or misses < 3 then
+			-- A burst of pane/tab events can precede the worker's JSON write.
+			-- Bound discovery by elapsed time, regardless of the number of events.
+			local deadline = scan_until[pid] or (now + DISCOVERY_S)
+			if force_scan or prev_rec ~= nil or pending[pid] or now <= deadline then
 				local rec = read_record(pid)
 				if rec then
-					non_delegate_panes[pid] = nil
+					scan_until[pid] = nil
 					if verified[pid] ~= nil and verified[pid] ~= rec.delegate_id then
 						verified[pid] = nil -- the pane now claims another delegate: verify afresh
 					end
@@ -564,8 +584,9 @@ local function sync_tabs(cx: WindowCx, force_scan: boolean?)
 						end
 						spots[pid] = spot
 					elseif verdict == "stale" then
+						park_failures[pid] = nil
 						drop_stale_record(pid, rec)
-						non_delegate_panes[pid] = 3 -- stop rescanning until a new record shows up on force_scan
+						scan_until[pid] = 0 -- wait for a forced scan
 						if prev_rec ~= nil then
 							changed = true
 						end
@@ -586,15 +607,21 @@ local function sync_tabs(cx: WindowCx, force_scan: boolean?)
 						changed = true
 					end
 					pending[pid] = nil
-					non_delegate_panes[pid] = misses + 1
+					park_failures[pid] = nil
+					scan_until[pid] = deadline
 				end
 			end
 		end
 
 		-- Prune closed panes from caches and mark changed if a tracked delegate disappeared.
-		for pid in non_delegate_panes do
+		for pid in scan_until do
 			if not live_set[pid] then
-				non_delegate_panes[pid] = nil
+				scan_until[pid] = nil
+			end
+		end
+		for pid in park_failures do
+			if not live_set[pid] then
+				park_failures[pid] = nil
 			end
 		end
 		for pid in verified do
@@ -944,6 +971,11 @@ tern.on("window_start", function(cx)
 end)
 
 tern.on("focus", function(_ev, cx)
+	-- A visit can begin and end between polls. Honor it before the next retry.
+	local pane = cx.session:focused()
+	if pane and park_failures[pane] then
+		sync_tabs(cx, false)
+	end
 	check_auto_close(cx)
 end)
 
@@ -1050,6 +1082,7 @@ tern.command({
 		cards_enabled = not cards_enabled
 		pcall(tern.kv.set, "cards", cards_enabled)
 		for pane_id, rec in pane_records do
+			park_failures[pane_id] = nil
 			if cards_enabled then
 				set_placed(pane_id, rec, false)
 			elseif cx.session:tab_of(pane_id) == nil then

@@ -1,7 +1,7 @@
 """The model panel, read from open_centaur/core/routes.toml so model IDs live in one place.
 
 If that file is missing or broken, delegates still start: Claude falls back to the CLI's own
-`opus` alias, and Codex and agy to whatever model their CLI defaults to.
+`opus` alias, and Codex, agy, and omp to whatever model their CLI defaults to.
 """
 
 from __future__ import annotations
@@ -9,11 +9,17 @@ from __future__ import annotations
 import os
 import tomllib
 from pathlib import Path
+from typing import Any
 
 # The slot each provider uses when a delegate names no model.
-DEFAULT_SLOTS = {"claude": "opus", "codex": "astra", "agy": "helium"}
+DEFAULT_SLOTS = {"claude": "opus", "codex": "astra", "agy": "helium", "omp": "helium"}
 FALLBACK_MODELS = {"claude": "opus"}
 FALLBACK_CONFIRM_EFFORTS = {"claude": ("xhigh", "max"), "codex": ("xhigh", "max", "ultra")}
+DEFAULT_HANDOFF: dict[str, Any] = {
+    "order": ("stencil", "opencode", "glimmer"),
+    "glimmer_model": "llama.cpp/muse-glimmer-30b",
+    "glimmer_effort": "high",
+}
 
 
 def main_checkout(root: Path) -> tuple[Path, ...]:
@@ -71,51 +77,205 @@ def routes_path() -> Path | None:
     return None
 
 
-def load_slots(path: Path | None = None) -> dict[str, dict[str, str]]:
-    """{slot: {"provider", "model"}}, or {} when the registry can't be read."""
+def _load_doc(path: Path | None = None) -> dict[str, Any]:
     path = path or routes_path()
     if path is None:
         return {}
     try:
-        slots = tomllib.loads(path.read_text(encoding="utf-8"))["slots"]
+        return tomllib.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def load_slots(path: Path | None = None) -> dict[str, dict[str, str]]:
+    """{slot: {"provider", "model"}}, or {} when the registry can't be read."""
+    try:
+        slots = _load_doc(path)["slots"]
         return {
             str(name): {"provider": str(s["provider"]), "model": str(s["model"])}
             for name, s in slots.items()
         }
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (KeyError, TypeError, AttributeError):
         return {}
+
+
+def load_fallbacks(path: Path | None = None) -> dict[str, tuple[dict[str, str], ...]]:
+    """{slot: ({"provider", "subscription", "model"}, ...)} for subscription overflow."""
+    try:
+        slots = _load_doc(path)["slots"]
+        out: dict[str, tuple[dict[str, str], ...]] = {}
+        for name, spec in slots.items():
+            raw = spec.get("fallbacks") or ()
+            items = tuple(
+                {
+                    "provider": str(fb["provider"]),
+                    "subscription": str(fb["subscription"]),
+                    "model": str(fb["model"]),
+                }
+                for fb in raw
+                if isinstance(fb, dict) and fb.get("provider") and fb.get("subscription") and fb.get("model")
+            )
+            if items:
+                out[str(name)] = items
+        return out
+    except (KeyError, TypeError, AttributeError):
+        return {}
+
+
+def load_handoff(path: Path | None = None) -> dict[str, Any]:
+    """Handoff writer order and local Glimmer fallback settings."""
+    raw = _load_doc(path).get("handoff")
+    if not isinstance(raw, dict):
+        return dict(DEFAULT_HANDOFF)
+    order = raw.get("order")
+    parsed_order = (
+        tuple(str(x).strip() for x in order if isinstance(x, str) and x.strip())
+        if isinstance(order, list)
+        else ()
+    )
+    return {
+        "order": parsed_order or DEFAULT_HANDOFF["order"],
+        "glimmer_model": str(raw.get("glimmer_model") or DEFAULT_HANDOFF["glimmer_model"]),
+        "glimmer_effort": str(raw.get("glimmer_effort") or DEFAULT_HANDOFF["glimmer_effort"]),
+    }
 
 
 def load_confirm_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]:
     """{provider: efforts the owner must approve first}, or the fallback when the registry can't be read."""
-    path = path or routes_path()
-    if path is None:
+    doc = _load_doc(path)
+    if not doc:
         return dict(FALLBACK_CONFIRM_EFFORTS)
     found: dict[str, tuple[str, ...]] = {}
     try:
-        for slot in tomllib.loads(path.read_text(encoding="utf-8"))["slots"].values():
+        for slot in doc["slots"].values():
             efforts = slot.get("confirm_efforts", [])
             if not isinstance(efforts, list):
                 raise TypeError("confirm_efforts must be a list")
             name = str(slot["provider"])
             found[name] = tuple(dict.fromkeys([*found.get(name, ()), *map(str, efforts)]))
-    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+    except (KeyError, TypeError, AttributeError):
         return dict(FALLBACK_CONFIRM_EFFORTS)
     return {name: efforts for name, efforts in found.items() if efforts}
 
 
 SLOTS = load_slots()
+FALLBACKS = load_fallbacks()
+HANDOFF = load_handoff()
 CONFIRM_EFFORTS = load_confirm_efforts()
 
 
-def default_model(provider: str, slots: dict[str, dict[str, str]] | None = None) -> str | None:
+def subscription_for(provider: str, model: str | None = None) -> str:
+    """The quota bucket name for a `(provider, model)` pair."""
+    if provider == "omp" and model:
+        low = model.lower()
+        if low.startswith("stencil/"):
+            return "stencil"
+        if low.startswith("opencode-zen/") or low.startswith("opencode/"):
+            return "opencode"
+        if low.startswith("llama.cpp/"):
+            return "glimmer"
+    return provider
+
+
+def slot_for(
+    provider: str,
+    model: str | None,
+    *,
+    slots: dict[str, dict[str, str]] | None = None,
+    fallbacks: dict[str, tuple[dict[str, str], ...]] | None = None,
+) -> str | None:
+    """Which panel slot a `(provider, model)` belongs to, or None if unrecognized."""
+    slot_map = SLOTS if slots is None else slots
+    fb_map = FALLBACKS if fallbacks is None else fallbacks
+    target_model = (model or "").strip().lower()
+    if target_model:
+        for name, spec in slot_map.items():
+            if spec["provider"] == provider and spec["model"].lower() == target_model:
+                return name
+        for name, fbs in fb_map.items():
+            for fb in fbs:
+                if fb["provider"] == provider and fb["model"].lower() == target_model:
+                    return name
+        # Match bare slot alias (e.g. claude --model opus)
+        if target_model in slot_map and slot_map[target_model]["provider"] == provider:
+            return target_model
+        # Match trailing model id against primary slots
+        tail = target_model.rsplit("/", 1)[-1]
+        for name, spec in slot_map.items():
+            if spec["model"].lower() == tail:
+                return name
+    default_slot = DEFAULT_SLOTS.get(provider)
+    if default_slot and default_slot in slot_map:
+        return default_slot
+    return None
+
+
+def fallbacks_for(
+    provider: str,
+    model: str | None = None,
+    *,
+    slot: str | None = None,
+    tried: set[str] | tuple[str, ...] = (),
+    slots: dict[str, dict[str, str]] | None = None,
+    fallbacks: dict[str, tuple[dict[str, str], ...]] | None = None,
+) -> list[dict[str, str]]:
+    """Ordered overflow subscriptions for the equivalent model, excluding `tried` and the current one."""
+    sid = slot or slot_for(provider, model, slots=slots, fallbacks=fallbacks)
+    if not sid:
+        return []
+    fb_map = FALLBACKS if fallbacks is None else fallbacks
+    skip = {subscription_for(provider, model).lower(), *(t.lower() for t in tried)}
+    return [dict(fb) for fb in fb_map.get(sid, ()) if fb["subscription"].lower() not in skip]
+
+
+def fallback_model_for(
+    slot: str | None,
+    subscription: str,
+    *,
+    fallbacks: dict[str, tuple[dict[str, str], ...]] | None = None,
+) -> str | None:
+    """Equivalent model id for `slot` on `subscription` (e.g. `stencil` or `opencode`), or a default."""
+    fb_map = FALLBACKS if fallbacks is None else fallbacks
+    sub = subscription.lower()
+    if slot and slot in fb_map:
+        for fb in fb_map[slot]:
+            if fb["subscription"].lower() == sub:
+                return fb["model"]
+    for fallback_slot in ("helium", "astra", "opus", *fb_map.keys()):
+        for fb in fb_map.get(fallback_slot, ()):
+            if fb["subscription"].lower() == sub:
+                return fb["model"]
+    return None
+
+
+def default_model(
+    provider: str,
+    slots: dict[str, dict[str, str]] | None = None,
+    fallbacks: dict[str, tuple[dict[str, str], ...]] | None = None,
+) -> str | None:
+    if provider == "omp":
+        fb_map = FALLBACKS if fallbacks is None else fallbacks
+        preferred = DEFAULT_SLOTS.get("omp", "helium")
+        for sid in (preferred, *fb_map.keys()):
+            for fb in fb_map.get(sid, ()):
+                if fb["provider"] == "omp":
+                    return fb["model"]
+        return None
     slot = (SLOTS if slots is None else slots).get(DEFAULT_SLOTS[provider])
     if slot is not None and slot["provider"] == provider:
         return slot["model"]
     return FALLBACK_MODELS.get(provider)
 
 
-def models(provider: str, slots: dict[str, dict[str, str]] | None = None) -> tuple[str, ...]:
+def models(
+    provider: str,
+    slots: dict[str, dict[str, str]] | None = None,
+    fallbacks: dict[str, tuple[dict[str, str], ...]] | None = None,
+) -> tuple[str, ...]:
+    if provider == "omp":
+        fb_map = FALLBACKS if fallbacks is None else fallbacks
+        found = [fb["model"] for fbs in fb_map.values() for fb in fbs if fb["provider"] == "omp"]
+        return tuple(dict.fromkeys(found))
     found = [s["model"] for s in (SLOTS if slots is None else slots).values() if s["provider"] == provider]
     fallback = FALLBACK_MODELS.get(provider)
     return tuple(found) or ((fallback,) if fallback else ())

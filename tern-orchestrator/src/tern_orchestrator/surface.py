@@ -28,6 +28,7 @@ PROVIDER_APP = {
     "claude": "claude",
     "codex": "codex",
     "agy": "gemini",
+    "omp": "omp",
 }
 
 MARK = {"completed": "✓", "failed": "✗", "stopped": "■"}

@@ -697,6 +697,170 @@ def cmd_wait(args: argparse.Namespace) -> int:
     return code
 
 
+
+
+# -- reroute -----------------------------------------------------------------------------
+
+_REROUTE_TARGETS = ("claude", "codex", "agy", "stencil", "opencode")
+
+
+def _resolve_reroute_target(target: str, current_slot: str | None) -> tuple[str, str, str]:
+    """Map a user-chosen target (`claude|codex|agy|stencil|opencode`) to `(slot, provider, model)`."""
+    from . import panel
+
+    t = target.strip().lower()
+    if t not in _REROUTE_TARGETS:
+        raise DelegateError(f"unknown target {target!r}; use one of: {', '.join(_REROUTE_TARGETS)}")
+    if t == "claude":
+        slot = current_slot if current_slot in ("opus", "sonnet") else "opus"
+        return slot, "claude", panel.SLOTS[slot]["model"]
+    if t == "codex":
+        return "astra", "codex", panel.SLOTS["astra"]["model"]
+    if t == "agy":
+        slot = current_slot if current_slot in ("neon", "helium") else "neon"
+        return slot, "agy", panel.SLOTS[slot]["model"]
+    # omp pass (stencil) or OpenCode (opencode-zen): keep the equivalent model for the current slot.
+    slot = current_slot if current_slot in panel.SLOTS else "neon"
+    model = panel.fallback_model_for(slot, t)
+    if not model:
+        raise DelegateError(f"no {t} equivalent model configured for slot {slot!r}")
+    return slot, "omp", model
+
+
+def _delegate_for_pane(pane: int) -> str | None:
+    rec = jobs.read_record(jobs.state_home() / "panes" / f"{pane}.json")
+    did = rec.get("delegate_id")
+    return str(did) if isinstance(did, str) and did else None
+
+
+def _reroute_delegate_job(delegate_id: str, target: str) -> dict[str, Any]:
+    from . import handoff_writer, panel, providers
+
+    job_dir = jobs._job_dir(delegate_id)
+    job = jobs.read_json(job_dir / "job.json")
+    if not isinstance(job, dict):
+        raise DelegateError(f"no delegate called {delegate_id!r}")
+    turns = jobs._turns(job_dir)
+    last_turn = turns[-1]
+    state, last_result = jobs._turn_status(last_turn)
+    if state in jobs.ACTIVE:
+        raise DelegateError(f"{delegate_id} is currently {state}; wait or stop it before routing")
+
+    cur_provider, cur_model = job["provider"], job.get("model")
+    cur_slot = panel.slot_for(cur_provider, cur_model)
+    cur_sub = panel.subscription_for(cur_provider, cur_model)
+    _, next_provider, next_model = _resolve_reroute_target(target, cur_slot)
+    next_sub = panel.subscription_for(next_provider, next_model)
+
+    stderr = str(last_result.get("stderr") or "")
+    context = handoff_writer.collect_turn_context(last_turn, job, cur_provider, last_result, stderr)
+    handoff_md, writer_used = handoff_writer.write_handoff(
+        context,
+        slot=cur_slot,
+        cwd=job["cwd"],
+        skip_subscriptions=(cur_sub,),
+    )
+    hpath = last_turn / "handoff-manual.md"
+    hpath.write_text(handoff_md, encoding="utf-8")
+    prompt_file = last_turn / "prompt.md"
+    orig_prompt = prompt_file.read_text(encoding="utf-8", errors="replace") if prompt_file.is_file() else ""
+    cont_prompt = handoff_writer.build_continuation_prompt(
+        orig_prompt, handoff_md, from_sub=cur_sub, to_sub=next_sub, writer=writer_used
+    )
+    started = jobs.reroute_delegate(
+        delegate_id, next_provider, next_model, cont_prompt, rerouted_from=cur_sub
+    )
+    return {
+        "ok": True,
+        "kind": "delegate",
+        "delegate_id": delegate_id,
+        "turn": started["turn"],
+        "parent_pane": job.get("parent_pane"),
+        "from": cur_sub,
+        "to": next_sub,
+        "provider": next_provider,
+        "model": next_model,
+        "handoff_writer": writer_used,
+        "handoff_file": str(hpath),
+        "summary": f"{delegate_id} turn {started['turn']} -> {next_sub} ({next_model})",
+    }
+
+
+def _reroute_chat_pane(
+    pane: int, target: str, *, cwd: str = "", model: str = "", command: str = "", effort: str = "high"
+) -> dict[str, Any]:
+    from . import handover, panel
+
+    chat = handover.find_chat_for_pane(pane, cwd=cwd, model=model, command=command)
+    cur_provider = {
+        "Claude": "claude",
+        "Codex": "codex",
+        "Gemini": "agy",
+        "OMP": "omp",
+    }.get(chat.get("app") or "", "")
+    cur_slot = panel.slot_for(cur_provider, chat.get("model") or model) if cur_provider else None
+    cur_sub = panel.subscription_for(cur_provider, chat.get("model") or model) if cur_provider else None
+    slot, next_provider, next_model = _resolve_reroute_target(target, cur_slot)
+    next_sub = panel.subscription_for(next_provider, next_model)
+    moved = handover.start(
+        slot,
+        chat=chat["id"],
+        note="",
+        effort=effort,
+        provider=next_provider,
+        model=next_model,
+        rerouted_from=cur_sub,
+        source_pane=pane,
+        auto_note=True,
+    )
+    return {
+        "ok": True,
+        "kind": "chat",
+        "moved": moved["moved"],
+        "tab": moved["tab"],
+        "block": moved["block"],
+        "to": next_sub,
+        "provider": next_provider,
+        "model": next_model,
+        "handoff_writer": moved.get("note_writer"),
+        "file": moved["file"],
+        "summary": f"{moved['tab']} ({next_model})",
+    }
+
+
+def cmd_reroute(args: argparse.Namespace) -> int:
+    """Route an inactive delegate or lead chat to another provider/subscription with a written handoff."""
+    try:
+        did = args.delegate
+        if not did and args.pane is not None:
+            did = _delegate_for_pane(args.pane)
+        if did:
+            out = _reroute_delegate_job(did, args.to)
+        elif args.pane is not None:
+            out = _reroute_chat_pane(
+                args.pane,
+                args.to,
+                cwd=args.cwd or "",
+                model=args.model or "",
+                command=args.command_text or "",
+                effort=args.effort,
+            )
+        else:
+            raise DelegateError("pass --delegate <id> or --pane <pane_id>")
+    except DelegateError as exc:
+        if args.json:
+            sys.stdout.write(json.dumps({"ok": False, "error": str(exc)}) + "\n")
+        else:
+            sys.stderr.write(_ascii(f"reroute failed: {exc}\n"))
+        return 1
+
+    if args.json:
+        sys.stdout.write(json.dumps(out) + "\n")
+    else:
+        sys.stdout.write(_ascii(f"OK: {out['summary']}\n"))
+    return 0
+
+
 # -- entrypoint --------------------------------------------------------------------------
 
 
@@ -750,6 +914,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--dry-run", action="store_true", help="Report what would be removed")
     p_prune.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     p_prune.set_defaults(func=cmd_prune)
+
+    p_rr = sub.add_parser(
+        "reroute",
+        help="Route an inactive delegate or lead chat to another subscription with an automatic handoff",
+    )
+    p_rr.add_argument("--to", required=True, choices=_REROUTE_TARGETS, help="Target subscription/CLI")
+    p_rr.add_argument("--delegate", help="Delegate ID to continue in-place in its worktree")
+    p_rr.add_argument("--pane", type=int, help="Tern pane ID (delegate or lead chat)")
+    p_rr.add_argument("--cwd", help="Session working directory (helps locate lead chat)")
+    p_rr.add_argument("--model", help="Current model name")
+    p_rr.add_argument("--command", dest="command_text", help="Current command line")
+    p_rr.add_argument("--effort", default="high", choices=("low", "medium", "high"), help="Effort for moved lead chat")
+    p_rr.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
+    p_rr.set_defaults(func=cmd_reroute)
     return parser
 
 

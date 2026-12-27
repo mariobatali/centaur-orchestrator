@@ -127,7 +127,10 @@ def _format_route(res: dict[str, Any]) -> str:
         syn = res.get("synthesizer")
         syn_s = f" -> synth {syn['provider']}/{syn['model']} ({syn['effort']})" if syn else ""
         return f"OK ({res['task']}): " + " + ".join(parts) + syn_s
-    fb = " [fallback]" if res.get("fallback_used") else ""
+    if res.get("rerouted_from") and res.get("subscription"):
+        fb = f" [rerouted {res['rerouted_from']}->{res['subscription']}]"
+    else:
+        fb = " [fallback]" if res.get("fallback_used") else ""
     fb += " [low headroom: keep it short, commit often]" if res.get("low_headroom") else ""
     if res.get("runtime") == "t3":
         return f"OK ({res['task']}){rt_tag}{fb}: {_format_t3_dispatch(res)}"

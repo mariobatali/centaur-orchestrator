@@ -9,10 +9,16 @@ def test_panel_comes_from_the_shared_registry():
     path = panel.routes_path()
     assert path is not None and path.name == "routes.toml"
     for name, p in providers.PROVIDERS.items():
-        slot = panel.SLOTS[panel.DEFAULT_SLOTS[name]]
-        assert slot["provider"] == name
-        assert p.default_model == slot["model"]
-        assert slot["model"] in p.recommended_models
+        default_slot = panel.DEFAULT_SLOTS[name]
+        if name == "omp":
+            fbs = [fb for fb in panel.FALLBACKS[default_slot] if fb["provider"] == "omp"]
+            assert fbs and p.default_model == fbs[0]["model"]
+            assert p.default_model in p.recommended_models
+        else:
+            slot = panel.SLOTS[default_slot]
+            assert slot["provider"] == name
+            assert p.default_model == slot["model"]
+            assert slot["model"] in p.recommended_models
 
 
 def test_nested_inside_open_centaur_finds_routes_and_keeps_workspace_outside_git(tmp_path, monkeypatch):

@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import DelegateError, gitinfo, providers, surface, tern
+from . import DelegateError, gitinfo, handoff_writer, panel, providers, surface, tern
 from .jobs import (
     WORKER_FLAG,
     _process_birth,
@@ -187,14 +187,17 @@ def run(
 ) -> dict[str, Any]:
     job, spec = read_json(turn.parent / "job.json"), read_json(turn / "spec.json")
     provider, started = job["provider"], time.time()
+    model = job.get("model")
     if (turn / "stop").exists():
         return {"status": "stopped", "error": "stopped before it started", "session_id": None}
 
-    env = {k: v for k, v in os.environ.items() if k.upper() not in providers.API_KEY_VARS}
-    env[WORKER_FLAG] = "1"
-    env.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+    def _env_for(target_provider: str) -> dict[str, str]:
+        e = providers.strip_env(target_provider)
+        e[WORKER_FLAG] = "1"
+        e.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
+        return e
 
-    def pump_stdout(stream, attempt: Attempt) -> None:
+    def pump_stdout(stream, attempt: Attempt, attempt_provider: str) -> None:
         with (turn / f"stdout{attempt.suffix}.log").open("ab") as log:
             for raw in stream:
                 log.write(raw)
@@ -202,7 +205,7 @@ def run(
                 attempt.at, attempt.spoke = time.time(), True
                 try:
                     line = raw.decode("utf-8", "replace").rstrip()
-                    ev = providers.parse_stream_event(provider, line)
+                    ev = providers.parse_stream_event(attempt_provider, line)
                     if ev and ev["kind"] == "tool_start":
                         attempt.tools.add(ev.get("id"))
                     elif ev and ev["kind"] == "tool_end":
@@ -212,7 +215,7 @@ def run(
                     if surf is not None:
                         if ev:
                             surf.handle_event(turn_num, ev)
-                    elif screen is not None and (text := providers.describe_event(provider, line)):
+                    elif screen is not None and (text := providers.describe_event(attempt_provider, line)):
                         screen.line(text)
                 except Exception:  # noqa: BLE001, S112
                     continue  # keep draining the pipe; raw event is already in the log
@@ -247,17 +250,26 @@ def run(
             return None
         return f"{provider} timed out: the turn ran longer than {WALL_TIMEOUT_S:.0f}s"
 
-    def launch(argv: list[str], suffix: str = "") -> Attempt:
-        _validate_argv(provider, argv)
+    def launch(
+        argv: list[str],
+        suffix: str = "",
+        *,
+        attempt_provider: str | None = None,
+        stdin_text: str | None = None,
+        use_spec_stdin: bool = True,
+    ) -> Attempt:
+        active_provider = attempt_provider or provider
+        _validate_argv(active_provider, argv)
         attempt = Attempt(argv, suffix)
         if (turn / "stop").exists():
             attempt.stopped = True
             return attempt
+        feed_text = spec["stdin"] if use_spec_stdin else stdin_text
         proc = subprocess.Popen(
             argv,
             cwd=job["cwd"],
-            env=env,
-            stdin=subprocess.PIPE if spec["stdin"] is not None else subprocess.DEVNULL,
+            env=_env_for(active_provider),
+            stdin=subprocess.PIPE if feed_text is not None else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             # Builds and tests started by a delegate take this over, so they give way to the owner's own programs.
@@ -270,7 +282,7 @@ def run(
 
         def feed() -> None:
             try:
-                proc.stdin.write(spec["stdin"].encode("utf-8"))
+                proc.stdin.write(feed_text.encode("utf-8"))
                 proc.stdin.close()
             except OSError:
                 pass  # it exited before reading; its output says why
@@ -280,12 +292,12 @@ def run(
         try:
             write_json(child_file, {"pid": proc.pid, "birth": _process_birth(proc.pid)})
             pumps = [
-                threading.Thread(target=pump_stdout, args=(proc.stdout, attempt), daemon=True),
+                threading.Thread(target=pump_stdout, args=(proc.stdout, attempt, active_provider), daemon=True),
                 threading.Thread(target=pump_stderr, args=(proc.stderr, attempt), daemon=True),
             ]
             for thread in pumps:
                 thread.start()
-            if spec["stdin"] is not None:
+            if feed_text is not None:
                 threading.Thread(target=feed, daemon=True).start()
 
             while proc.poll() is None:
@@ -360,11 +372,112 @@ def run(
             parsed["session_id"] = parsed["session_id"] or first["session_id"]
             parsed["usage"] = _add(first["usage"], parsed["usage"])
             errors += "\n" + read("stderr-2.log")
+    # Mid-job quota failover: if the active subscription hit its quota/spend limit,
+    # write a handoff (omp pass -> opencode -> glimmer high -> deterministic) and
+    # continue in-place in the same worktree on the next available subscription.
+    rerouted: str | None = None
+    handoff_file: str | None = None
+    active_provider, active_model = provider, model
+    tried_subs: set[str] = {panel.subscription_for(active_provider, active_model).lower()}
+    failover_idx = 2 if rescued else 1
+
+    while (
+        not attempt.stopped
+        and not attempt.hung
+        and not parsed["ok"]
+        and not overdue()
+        and providers.is_quota_error(active_provider, parsed, errors)
+    ):
+        candidates = panel.fallbacks_for(active_provider, active_model, tried=tried_subs)
+        if not candidates:
+            break
+        try:
+            omp_exe = providers.find_exe(providers.get("omp"))
+        except DelegateError:
+            break
+        subs = handoff_writer.omp_subscriptions(omp_exe)
+        chosen = next(
+            (fb for fb in candidates if (subs.get(fb["subscription"].lower()) or {}).get("available")),
+            None,
+        )
+        if chosen is None:
+            break
+
+        old_sub = panel.subscription_for(active_provider, active_model)
+        next_provider, next_sub, next_model = chosen["provider"], chosen["subscription"], chosen["model"]
+        tried_subs.add(next_sub.lower())
+        slot = panel.slot_for(active_provider, active_model)
+        context = handoff_writer.collect_turn_context(turn, job, active_provider, parsed, errors)
+        handoff_md, writer_used = handoff_writer.write_handoff(
+            context,
+            slot=slot,
+            cwd=job["cwd"],
+            subs=subs,
+            exe=omp_exe,
+            skip_subscriptions=tried_subs - {next_sub.lower()},
+        )
+        failover_idx += 1
+        hpath = turn / f"handoff-{failover_idx}.md"
+        hpath.write_text(handoff_md, encoding="utf-8")
+        handoff_file = str(hpath)
+
+        orig_prompt = (turn / "prompt.md").read_text(encoding="utf-8", errors="replace") if (turn / "prompt.md").is_file() else ""
+        cont_prompt = handoff_writer.build_continuation_prompt(
+            orig_prompt, handoff_md, from_sub=old_sub, to_sub=next_sub, writer=writer_used
+        )
+        new_sid = str(uuid.uuid4())
+        session_dir = str(turn.parent / "omp-sessions")
+        next_argv, next_stdin = providers.build_command(
+            next_provider,
+            omp_exe,
+            cont_prompt,
+            job["cwd"],
+            model=next_model,
+            effort=job["effort"],
+            access=job["access"],
+            new_session_id=new_sid,
+            session_dir=session_dir,
+            in_git=job["git"] is not None,
+        )
+        note = f"{old_sub} hit quota; rerouting to {next_sub} ({next_model}) via {writer_used}"
+        if screen is not None:
+            screen.line(note, DIM)
+        prev_parsed, prev_code = parsed, attempt.code
+        suffix = f"-{failover_idx}"
+        attempt = launch(
+            next_argv,
+            suffix,
+            attempt_provider=next_provider,
+            stdin_text=next_stdin,
+            use_spec_stdin=False,
+        )
+        if attempt.code is None:
+            attempt.code = prev_code
+            break
+        active_provider, active_model = next_provider, next_model
+        rerouted = f"{old_sub} -> {next_sub} ({next_model}; handoff: {writer_used})"
+        rescued = note if not rescued else f"{rescued}; {note}"
+        parsed = providers.parse_output(active_provider, read(f"stdout{suffix}.log"), attempt.code)
+        parsed["denied"] = list(dict.fromkeys([*prev_parsed["denied"], *parsed["denied"]]))
+        parsed["session_id"] = parsed["session_id"] or new_sid
+        parsed["usage"] = _add(prev_parsed["usage"], parsed["usage"])
+        errors += "\n" + read(f"stderr{suffix}.log")
+        # Persist the active provider/model on job.json so follow-up `delegate_send` resumes it.
+        with _state_lock():
+            latest_job = read_json(turn.parent / "job.json") or job
+            latest_job.setdefault("original_provider", provider)
+            latest_job.setdefault("original_model", model)
+            latest_job["provider"] = active_provider
+            latest_job["model"] = active_model
+            latest_job["rerouted_from"] = old_sub
+            write_json(turn.parent / "job.json", latest_job)
+            job = latest_job
+
     stderr = "\n".join(
         line for line in errors.splitlines() if "Reading prompt from stdin" not in line
     ).strip()
     ok = parsed.pop("ok") and not attempt.hung
-    thread_usage = parsed["usage"] if provider == "codex" else None
+    thread_usage = parsed["usage"] if active_provider == "codex" else None
     if thread_usage:  # Codex counts from the start of the thread, the others per turn
         parsed["usage"] = _since(thread_usage, _codex_usage_before(turn))
     if attempt.stopped:
@@ -376,6 +489,8 @@ def run(
         "exit_code": attempt.code,
         **parsed,
         **({"rescued": rescued} if rescued else {}),
+        **({"rerouted": rerouted} if rerouted else {}),
+        **({"handoff_file": handoff_file} if handoff_file else {}),
         **({"thread_usage": thread_usage} if thread_usage else {}),
         "session_id": parsed["session_id"] or spec["session_id"],
         "stderr": stderr[-1000:],
@@ -530,7 +645,7 @@ def _run_one_turn(
     if surf is not None:
         surf.finish_turn(turn_num, result)
     elif screen is not None:
-        if job["provider"] != "codex" and result.get("text"):  # Codex already streamed its answer
+        if job["provider"] not in ("codex", "omp") and result.get("text"):  # already streamed
             screen.line(result["text"].strip())
         color = GREEN if state == "completed" else RED
         screen.line(f"\n{MARK[state]} {state} {result.get('seconds', 0)}s", color)

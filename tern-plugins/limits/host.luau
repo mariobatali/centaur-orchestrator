@@ -7,10 +7,11 @@
 --   Claude       claude -p "/usage"   (answered locally: 0 turns, 0 tokens)
 --   Codex        ~/.codex rollout logs, via codex_limits.mjs
 --   Antigravity  agy usage --json
+--   OpenCode     omp's own cost log, via opencode_spend.mjs; only with a budget file
 --
 -- This is the host half, so one poller serves every window.
 
-type Window = { label: string, used: number, resets: number?, resets_text: string? }
+type Window = { label: string, used: number, resets: number?, resets_text: string?, pill: string?, note: string? }
 type Reading = { at: number, windows: { Window } }
 type Provider = {
 	id: string,
@@ -192,6 +193,18 @@ local function parse_stencil(stdout: string): (Reading?, string?)
 	return { at = if at_ms then math.floor(at_ms / 1000) else os.time(), windows = windows }, nil
 end
 
+-- A prepaid amount, not a plan window: it never resets, and the pill says what is left.
+local function parse_opencode(stdout: string): (Reading?, string?)
+	local doc = tern.json.decode(stdout)
+	local left = string.format("$%.2f left", math.max(0, doc.budget - doc.spent))
+	return { at = os.time(), windows = { {
+		label = "spent",
+		used = doc.spent / doc.budget,
+		pill = left,
+		note = `{left} of ${doc.budget}`,
+	} } }, nil
+end
+
 -- Providers ------------------------------------------------------------------
 
 local function provider(id: string, name: string, icon: string, source: string, argv: { string }, parse: any): Provider
@@ -221,7 +234,7 @@ local function agy_argv(): { string }
 end
 
 local providers: { Provider } = {
-	provider("stencil", "omp pass", "gauge", "omp usage (stencil)", { "omp", "usage", "--provider", "stencil", "--json" }, parse_stencil),
+	provider("stencil", "omp pass", "app-omp", "omp usage (stencil)", { "omp", "usage", "--provider", "stencil", "--json" }, parse_stencil),
 	claude,
 	provider("codex", "Codex", "provider-openai", "logs, as Codex runs", { "node", tern.plugin.dir .. "/codex_limits.mjs" }, parse_codex),
 	-- settings.json here says modelProvider "gemini" (an API key), which has no
@@ -230,6 +243,12 @@ local providers: { Provider } = {
 	-- console allocation never flashes a Windows Terminal window on screen.
 	provider("antigravity", "Antigravity", "provider-google", "agy usage", agy_argv(), parse_agy),
 }
+
+local OPENCODE_BUDGET = tern.plugin.data .. "/opencode.json"
+if tern.fs.exists(OPENCODE_BUDGET) then
+	table.insert(providers, provider("opencode", "OpenCode", "gauge", "omp's log on this PC (estimate)",
+		{ "node", "--no-warnings", tern.plugin.dir .. "/opencode_spend.mjs", OPENCODE_BUDGET }, parse_opencode))
+end
 
 local ui = tern.ui
 -- pane -> state object; a pane id survives Restart, so callbacks check identity.
@@ -406,6 +425,9 @@ local function add_window(card: { any }, w: Window)
 	if when then
 		table.insert(card, { label = "resets", text = when, tone = "muted" })
 	end
+	if w.note then
+		table.insert(card, { label = "budget", text = w.note, tone = "muted" })
+	end
 end
 
 local function view(p: Provider): any
@@ -414,9 +436,9 @@ local function view(p: Provider): any
 	if r then
 		for _, w in r.windows do
 			add_window(card, w)
-			if w.label == "5h" or w.label == "7d" then -- the pill: the plan's own two
+			if w.pill or w.label == "5h" or w.label == "7d" then -- the pill: the plan's own two
 				local gone = expired(w)
-				table.insert(parts, `{w.label} {if gone then "–" else percent(w.used)}`)
+				table.insert(parts, w.pill or `{w.label} {if gone then "–" else percent(w.used)}`)
 				if not gone then
 					worst = math.max(worst or 0, w.used)
 				end
@@ -449,7 +471,7 @@ end
 for _, p in providers do
 	tern.chrome.widget(p.id, {
 		name = `{p.name} quota`,
-		description = `{p.name} 5h and 7d limits, with reset times`,
+		description = if p.id == "opencode" then "OpenCode spend against your budget" else `{p.name} 5h and 7d limits, with reset times`,
 		icon = p.icon,
 		styles = { "ring", "bar", "text" },
 		render = function()
@@ -639,6 +661,7 @@ local function quota_card(p: Provider)
 				table.insert(body, bar(key .. "m", w.used, BAD))
 				local reset = if w.resets then clock(w.resets) .. " · in " .. span(w.resets - os.time()) else w.resets_text
 				if reset then table.insert(body, line("resets " .. reset, "dim", key .. "r")) end
+				if w.note then table.insert(body, line(w.note, "dim", key .. "n")) end
 			end
 		end
 	end
@@ -665,7 +688,7 @@ local function usage_view()
 		table.insert(kids, node)
 	end
 	table.insert(kids, with(line("AI Quotas", "strong", "quotas"), { role = "usage-section" }))
-	for _, id in { "claude", "codex", "antigravity", "stencil" } do
+	for _, id in { "claude", "codex", "antigravity", "stencil", "opencode" } do
 		for _, p in providers do
 			if p.id == id then table.insert(kids, quota_card(p)) end
 		end

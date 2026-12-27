@@ -380,3 +380,71 @@ def test_agy_read_deny_blocks_abbreviated_git_flags_and_no_index():
         "git diff --stat --no-ext-diff HEAD~1",
     ):
         assert not deny.fullmatch(good), f"unexpected deny for {good}"
+
+
+def test_omp_command_write_read_and_session():
+    argv, stdin = build(
+        "omp",
+        model="stencil/google/gemini-4-neon",
+        effort="high",
+        new_session_id="11111111-2222-4333-8444-555555555555",
+        session_dir="/tmp/sess",
+    )
+    assert argv[:6] == ["omp", "-p", "--mode", "json", "--no-extensions", "--no-title"]
+    assert "--no-tools" in argv and "--auto-approve" in argv
+    assert argv[argv.index("--tools") + 1] == "read,edit,write,bash,grep,glob"
+    assert argv[argv.index("--model") + 1] == "stencil/google/gemini-4-neon"
+    assert argv[argv.index("--thinking") + 1] == "high"
+    assert argv[argv.index("--session-dir") + 1] == "/tmp/sess"
+    assert argv[argv.index("--session-id") + 1] == "11111111-2222-4333-8444-555555555555"
+    assert stdin == "do it"
+
+    ro_argv, _ = build("omp", access="read", resume="11111111-2222-4333-8444-555555555555")
+    assert "--auto-approve" not in ro_argv
+    assert ro_argv[ro_argv.index("--tools") + 1] == "read,grep,glob"
+    assert ro_argv[ro_argv.index("--session-id") + 1] == "11111111-2222-4333-8444-555555555555"
+
+
+def test_parse_omp_output_and_stream_events():
+    lines = [
+        json.dumps({"type": "session", "id": "sess-omp-1"}),
+        json.dumps({"type": "tool_execution_start", "toolCallId": "c1", "toolName": "read", "args": {"path": "a.py"}}),
+        json.dumps({"type": "tool_execution_end", "toolCallId": "c1", "toolName": "read", "isError": False}),
+        json.dumps({
+            "type": "message_end",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "ALL DONE"}],
+                "usage": {"input": 100, "output": 20, "totalTokens": 120},
+                "stopReason": "stop",
+            },
+        }),
+    ]
+    parsed = providers.parse_output("omp", "\n".join(lines), 0)
+    assert parsed["ok"] is True
+    assert parsed["session_id"] == "sess-omp-1"
+    assert parsed["text"] == "ALL DONE"
+    assert parsed["usage"] == {"input": 100, "output": 20, "totalTokens": 120}
+
+    ev_start = providers.parse_stream_event("omp", lines[1])
+    ev_end = providers.parse_stream_event("omp", lines[2])
+    assert ev_start["kind"] == "tool_start" and ev_start["tool"] == "read" and ev_start["target"] == "a.py"
+    assert ev_end["kind"] == "tool_end" and ev_end["exit_code"] == 0
+
+    err_out = json.dumps({
+        "type": "message_end",
+        "message": {"role": "assistant", "content": [], "stopReason": "error", "errorMessage": "HTTP 429 rate limit exceeded"},
+    })
+    failed = providers.parse_output("omp", err_out, 1)
+    assert failed["ok"] is False and "429" in failed["error"]
+    assert providers.is_quota_error("omp", failed) is True
+
+
+def test_is_quota_error_patterns():
+    codex_limit = providers.parse_output("codex", CODEX_LIMIT, 1)
+    assert providers.is_quota_error("codex", codex_limit) is True
+    assert providers.is_quota_error("claude", {"ok": False, "error": "5-hour limit reached", "text": ""}) is True
+    assert providers.is_quota_error("agy", {"ok": False, "error": "RESOURCE_EXHAUSTED", "text": ""}) is True
+    assert providers.is_quota_error("omp", {"ok": False, "error": "budget exhausted", "text": ""}) is True
+    assert providers.is_quota_error("claude", {"ok": False, "error": "SyntaxError in foo.py", "text": ""}) is False
+    assert providers.is_quota_error("claude", {"ok": True, "error": None, "text": "usage limit docs"}) is False

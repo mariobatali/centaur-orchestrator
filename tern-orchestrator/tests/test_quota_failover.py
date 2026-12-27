@@ -1,0 +1,346 @@
+"""Quota failover: stencil/opencode probes, handoff writer order, spawn/chat_handoff/worker rerouting."""
+
+import json
+import sqlite3
+import sys
+from pathlib import Path
+
+import pytest
+from test_server import call
+
+from tern_orchestrator import handoff_writer, handover, jobs, panel, providers, server, tern, worker
+
+
+def test_parse_stencil_quota_and_read_opencode_spend(tmp_path):
+    raw = json.dumps({
+        "reports": [{
+            "provider": "stencil",
+            "limits": [
+                {"id": "stencil:5h", "window": {"id": "5h", "resetsAt": 2_000_000_000_000}, "amount": {"usedFraction": 0.12}},
+                {"id": "stencil:7d", "window": {"id": "7d", "resetsAt": 2_000_000_000_000}, "amount": {"usedFraction": 1.0}},
+            ],
+        }]
+    })
+    parsed = handoff_writer.parse_stencil_quota(raw, now=1_900_000_000)
+    assert parsed is not None and parsed["exhausted"] is True
+    assert [w["label"] for w in parsed["windows"]] == ["5h", "7d"]
+    assert parsed["windows"][0]["used_percent"] == 12.0
+    assert parsed["windows"][1]["exhausted"] is True
+
+    # OpenCode spend vs plugin budget
+    budget_file = tmp_path / "opencode.json"
+    budget_file.write_text(json.dumps({"budget": 50}), encoding="utf-8")
+    stats_db = tmp_path / "stats.db"
+    conn = sqlite3.connect(stats_db)
+    conn.execute("CREATE TABLE messages (provider TEXT, cost_total REAL)")
+    conn.execute("INSERT INTO messages VALUES ('opencode-zen', 12.5), ('stencil', 99.0)")
+    conn.commit()
+    conn.close()
+
+    ok = handoff_writer.read_opencode_spend(budget_path=budget_file, stats_db=stats_db)
+    assert ok["available"] is True and ok["spent"] == 12.5 and ok["remaining"] == 37.5
+
+    conn = sqlite3.connect(stats_db)
+    conn.execute("INSERT INTO messages VALUES ('opencode-zen', 40.0)")
+    conn.commit()
+    conn.close()
+    spent = handoff_writer.read_opencode_spend(budget_path=budget_file, stats_db=stats_db)
+    assert spent["available"] is False and spent["quota_exhausted"] is True
+
+
+def test_handoff_writer_order_stencil_then_opencode_then_glimmer_high(monkeypatch, tmp_path):
+    monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
+    calls = []
+
+    def fake_writer(exe, model, effort, prompt, cwd, *, timeout_s=120):
+        calls.append((model, effort))
+        if model.startswith("stencil/") and fail_flags.get("stencil"):
+            return None
+        if model.startswith("opencode-zen/") and fail_flags.get("opencode"):
+            return None
+        if model.startswith("llama.cpp/") and fail_flags.get("glimmer"):
+            return None
+        return f"## Goal\nhandoff by {model}"
+
+    monkeypatch.setattr(handoff_writer, "_run_omp_writer", fake_writer)
+    monkeypatch.setattr(handoff_writer, "ensure_glimmer", lambda: not fail_flags.get("glimmer_down"))
+
+    # 1. Stencil available -> uses stencil equivalent model first
+    fail_flags = {}
+    subs = {"stencil": {"available": True}, "opencode": {"available": True}}
+    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs, exe=["omp"])
+    assert writer == "stencil:stencil/google/gemini-4-neon"
+    assert calls[-1] == ("stencil/google/gemini-4-neon", "medium")
+
+    # 2. Stencil exhausted -> falls through to opencode equivalent model
+    calls.clear()
+    subs2 = {"stencil": {"available": False}, "opencode": {"available": True}}
+    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs2, exe=["omp"])
+    assert writer == "opencode:opencode-zen/gemini-4-neon"
+    assert calls[-1] == ("opencode-zen/gemini-4-neon", "medium")
+
+    # 3. Stencil & opencode exhausted -> falls through to local Glimmer at high thinking
+    calls.clear()
+    subs3 = {"stencil": {"available": False}, "opencode": {"available": False}}
+    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs3, exe=["omp"])
+    assert writer.startswith("glimmer:llama.cpp/muse-glimmer-30b(high)")
+    assert calls[-1] == ("llama.cpp/muse-glimmer-30b", "high")
+
+    # 4. Glimmer down too -> deterministic fallback
+    fail_flags = {"glimmer_down": True}
+    text, writer = handoff_writer.write_handoff("ctx", slot="neon", subs=subs3, exe=["omp"])
+    assert writer == "deterministic" and "deterministic fallback" in text
+
+
+def test_delegate_spawn_auto_reroutes_exhausted_provider_to_omp(monkeypatch):
+    started = []
+    monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
+    monkeypatch.setattr(jobs, "spawn", lambda *a, **kw: started.append((a, kw)) or "omp-123456")
+    monkeypatch.setattr(server, "_started", lambda jid, compact: {"delegate_id": jid, "status": "starting"})
+
+    def fake_describe(p):
+        if p.name == "agy":
+            return {"available": False, "quota_exhausted": True, "problem": "quota exhausted: 7d 100% used"}
+        if p.name == "omp":
+            return {
+                "available": True,
+                "quota_exhausted": False,
+                "subscriptions": {
+                    "stencil": {"available": True, "quota_exhausted": False},
+                    "opencode": {"available": True, "quota_exhausted": False},
+                },
+            }
+        return {"available": True, "quota_exhausted": False}
+
+    monkeypatch.setattr(server, "_describe", fake_describe)
+    (is_err, body), = call(
+        ("delegate_spawn", {"provider": "agy", "model": "gemini-4-neon", "prompt": "hi", "cwd": "C:/x"})
+    )
+    assert not is_err, body
+    assert "agy -> stencil" in body["rerouted"]
+    (args, kwargs) = started[0]
+    assert args[0] == "omp" and args[3] == "stencil/google/gemini-4-neon"
+    assert kwargs["rerouted_from"] == "agy"
+
+
+def test_chat_handoff_auto_reroutes_exhausted_slot_to_omp(monkeypatch, tmp_path):
+    tabs = []
+    monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
+    monkeypatch.setenv("TERN_ORCH_HANDOFFS", str(tmp_path / "handoffs"))
+    monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(
+        handover,
+        "_centaur",
+        lambda *args, given=None: (
+            given if args[0] == "clean"
+            else "# Taking over\nrecord\n" if args[0] == "chat"
+            else json.dumps([{"id": "claude-1", "app": "Claude", "title": "Fix bug", "model": "m", "folder": str(tmp_path), "at": 9e9, "mine": True}])
+        ),
+    )
+    monkeypatch.setattr(tern, "new_tab", lambda cwd, argv: tabs.append(argv) or 42)
+    monkeypatch.setattr(tern, "rename", lambda block, name: None)
+
+    def fake_describe(p):
+        if p.name == "agy":
+            return {"available": False, "quota_exhausted": True, "problem": "7d 100% used"}
+        if p.name == "omp":
+            return {"available": True, "subscriptions": {"stencil": {"available": True}}}
+        return {"available": True}
+
+    monkeypatch.setattr(server, "_describe", fake_describe)
+    (is_err, body), = call(("chat_handoff", {"to": "neon", "note": "we did X", "chat": "claude-1", "effort": "high"}))
+    assert not is_err, body
+    assert tabs[0][:5] == ["omp", "--model", "stencil/google/gemini-4-neon", "--thinking", "high"]
+    assert "agy -> stencil" in body["rerouted"]
+
+
+def test_worker_mid_job_quota_failover_continues_in_same_worktree(monkeypatch, tmp_path, repo):
+    """Attempt 1 (codex) edits a file and hits quota; worker writes handoff and resumes on omp/stencil in-place."""
+    monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
+    script = tmp_path / "quota_cli.py"
+    script.write_text(
+        r"""import json, sys
+from pathlib import Path
+
+args = sys.argv[1:]
+prompt = sys.stdin.buffer.read().decode("utf-8")
+if "exec" in args:  # attempt 1: codex edits a file then hits quota limit
+    Path("tracked.txt").write_text("partial from codex\n")
+    print(json.dumps({"type": "thread.started", "thread_id": "t-1"}))
+    print(json.dumps({"type": "turn.failed", "error": {"message": "You've hit your usage limit."}}))
+    sys.exit(1)
+# attempt 2: omp continuation sees partial edit on disk and finishes it
+assert "partial from codex" in Path("tracked.txt").read_text()
+assert "Handoff from interrupted attempt" in prompt
+Path("tracked.txt").write_text("finished by stencil\n")
+print(json.dumps({"type": "session", "id": "omp-sess-99"}))
+print(json.dumps({
+    "type": "message_end",
+    "message": {
+        "role": "assistant",
+        "content": [{"type": "text", "text": "Finished remaining work."}],
+        "usage": {"input": 50, "output": 10, "totalTokens": 60},
+        "stopReason": "stop",
+    },
+}))
+""",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(providers, "find_exe", lambda p: [sys.executable, str(script)])
+    monkeypatch.setattr(worker, "_validate_argv", lambda provider, argv: None)
+    monkeypatch.setattr(
+        handoff_writer,
+        "omp_subscriptions",
+        lambda exe=None: {"stencil": {"available": True}, "opencode": {"available": True}},
+    )
+    monkeypatch.setattr(
+        handoff_writer,
+        "write_handoff",
+        lambda ctx, **kw: ("## Goal\nFinish tracked.txt\n## Already done on disk\npartial edit", "stencil:stencil/openai/gpt-6.3-astra"),
+    )
+
+    job_dir = tmp_path / "state" / "jobs" / "codex-abc123"
+    turn = job_dir / "turn-1"
+    turn.mkdir(parents=True)
+    job = {
+        "id": "codex-abc123",
+        "provider": "codex",
+        "model": "gpt-6.3-astra",
+        "effort": "medium",
+        "access": "write",
+        "label": "fix",
+        "cwd": str(repo),
+        "worktree": None,
+        "git": None,
+        "parent_pane": None,
+    }
+    (job_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    (turn / "prompt.md").write_text("Update tracked.txt", encoding="utf-8")
+    argv, stdin = providers.build_command("codex", [sys.executable, str(script)], "Update tracked.txt", str(repo), model="gpt-6.3-astra", effort="medium")
+    (turn / "spec.json").write_text(json.dumps({"argv": argv, "exe": 2, "stdin": stdin, "session_id": None}), encoding="utf-8")
+
+    result = worker.run(turn, 1, None, None)
+    assert result["status"] == "completed", result
+    assert result["text"] == "Finished remaining work."
+    assert result["session_id"] == "omp-sess-99"
+    assert "codex -> stencil" in result["rerouted"]
+    assert Path(result["handoff_file"]).is_file()
+    assert (repo / "tracked.txt").read_text() == "finished by stencil\n"
+    updated_job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    assert updated_job["provider"] == "omp"
+    assert updated_job["model"] == "stencil/openai/gpt-6.3-astra"
+    assert updated_job["original_provider"] == "codex"
+
+
+def test_cli_reroute_delegate_and_chat(monkeypatch, tmp_path, repo, capsys):
+    from tern_orchestrator import cli
+
+    monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("TERN_ORCH_HANDOFFS", str(tmp_path / "handoffs"))
+    monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
+
+    # 1. Delegate pane reroute -> writes handoff-manual.md and launches turn 2 on omp/stencil in same worktree
+    job_dir = tmp_path / "state" / "jobs" / "agy-9862f9"
+    turn1 = job_dir / "turn-1"
+    turn1.mkdir(parents=True)
+    job = {
+        "id": "agy-9862f9",
+        "provider": "agy",
+        "model": "gemini-4-neon",
+        "effort": "high",
+        "access": "write",
+        "label": "Judge Pulsar",
+        "cwd": str(repo),
+        "worktree": None,
+        "git": None,
+        "parent_pane": 9049,
+        "notes": "off",
+        "team": "solo",
+        "repo": "repo",
+        "pane": 77,
+    }
+    (job_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    (turn1 / "prompt.md").write_text("Review pulsar beam", encoding="utf-8")
+    (turn1 / "spec.json").write_text(json.dumps({"started_at": 100.0}), encoding="utf-8")
+    (turn1 / "result.json").write_text(
+        json.dumps({"status": "failed", "error": "Individual quota reached", "stderr": ""}),
+        encoding="utf-8",
+    )
+    panes_dir = tmp_path / "state" / "panes"
+    panes_dir.mkdir(parents=True)
+    (panes_dir / "77.json").write_text(json.dumps({"delegate_id": "agy-9862f9", "pane": 77}), encoding="utf-8")
+
+    launched = []
+    monkeypatch.setattr(providers, "find_exe", lambda p: [sys.executable, "-c", "pass"])
+    monkeypatch.setattr(jobs, "_launch_worker", lambda j, t: launched.append((j["provider"], j["model"], t.name)))
+    monkeypatch.setattr(
+        handoff_writer,
+        "write_handoff",
+        lambda ctx, **kw: ("## Goal\nFinish review", "glimmer:llama.cpp/muse-glimmer-30b(high)"),
+    )
+
+    rc = cli.main(["reroute", "--pane", "77", "--to", "stencil", "--json"])
+    assert rc == 0
+    out = json.loads(capsys.readouterr().out)
+    assert out["ok"] is True and out["kind"] == "delegate" and out["turn"] == 2 and out["parent_pane"] == 9049
+    assert out["model"] == "stencil/google/gemini-4-neon"
+    assert (turn1 / "handoff-manual.md").is_file()
+    assert launched == [("omp", "stencil/google/gemini-4-neon", "turn-2")]
+
+    # 2. Lead chat pane reroute -> finds saved chat, auto-writes note, opens Claude tab, parks pane 88
+    tabs = []
+    monkeypatch.setattr(tern, "omp_chats", lambda: {})
+    monkeypatch.setattr(
+        handover,
+        "_centaur",
+        lambda *args, given=None: (
+            given if args[0] == "clean"
+            else "# Taking over\nchat transcript\n" if args[0] == "chat"
+            else json.dumps([{
+                "id": "gemini-11223344",
+                "app": "Gemini",
+                "title": "Fix shader",
+                "model": "gemini-4-neon",
+                "folder": str(repo),
+                "at": 9e9,
+                "mine": False,
+            }])
+        ),
+    )
+    monkeypatch.setattr(tern, "new_tab", lambda cwd, argv: tabs.append(argv) or 99)
+    monkeypatch.setattr(tern, "rename", lambda block, name: None)
+
+    rc2 = cli.main([
+        "reroute", "--pane", "88", "--to", "claude",
+        "--cwd", str(repo), "--model", "gemini-4-neon", "--command", "agy", "--json",
+    ])
+    assert rc2 == 0
+    out2 = json.loads(capsys.readouterr().out)
+    assert out2["ok"] is True and out2["kind"] == "chat" and out2["moved"] == "gemini-11223344"
+    assert out2["provider"] == "claude" and out2["block"] == 99
+    assert tabs[0][:3] == ["tern", "acp", "--typed=claude"]
+    moved_card = json.loads((tmp_path / "state" / "moved" / "88.json").read_text(encoding="utf-8"))
+    assert moved_card["pane"] == 88 and moved_card["to"] == 99
+
+
+def test_run_omp_writer_sets_no_tools_system_prompt(monkeypatch):
+    seen = {}
+
+    class Done:
+        returncode = 0
+        stdout = json.dumps({
+            "type": "message_end",
+            "message": {"role": "assistant", "content": [{"type": "text", "text": "## Goal\nOK"}], "stopReason": "stop"},
+        })
+
+    def fake_run(argv, **kw):
+        seen["argv"] = argv
+        return Done()
+
+    monkeypatch.setattr(handoff_writer.subprocess, "run", fake_run)
+    text = handoff_writer._run_omp_writer(["omp"], "stencil/google/gemini-4-helium", "medium", "hi", ".")
+    assert text == "## Goal\nOK"
+    assert "--system-prompt" in seen["argv"] and "--no-tools" in seen["argv"]
+    sp = seen["argv"][seen["argv"].index("--system-prompt") + 1]
+    assert "no tools" in sp.lower()

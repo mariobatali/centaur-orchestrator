@@ -277,5 +277,69 @@ class MachineTests(unittest.TestCase):
         self.assertIsNone(machine.load_machine(REPO_ROOT / "profiles" / "example-windows"))
 
 
+
+
+class SubscriptionFailoverTests(unittest.TestCase):
+    def test_exhausted_primary_routes_to_stencil_then_opencode_then_next_slot(self):
+        # agy exhausted -> neon reroutes to stencil (same model)
+        q1 = fleet(
+            agy=reading(available=False, problem="7d 100% used"),
+            stencil=reading(session=10.0, week=20.0),
+            opencode={"available": True, "session_used": None, "week_used": None, "budget": 50.0, "spent": 6.47, "problem": None},
+        )
+        res1 = routing.resolve_route("plan", quota=q1)
+        self.assertEqual(
+            (res1["status"], res1["slot"], res1["provider"], res1["subscription"], res1["model"], res1["rerouted_from"]),
+            ("ok", "neon", "omp", "stencil", "stencil/google/gemini-4-neon", "agy"),
+        )
+        self.assertIn("[rerouted agy->stencil]", route_text.format_cli_route(res1))
+        self.assertIn("opencode $6.47/$50", route_text.format_cli_route(res1))
+
+        # agy + stencil exhausted -> neon reroutes to opencode
+        q2 = {**q1, "stencil": reading(available=False, problem="5h 100% used")}
+        res2 = routing.resolve_route("plan", quota=q2)
+        self.assertEqual(
+            (res2["status"], res2["slot"], res2["provider"], res2["subscription"], res2["model"]),
+            ("ok", "neon", "omp", "opencode", "opencode-zen/gemini-4-neon"),
+        )
+
+        # agy + stencil + opencode (budget spent) -> falls back to next slot (opus on claude)
+        q3 = {**q2, "opencode": {"available": True, "session_used": None, "week_used": None, "budget": 50.0, "spent": 50.0, "problem": None}}
+        res3 = routing.resolve_route("plan", quota=q3)
+        self.assertEqual((res3["status"], res3["slot"], res3["provider"]), ("ok", "opus", "claude"))
+
+    def test_cross_family_judge_preserved_under_subscription_failover(self):
+        q = fleet(
+            codex=reading(week=99.0),
+            stencil=reading(session=5.0, week=10.0),
+        )
+        # Author is anthropic -> opus skipped, astra reroutes codex -> stencil (still openai != anthropic)
+        res = routing.resolve_route("judge_test", author_family="anthropic", quota=q)
+        self.assertEqual((res["slot"], res["family"], res["provider"], res["model"]),
+                         ("astra", "openai", "omp", "stencil/openai/gpt-6.3-astra"))
+
+    def test_parallel_slices_never_share_a_subscription_bucket(self):
+        q = fleet(
+            codex=reading(available=False, problem="out"),
+            stencil=reading(session=5.0, week=10.0),
+            opencode={"available": True, "session_used": None, "week_used": None, "budget": 50.0, "spent": 5.0, "problem": None},
+        )
+        res = routing.resolve_route("build", slices=4, quota=q)
+        buckets = [s.get("subscription") or s["provider"] for s in res["slices"]]
+        self.assertEqual(len(buckets), len(set(buckets)))
+        self.assertEqual(buckets, ["stencil", "opencode", "claude", "agy"])
+
+    def test_routes_validation_checks_fallbacks_and_handoff(self):
+        bad = json.loads(json.dumps(routes.load_routes(REPO_ROOT)))
+        bad["slots"]["opus"]["fallbacks"][0]["model"] = "stencil/anthropic/claude-opus-5-5"
+        with self.assertRaises(ValueError):
+            routes.validate_routes(bad)
+
+        bad_ho = json.loads(json.dumps(routes.load_routes(REPO_ROOT)))
+        bad_ho["handoff"]["order"] = []
+        with self.assertRaises(ValueError):
+            routes.validate_routes(bad_ho)
+
+
 if __name__ == "__main__":
     unittest.main()

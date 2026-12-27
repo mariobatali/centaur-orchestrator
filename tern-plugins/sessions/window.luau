@@ -25,6 +25,7 @@ local DATA = tern.plugin.data
 local REQUESTS = DATA .. "/requests"
 local REQUEST_OPEN = DATA .. "/open-request"
 local SCHEDULE_FILE = DATA .. "/resume.json"
+local REROUTE_FILE = DATA .. "/reroutes.json"
 local QUOTA_FILE = DATA .. "/../quota/kv.json"
 local QUOTA_REFRESH_FILE = DATA .. "/../quota/refresh-request"
 local QUOTA_OPEN_FILE = DATA .. "/../quota/open-usage"
@@ -33,12 +34,56 @@ local QUOTA_OPEN_FILE = DATA .. "/../quota/open-usage"
 local PLUGIN_DIR = string.gsub(tern.plugin.dir, "\\", "/")
 local REPO_ROOT = string.match(PLUGIN_DIR, "^(.+)/[^/]+/[^/]+$") or ""
 local WORKSPACE = string.match(PLUGIN_DIR, "^(.+)/[^/]+/[^/]+/[^/]+$") or ""
-local DELEGATE_PANES = REPO_ROOT .. "/tern-orchestrator/.state/panes/"
+local DELEGATE_STATE = REPO_ROOT .. "/tern-orchestrator/.state"
+local DELEGATE_PANES = DELEGATE_STATE .. "/panes/"
+local DELEGATE_JOBS = DELEGATE_STATE .. "/jobs/"
+local DELEGATE_MOVED = DELEGATE_STATE .. "/moved/"
 local LEGACY_DELEGATE_PANES = WORKSPACE .. "/tern_orchestrator/.state/panes/"
+local LEGACY_DELEGATE_MOVED = WORKSPACE .. "/tern_orchestrator/.state/moved/"
 
 local function is_delegate_pane(key: string): boolean
 	return tern.fs.exists(DELEGATE_PANES .. key .. ".json")
 		or tern.fs.exists(LEGACY_DELEGATE_PANES .. key .. ".json")
+end
+
+local function read_moved_doc(key: string): any
+	for _, dir in { DELEGATE_MOVED, LEGACY_DELEGATE_MOVED } do
+		local path = dir .. key .. ".json"
+		if tern.fs.exists(path) then
+			local ok, text = pcall(tern.fs.read, path, 4096)
+			if ok then
+				local okj, doc = pcall(tern.json.decode, text)
+				if okj and type(doc) == "table" then
+					return doc
+				end
+			end
+		end
+	end
+	return nil
+end
+
+-- True when this lead pane was handed off to another pane that is still live.
+local function is_moved_pane(pane: number, live_panes: { [number]: boolean }): boolean
+	local doc = read_moved_doc(tostring(pane))
+	return type(doc) == "table"
+		and type(doc.to) == "number"
+		and doc.to ~= pane
+		and live_panes[doc.to] == true
+end
+
+-- Parked old leads and freshly handed-off leads are archived, not active sessions.
+-- Delegates (even parked cards) and any working pane stay visible.
+local function is_superseded(
+	pane: number,
+	state: string,
+	is_delegate: boolean,
+	parked: boolean,
+	live_panes: { [number]: boolean }
+): boolean
+	if state == "working" or is_delegate then
+		return false
+	end
+	return parked or is_moved_pane(pane, live_panes)
 end
 
 local last_sig = ""
@@ -113,12 +158,70 @@ local function save_schedule()
 end
 
 load_schedule()
+---------------------------------------------------------------------------
+-- Rerouted delegate -> originating lead wake persistence
+---------------------------------------------------------------------------
+
+local REROUTE_KEEP_S = 24 * 3600
+local reroutes: { [string]: any } = {}
+
+local function load_reroutes()
+	local ok, text = pcall(tern.fs.read, REROUTE_FILE, 256 * 1024)
+	if not ok then
+		return
+	end
+	local okj, doc = pcall(tern.json.decode, text)
+	if okj and type(doc) == "table" then
+		local now = os.time()
+		for k, it in doc do
+			if type(it) == "table" and type(it.delegate_id) == "string" and type(it.turn) == "number"
+				and type(it.parent_pane) == "number" and now - (tonumber(it.at) or 0) < REROUTE_KEEP_S then
+				reroutes[k] = it
+			end
+		end
+	end
+end
+
+local function save_reroutes()
+	pcall(tern.fs.write, REROUTE_FILE, tern.json.encode(reroutes))
+end
+
+local function watch_reroute(doc: any)
+	if type(doc) ~= "table" or doc.kind ~= "delegate" then
+		return
+	end
+	local did, turn, parent = str(doc.delegate_id), tonumber(doc.turn), tonumber(doc.parent_pane)
+	if not did or not turn or not parent then
+		return
+	end
+	reroutes[did .. ":" .. tostring(turn)] = {
+		delegate_id = did,
+		turn = turn,
+		parent_pane = parent,
+		from = str(doc.from) or "previous",
+		to = str(doc.to) or "fallback",
+		model = str(doc.model) or "",
+		at = os.time(),
+	}
+	save_reroutes()
+end
+
+load_reroutes()
 
 ---------------------------------------------------------------------------
 -- Provider and model names
 ---------------------------------------------------------------------------
 
 local function provider_from_text(s: string): string?
+	if string.find(s, "stencil", 1, true) or string.find(s, "omp pass", 1, true) then
+		return "stencil"
+	end
+	if string.find(s, "opencode-zen", 1, true) or string.find(s, "opencode/", 1, true) then
+		return "opencode"
+	end
+	if string.find(s, "llama.cpp", 1, true) or string.find(s, "glimmer", 1, true) then
+		return "glimmer"
+	end
 	if string.find(s, "codex", 1, true) or string.find(s, "gpt", 1, true) or string.find(s, "astra", 1, true) then
 		return "codex"
 	end
@@ -147,6 +250,22 @@ local function provider_of(model: string?, command: string?): string?
 		end
 	end
 	local m = string.lower(model or "")
+	if string.find(m, "stencil/", 1, true) then
+		return "stencil"
+	end
+	if string.find(m, "opencode-zen/", 1, true) or string.find(m, "opencode/", 1, true) then
+		return "opencode"
+	end
+	if string.find(m, "llama.cpp/", 1, true) or string.find(m, "glimmer", 1, true) then
+		return "glimmer"
+	end
+	-- An OMP tab without --typed= runs on omp pass (stencil) unless its model names another backend.
+	if not typed and (cmd == "omp" or string.match(cmd, "^omp%s") or string.find(cmd, "\omp.exe", 1, true) or string.find(cmd, "/omp", 1, true)) then
+		if string.find(cmd, "opencode", 1, true) then
+			return "opencode"
+		end
+		return "stencil"
+	end
 	if m ~= "" then
 		local p = provider_from_text(m)
 		if p then
@@ -354,6 +473,33 @@ local function live_tab_names(cx: any): { [number]: string }
 	return out
 end
 
+local function session_pane_maps(cx: any): ({ [number]: boolean }, { [number]: boolean })
+	local live: { [number]: boolean } = {}
+	local parked: { [number]: boolean } = {}
+	if not cx or not cx.session then
+		return live, parked
+	end
+	local ok_p, panes = pcall(function()
+		return cx.session:panes()
+	end)
+	if ok_p and type(panes) == "table" then
+		for _, pane in panes do
+			if type(pane) == "table" and pane.pane ~= nil then
+				live[pane.pane] = true
+				if pane.parked == true then
+					parked[pane.pane] = true
+				end
+			end
+		end
+	end
+	return live, parked
+end
+
+local function parked_panes(cx: any): { [number]: boolean }
+	local _, parked = session_pane_maps(cx)
+	return parked
+end
+
 local function is_agent_limited(a: any): boolean
 	local state = str(a.state) or "unknown"
 	if state == "working" then
@@ -419,16 +565,35 @@ local function publish(cx: any, force: boolean?)
 	local sig = { if schedule.auto then "A" else "a" }
 	local now = os.time()
 	local tab_names = live_tab_names(cx)
+	local live_panes, parked_map = session_pane_maps(cx)
+	local working_panes: { [number]: boolean } = {}
+	for _, a in list do
+		if type(a) == "table" and a.pane ~= nil then
+			live_panes[a.pane] = true
+			if str(a.state) == "working" then
+				working_panes[a.pane] = true
+			end
+		end
+	end
 	local seen_panes: { [string]: boolean } = {}
 	for _, a in list do
 		if type(a) == "table" and a.pane ~= nil then
 			local key = tostring(a.pane)
 			seen_panes[key] = true
+			local state = str(a.state) or "unknown"
+			local is_delegate = is_delegate_pane(key)
+			local parked = parked_map[a.pane] == true
+			if is_superseded(a.pane, state, is_delegate, parked, live_panes) then
+				if schedule.items[key] ~= nil then
+					schedule.items[key] = nil
+					save_schedule()
+				end
+				continue
+			end
 			local raw = str(a.last_message)
 			local deliv_err = str(a.delivery_error)
 			local last = one_line(deliv_err or raw)
 			local model, command = str(a.model), str(a.command)
-			local state = str(a.state) or "unknown"
 			local limited = is_agent_limited(a)
 			local provider = provider_of(model, command)
 			local windows = windows_of(provider)
@@ -477,6 +642,8 @@ local function publish(cx: any, force: boolean?)
 				cwd = str(a.cwd),
 				limited = limited,
 				provider = provider,
+				is_delegate = is_delegate,
+				parked = parked,
 				reset = reset,
 				resume_at = if it and type(it.at) == "number" then it.at else nil,
 				resume_estimated = if it then (it.estimated == true) else nil,
@@ -486,7 +653,7 @@ local function publish(cx: any, force: boolean?)
 			table.insert(out, item)
 			table.insert(
 				sig,
-				key .. ":" .. state .. ":" .. (if limited then "L" else "n") .. ":" .. (tab_name or "") .. ":" .. (last or "") .. ":" .. tostring(item.resume_at) .. ":" .. tostring(reset)
+				key .. ":" .. state .. ":" .. (if limited then "L" else "n") .. ":" .. (if parked then "P" else "p") .. ":" .. (tab_name or "") .. ":" .. (last or "") .. ":" .. tostring(item.resume_at) .. ":" .. tostring(reset)
 			)
 		end
 	end
@@ -495,11 +662,18 @@ local function publish(cx: any, force: boolean?)
 			transcript_cache[k] = nil
 		end
 	end
+	local parked_cleanable = 0
+	for pid in parked_map do
+		if not working_panes[pid] then
+			parked_cleanable += 1
+		end
+	end
+	table.insert(sig, "P" .. tostring(parked_cleanable))
 	local s = table.concat(sig, "|")
 	if force or s ~= last_sig or (now - last_write) * 1000 >= HEARTBEAT_MS then
 		last_sig = s
 		last_write = now
-		pcall(tern.kv.set, "agents", { at = now, auto = schedule.auto, list = out })
+		pcall(tern.kv.set, "agents", { at = now, auto = schedule.auto, parked_cleanable = parked_cleanable, list = out })
 	end
 end
 
@@ -525,6 +699,150 @@ local function resume_now(cx: any, pane_key: string): boolean
 		cx.agents:ask(a.pane, RESUME_TEXT)
 	end)
 	return ok
+end
+
+local ALLOWED_ROUTE_TARGETS = {
+	claude = "Claude Code",
+	codex = "Codex",
+	agy = "agy",
+	stencil = "omp pass",
+	opencode = "OpenCode",
+}
+local routing_panes: { [string]: boolean } = {}
+local pending_toasts: { { level: string, title: string, body: string? } } = {}
+local pending_publish = false
+
+local function flush_pending(cx: any)
+	if #pending_toasts == 0 then
+		return
+	end
+	local batch = pending_toasts
+	pending_toasts = {}
+	for _, t in batch do
+		pcall(function()
+			cx:toast(t.level, t.title, t.body)
+		end)
+	end
+end
+
+local function tern_orch_exe(): string
+	local win_exe = REPO_ROOT .. "/tern-orchestrator/.venv/Scripts/tern-orch.exe"
+	if tern.fs.exists(win_exe) then
+		return string.gsub(win_exe, "/", "\\")
+	end
+	local posix_exe = REPO_ROOT .. "/tern-orchestrator/.venv/bin/tern-orch"
+	if tern.fs.exists(posix_exe) then
+		return posix_exe
+	end
+	return "tern-orch"
+end
+
+local function route_session(cx: any, key: string, a: any, target: string)
+	local target_name = ALLOWED_ROUTE_TARGETS[target]
+	if not target_name then
+		cx:toast("warning", "Unknown route target")
+		return
+	end
+	if str(a.state) == "working" then
+		cx:toast("info", "Session is in flight", "Wait until it finishes before routing.")
+		return
+	end
+	if routing_panes[key] then
+		cx:toast("info", "Already routing this session…")
+		return
+	end
+	routing_panes[key] = true
+	finish_stop(key, said_last(a))
+	local argv = { tern_orch_exe(), "reroute", "--pane", key, "--to", target, "--json" }
+	local cwd, model, cmd = str(a.cwd), str(a.model), str(a.command)
+	if cwd then
+		table.insert(argv, "--cwd")
+		table.insert(argv, cwd)
+	end
+	if model then
+		table.insert(argv, "--model")
+		table.insert(argv, model)
+	end
+	if cmd then
+		table.insert(argv, "--command")
+		table.insert(argv, cmd)
+	end
+	-- Never close over tick()'s scoped WindowCx inside an async process callback: Tern destructs it
+	-- once the hook returns. Queue UI feedback + forced publish for the next tick(cx).
+	local ok, err = pcall(tern.process.run, argv, { cwd = REPO_ROOT, timeout_ms = 180000 }, function(res)
+		routing_panes[key] = nil
+		local doc = nil
+		if res.stdout ~= nil and res.stdout ~= "" then
+			local okj, parsed = pcall(tern.json.decode, res.stdout)
+			if okj and type(parsed) == "table" then
+				doc = parsed
+			end
+		end
+		if res.status == 0 and doc and doc.ok then
+			watch_reroute(doc)
+			table.insert(pending_toasts, {
+				level = "success",
+				title = "Routed to " .. target_name,
+				body = str(doc.summary) or target_name,
+			})
+		else
+			local why = (doc and str(doc.error)) or one_line(str(res.stderr)) or "reroute failed"
+			table.insert(pending_toasts, {
+				level = "error",
+				title = "Route to " .. target_name .. " failed",
+				body = why,
+			})
+		end
+		pending_publish = true
+	end)
+	if not ok then
+		routing_panes[key] = nil
+		cx:toast("error", "Couldn't run tern-orch reroute", one_line(tostring(err)))
+	end
+end
+
+local function clean_parked(cx: any): (number, number)
+	if not cx or not cx.session or not cx.layout then
+		return 0, 0
+	end
+	local working: { [number]: boolean } = {}
+	for _, a in last_list do
+		if type(a) == "table" and a.pane ~= nil and str(a.state) == "working" then
+			working[a.pane] = true
+		end
+	end
+	local closed, skipped_working = 0, 0
+	local sched_changed = false
+	for pid in parked_panes(cx) do
+		if working[pid] then
+			skipped_working += 1
+		else
+			local ok = pcall(function()
+				cx.layout:close(pid)
+			end)
+			if ok then
+				closed += 1
+				local key = tostring(pid)
+				if schedule.items[key] ~= nil then
+					schedule.items[key] = nil
+					sched_changed = true
+				end
+			end
+		end
+	end
+	if sched_changed then
+		save_schedule()
+	end
+	publish(cx, true)
+	if closed > 0 then
+		local note = if skipped_working > 0 then ("Kept " .. tostring(skipped_working) .. " working.") else nil
+		cx:toast("success", "Closed " .. tostring(closed) .. " parked pane" .. (if closed == 1 then "" else "s"), note)
+	elseif skipped_working > 0 then
+		cx:toast("info", "No idle parked panes", "Kept " .. tostring(skipped_working) .. " still working.")
+	else
+		cx:toast("info", "No parked panes to clean")
+	end
+	return closed, skipped_working
 end
 
 local ALLOWED_START_COMMANDS = {
@@ -656,6 +974,10 @@ local function handle_requests(cx: any)
 					end
 					publish(cx, true)
 				end
+			elseif req.op == "route" and a and str(req.target) then
+				route_session(cx, key, a, string.lower(req.target))
+			elseif req.op == "clean_parked" then
+				clean_parked(cx)
 			end
 		end
 	end
@@ -669,6 +991,12 @@ local function run_schedule(cx: any)
 	if not list_fresh then
 		return -- never type into a chat on old information
 	end
+	local live_panes, parked_map = session_pane_maps(cx)
+	for _, entry in last_list do
+		if type(entry) == "table" and entry.pane ~= nil then
+			live_panes[entry.pane] = true
+		end
+	end
 	local now = os.time()
 	local changed = false
 	for key, it in schedule.items do
@@ -680,6 +1008,9 @@ local function run_schedule(cx: any)
 				changed = true
 			end
 		elseif not a or str(a.state) == "exited" then
+			schedule.items[key] = nil
+			changed = true
+		elseif is_superseded(a.pane, str(a.state) or "unknown", is_delegate_pane(key), parked_map[a.pane] == true, live_panes) then
 			schedule.items[key] = nil
 			changed = true
 		elseif type(it.at) == "number" and now >= it.at and (not it.tries_after or now >= it.tries_after) then
@@ -707,6 +1038,94 @@ local function run_schedule(cx: any)
 	if changed then
 		save_schedule()
 		publish(cx, true)
+	end
+end
+
+local function follow_moved_pane(pane: number): number
+	local cur = pane
+	local seen: { [number]: boolean } = {}
+	for _ = 1, 10 do
+		if seen[cur] then
+			break
+		end
+		seen[cur] = true
+		local doc = read_moved_doc(tostring(cur))
+		if type(doc) ~= "table" or type(doc.to) ~= "number" or doc.to == cur then
+			break
+		end
+		cur = doc.to
+	end
+	return cur
+end
+
+local function run_reroute_wakes(cx: any)
+	if not list_fresh or next(reroutes) == nil then
+		return
+	end
+	local now = os.time()
+	local changed = false
+	for k, it in reroutes do
+		if now - (tonumber(it.at) or 0) > REROUTE_KEEP_S then
+			reroutes[k] = nil
+			changed = true
+		elseif not it.tries_after or now >= it.tries_after then
+			local rpath = DELEGATE_JOBS .. it.delegate_id .. "/turn-" .. tostring(it.turn) .. "/result.json"
+			if tern.fs.exists(rpath) then
+				local okr, rtext = pcall(tern.fs.read, rpath, 64 * 1024)
+				local okj, rdoc = false, nil
+				if okr then
+					okj, rdoc = pcall(tern.json.decode, rtext)
+				end
+				local status = if okj and type(rdoc) == "table" and str(rdoc.status) then rdoc.status else "finished"
+				local target_pane = follow_moved_pane(it.parent_pane)
+				local lead = find_agent(tostring(target_pane))
+				if not lead or str(lead.state) == "exited" then
+					reroutes[k] = nil
+					changed = true
+				elseif str(lead.state) ~= "working" then
+					local model_s = if it.model ~= "" then (" (" .. it.model .. ")") else ""
+					local msg = "[Rerouted delegate] Delegate "
+						.. it.delegate_id
+						.. " was rerouted from "
+						.. it.from
+						.. " to "
+						.. it.to
+						.. model_s
+						.. " and finished turn "
+						.. tostring(it.turn)
+						.. " ("
+						.. status
+						.. "). Read it with delegate_status(\""
+						.. it.delegate_id
+						.. "\")."
+					local ok = pcall(function()
+						cx.agents:ask(lead.pane, msg)
+					end)
+					if ok then
+						reroutes[k] = nil
+						changed = true
+						if not cx:notify({
+							title = "Notified lead for " .. it.delegate_id,
+							body = "Turn " .. tostring(it.turn) .. " " .. status .. " on " .. it.to .. ".",
+							id = "reroute-" .. k,
+							pane = lead.pane,
+						}) then
+							cx:toast("success", "Notified lead for " .. it.delegate_id, "Turn " .. tostring(it.turn) .. " " .. status)
+						end
+					elseif it.done_at and now - it.done_at > GIVE_UP_S then
+						reroutes[k] = nil
+						changed = true
+					else
+						it.done_at = it.done_at or now
+						it.tries_after = now + RETRY_S
+						changed = true
+					end
+				end
+			end
+		end
+	end
+	if changed then
+		save_reroutes()
 	end
 end
 
@@ -817,10 +1236,14 @@ local function tick(cx: any)
 	if not cx then
 		return
 	end
+	local force_pub = pending_publish
+	pending_publish = false
+	pcall(flush_pending, cx)
 	pcall(pin_pages, cx)
-	pcall(publish, cx, false)
+	pcall(publish, cx, force_pub)
 	pcall(handle_requests, cx)
 	pcall(run_schedule, cx)
+	pcall(run_reroute_wakes, cx)
 	if tern.fs.exists(REQUEST_OPEN) then
 		pcall(tern.fs.remove, REQUEST_OPEN)
 		pcall(open_sessions, cx)
@@ -874,5 +1297,14 @@ tern.command({
 				then "Auto-continue ON: quota-limited turns will resume at reset"
 				else "Auto-continue OFF: manual arming per session"
 		)
+	end,
+})
+
+tern.command({
+	id = "clean_parked",
+	title = "Session Manager: Clean idle parked panes",
+	icon = "trash",
+	run = function(cx)
+		clean_parked(cx)
 	end,
 })

@@ -17,9 +17,17 @@ vendor API itself.
 | Claude | `claude -p "/usage"`, answered locally: no turn, no tokens |
 | Codex | `~/.codex` logs, through `codex_limits.mjs` |
 | Antigravity | `agy usage --json`, through `agy_usage.ps1` on Windows |
+| OpenCode | omp's cost log (`~/.omp/stats.db`), through `opencode_spend.mjs` |
 
 Each is asked every 5 minutes. Another plugin can ask for a fresh reading by writing
 `plugin-data/quota/refresh-request`; `sessions` does.
+
+## OpenCode budget
+
+OpenCode gets a card and a meter only if `plugin-data/quota/opencode.json` holds `{ "budget": 30 }`
+(dollars). Reload the plugin after adding or removing the file (`tern plugin reload`). The number is
+an estimate: what omp on this PC logged for `opencode-zen` models, not the account's balance. Use
+from other apps or devices and `--no-session` runs are missing.
 
 ## Your own cards
 

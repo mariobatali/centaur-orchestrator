@@ -18,7 +18,7 @@ from . import DelegateError, panel
 
 ACCESS = ("write", "read")
 
-# Removed from workers so a stray key can't switch a CLI from subscription to API billing.
+# Removed from direct-CLI workers so a stray key can't switch a CLI from subscription to API billing.
 API_KEY_VARS = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -28,6 +28,23 @@ API_KEY_VARS = (
     "GOOGLE_API_KEY",
     "OPENCODE_API_KEY",
 )
+
+# For omp workers, still strip direct vendor API keys, while allowing OPENCODE_API_KEY if configured.
+OMP_STRIP_KEY_VARS = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+)
+
+
+def strip_env(provider: str, base: dict[str, str] | None = None) -> dict[str, str]:
+    """Environment for `provider` without stray API keys that could bypass subscriptions."""
+    src = os.environ if base is None else base
+    banned = OMP_STRIP_KEY_VARS if provider == "omp" else API_KEY_VARS
+    return {k: v for k, v in src.items() if k.upper() not in banned}
 
 
 @dataclass(frozen=True)
@@ -68,6 +85,14 @@ PROVIDERS = {
             "medium",
             panel.models("agy"),
         ),
+        Provider(
+            "omp",
+            "omp",
+            ("minimal", "low", "medium", "high", "xhigh", "max"),
+            panel.default_model("omp"),
+            "medium",
+            panel.models("omp"),
+        ),
     )
 }
 
@@ -107,7 +132,7 @@ AGY_RESCUE_PROMPT = (
     "using only what is allowed, and say in your answer what you couldn't check because of it."
 )
 
-# openai/codex#21606: the Windows sandbox starts PowerShell in C:\\ whatever the folder.
+# openai/codex#21606: the Windows sandbox starts PowerShell in C:\ whatever the folder.
 CODEX_WINDOWS_NOTE = (
     "[Your shell may start in C:\\ instead of the project. Begin every shell command with: "
     "Set-Location -LiteralPath '{cwd}'; ]\n\n"
@@ -116,6 +141,41 @@ CODEX_WINDOWS_NOTE = (
 # Values also pass through codex.cmd, where cmd.exe would interpret & | % and friends.
 _SAFE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*")
 _MAX_COMMAND_LINE = 32_000  # Windows allows 32,767 UTF-16 units; an emoji is two
+
+# Patterns indicating a provider stopped due to subscription quota / usage limit / prepaid budget.
+_QUOTA_ERROR_RE = re.compile(
+    r"(?:"
+    r"usage\s+limit"
+    r"|hit\s+your\s+(?:\w+\s+)?limit"
+    r"|weekly\s+limit"
+    r"|5[-\s]?hour\s+limit"
+    r"|session\s+limit"
+    r"|quota\s+(?:exceeded|exhausted|reached|limit|max)"
+    r"|out\s+of\s+(?:quota|credits|extra\s+usage)"
+    r"|insufficient[_\s]quota"
+    r"|resource[_\s]exhausted"
+    r"|rate[_\s-]?limit(?:ed|s|\s+exceeded|\s+reached)?"
+    r"|too\s+many\s+requests"
+    r"|\bhttp\s*429\b|\bstatus\s*429\b|\berror\s*429\b"
+    r"|credit\s+balance\s+is\s+too\s+low"
+    r"|budget\s+(?:exhausted|exceeded|limit)"
+    r"|spending\s+limit"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_quota_error(provider: str, parsed: dict[str, Any], stderr: str = "") -> bool:
+    """Whether a failed turn ended because the subscription hit its quota, rate, or spend limit."""
+    if parsed.get("ok"):
+        return False
+    chunks = [
+        _text(parsed.get("error")),
+        stderr or "",
+        _text(parsed.get("text"))[:2000],
+    ]
+    haystack = "\n".join(c for c in chunks if c)
+    return bool(_QUOTA_ERROR_RE.search(haystack))
 
 
 def get(name: str) -> Provider:
@@ -156,6 +216,7 @@ def build_command(
     access: str = "write",
     resume: str | None = None,
     new_session_id: str | None = None,
+    session_dir: str | None = None,
     in_git: bool = True,
 ) -> tuple[list[str], str | None]:
     """The command line for one turn, and the text to write to its stdin (None: no stdin)."""
@@ -229,6 +290,28 @@ def build_command(
             )
         return argv, None
 
+    if provider == "omp":
+        # --no-tools with --tools restricts strictly to the named built-in tools:
+        # no MCP (prevents delegate recursion), no `task` subagents, no extensions.
+        argv += ["-p", "--mode", "json", "--no-extensions", "--no-title", "--no-tools"]
+        if read_only:
+            argv += ["--tools", "read,grep,glob"]
+        else:
+            argv += ["--auto-approve", "--tools", "read,edit,write,bash,grep,glob"]
+        if model:
+            argv += ["--model", model]
+        if effort:
+            argv += ["--thinking", effort]
+        if session_dir:
+            argv += ["--session-dir", session_dir]
+        if resume:
+            argv += ["--session-id", resume]
+        elif new_session_id:
+            argv += ["--session-id", new_session_id]
+        else:
+            argv += ["--no-session"]
+        return argv, prompt
+
     raise DelegateError(f"unknown provider {provider!r}")
 
 
@@ -246,8 +329,13 @@ def _records(value: Any) -> list[dict[str, Any]]:
 
 
 def parse_output(provider: str, stdout: str, exit_code: int) -> dict[str, Any]:
-    """One shape for all three: ok, session_id, text, error, usage, denied."""
-    parse = {"claude": _parse_claude, "codex": _parse_codex, "agy": _parse_agy}[provider]
+    """One shape for all providers: ok, session_id, text, error, usage, denied."""
+    parse = {
+        "claude": _parse_claude,
+        "codex": _parse_codex,
+        "agy": _parse_agy,
+        "omp": _parse_omp,
+    }[provider]
     out = {"ok": False, "session_id": None, "text": "", "error": None, "usage": None, "denied": []}
     out.update(parse(stdout))
     out["text"] = _text(out["text"])
@@ -350,6 +438,71 @@ def _parse_agy(stdout: str) -> dict[str, Any]:
     }
 
 
+def _omp_message_text(message: dict[str, Any]) -> str:
+    content = message.get("content")
+    if isinstance(content, str):
+        return content
+    if not isinstance(content, list):
+        return ""
+    return "".join(
+        str(part.get("text") or "")
+        for part in content
+        if isinstance(part, dict) and part.get("type") == "text"
+    )
+
+
+def _parse_omp(stdout: str) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    totals: dict[str, int] = {}
+    seen_assistant = False
+    last_stop_reason: str | None = None
+    last_error: str | None = None
+
+    def absorb_assistant(msg: dict[str, Any], *, add_usage: bool) -> None:
+        nonlocal seen_assistant, last_stop_reason, last_error
+        seen_assistant = True
+        text = _omp_message_text(msg)
+        if text:
+            out["text"] = text
+        stop = msg.get("stopReason")
+        if isinstance(stop, str):
+            last_stop_reason = stop
+        if stop in ("error", "aborted"):
+            last_error = _text(msg.get("errorMessage") or msg.get("error")) or f"ended as {stop}"
+        elif msg.get("errorMessage"):
+            last_error = _text(msg.get("errorMessage"))
+        if add_usage and isinstance(usage := msg.get("usage"), dict):
+            for key in ("input", "output", "cacheRead", "cacheWrite", "totalTokens"):
+                val = usage.get(key)
+                if isinstance(val, int) and not isinstance(val, bool):
+                    totals[key] = totals.get(key, 0) + val
+
+    for event in _json_objects(stdout):
+        kind = event.get("type")
+        if kind == "session" and isinstance(event.get("id"), str):
+            out["session_id"] = event["id"]
+        elif kind == "message_end":
+            msg = event.get("message")
+            if isinstance(msg, dict) and msg.get("role") == "assistant":
+                absorb_assistant(msg, add_usage=True)
+        elif kind == "agent_end":
+            messages = event.get("messages")
+            if isinstance(messages, list):
+                for msg in messages:
+                    if isinstance(msg, dict) and msg.get("role") == "assistant":
+                        absorb_assistant(msg, add_usage=not totals)
+        elif kind == "error":
+            last_error = _text(event.get("message") or event.get("error")) or "omp error"
+
+    if totals:
+        out["usage"] = totals
+    if last_error or last_stop_reason in ("error", "aborted"):
+        out.update(ok=False, error=last_error or f"ended as {last_stop_reason}")
+    elif seen_assistant:
+        out.update(ok=True, error=None)
+    return out
+
+
 def _plain_command(command: str) -> str:
     """What was run, without the PowerShell wrapper and the Set-Location we asked for."""
     command = re.sub(
@@ -364,6 +517,56 @@ _AGY_TOOLS = {
     "run_command": ("bash", "Run", "command", "execute"),
     "read_file": ("read", "Read", "path", "read"),
 }
+
+_OMP_TOOLS = {
+    "bash": ("bash", "Run", "command", "execute"),
+    "read": ("read", "Read", "path", "read"),
+    "edit": ("edit", "Edit", "path", "write"),
+    "write": ("edit", "Write", "path", "write"),
+    "grep": ("grep", "Grep", "text", "read"),
+    "glob": ("glob", "Glob", "path", "read"),
+}
+
+
+def _omp_stream_event(line: str) -> dict[str, Any] | None:
+    try:
+        event = json.loads(line)
+    except (ValueError, RecursionError):
+        return None
+    if not isinstance(event, dict):
+        return None
+    kind = event.get("type")
+    if kind in ("tool_execution_start", "tool_execution_end"):
+        name = _text(event.get("toolName")) or "tool"
+        tool, title, target_kind, access = _OMP_TOOLS.get(name, ("tool", name, "text", None))
+        args = event.get("args")
+        target = ""
+        if isinstance(args, dict):
+            for key in ("command", "path", "pattern", "query"):
+                if isinstance(args.get(key), str) and args[key].strip():
+                    target = args[key].strip()[:300]
+                    break
+            if not target:
+                target = next((v.strip()[:300] for v in args.values() if isinstance(v, str) and v.strip()), "")
+        out: dict[str, Any] = {
+            "id": _text(event.get("toolCallId")) or None,
+            "tool": tool,
+            "title": title,
+            "target": target,
+            "target_kind": target_kind,
+        }
+        if access:
+            out["access"] = access
+        if kind == "tool_execution_start":
+            return {"kind": "tool_start", **out}
+        return {"kind": "tool_end", **out, "exit_code": 1 if event.get("isError") else 0}
+    if kind == "message_end":
+        msg = event.get("message")
+        if isinstance(msg, dict) and msg.get("role") == "assistant" and msg.get("stopReason") != "toolUse":
+            text = _omp_message_text(msg)
+            if text:
+                return {"kind": "message", "text": text}
+    return None
 
 
 def _agy_tool_event(line: str) -> dict[str, Any] | None:
@@ -424,6 +627,8 @@ def parse_stream_event(provider: str, line: str) -> dict[str, Any] | None:
     """Structured event for Tern's native TSP chat surface; None when nothing to render."""
     if provider == "agy":
         return _agy_tool_event(line)
+    if provider == "omp":
+        return _omp_stream_event(line)
     if not (pair := _stream_item(provider, line)):
         return None
     kind, item = pair
@@ -496,6 +701,17 @@ def describe_event(provider: str, line: str) -> str | None:
         if tool["kind"] == "tool_start":
             return f"$ {tool['target']}" if tool["tool"] == "bash" else f"· {tool['title']} {tool['target']}"
         return "  blocked or failed" if tool["exit_code"] else None
+    if provider == "omp":
+        ev = _omp_stream_event(line)
+        if ev is None:
+            return None
+        if ev["kind"] == "tool_start":
+            return f"$ {ev['target']}" if ev["tool"] == "bash" else f"· {ev['title']} {ev['target']}"
+        if ev["kind"] == "tool_end":
+            return "  failed" if ev.get("exit_code") else None
+        if ev["kind"] == "message":
+            return ev.get("text")
+        return None
     if not (pair := _stream_item(provider, line)):
         return None
     kind, item = pair

@@ -154,6 +154,25 @@ def has_own_tab(block: int) -> bool:
     return [block] in blocks
 
 
+def tab_name(block: int) -> str | None:
+    """Live Tern tab name for a single-pane tab holding `block`, or None if unnamed/parked."""
+    try:
+        sessions = json.loads(_tern("inspect", "--json")).get("sessions") or []
+    except (DelegateError, json.JSONDecodeError, TypeError, AttributeError):
+        return None
+    for s in sessions:
+        if not isinstance(s, dict):
+            continue
+        for tab in s.get("tabs") or ():
+            if not isinstance(tab, dict):
+                continue
+            blocks = [b.get("id") for b in tab.get("blocks") or () if isinstance(b, dict)]
+            if blocks == [block]:
+                name = tab.get("name")
+                return name.strip() if isinstance(name, str) and name.strip() else None
+    return None
+
+
 def close(block: int) -> None:
     _tern("close", str(block))
 

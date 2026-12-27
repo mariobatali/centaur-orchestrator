@@ -22,12 +22,12 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import DelegateError, handover, jobs, panel, providers, tern
+from . import DelegateError, handoff_writer, handover, jobs, panel, providers, tern
 
 server = MCPServer(
     "tern-orchestrator",
     instructions=(
-        "Hand work to claude, codex, or agy; each delegate runs in the background in Tern and returns "
+        "Hand work to claude, codex, agy, or omp (stencil/opencode-zen overflow); each delegate runs in the background in Tern and returns "
         "a structured result with git diff --stat. Call orchestrator_capabilities once BEFORE printing "
         "a dispatch plan or spawning: it says who is available, what quota is left, and the lane_rules "
         "to follow. Pick models and efforts as core/routes.toml has them (`centaur route <task>`), from "
@@ -427,7 +427,44 @@ def _agy_facts(exe: list[str]) -> dict[str, Any]:
     }
 
 
-_FACTS = {"claude": _claude_facts, "codex": _codex_facts, "agy": _agy_facts}
+def _omp_facts(exe: list[str]) -> dict[str, Any]:
+    stencil_raw, failure = _ask_login(exe, "usage", "--provider", "stencil", "--json")
+    if failure:
+        return {"login": None, "login_failure": failure, "models": [], "quota": None, "subscriptions": {}}
+    subs = handoff_writer.omp_subscriptions(exe, stencil_raw=stencil_raw) if stencil_raw is not None else {}
+    if not subs:
+        # Check if omp itself ran and has OpenCode budget configured (without mistaking an exit-1 dummy for a login).
+        if stencil_raw is not None:
+            oc = handoff_writer.read_opencode_spend(sync_exe=exe)
+            if oc is not None:
+                subs["opencode"] = oc
+    active_labels = [name for name, info in subs.items() if info.get("available")]
+    all_labels = list(subs.keys())
+    login = ", ".join(all_labels) if all_labels else None
+    if subs and not active_labels:
+        reasons = [info.get("problem") or f"{name} exhausted" for name, info in subs.items()]
+        quota: dict[str, Any] | None = {
+            "exhausted": True,
+            "summary": "; ".join(reasons),
+            "exhausted_reason": "; ".join(reasons),
+            "windows": [],
+        }
+    elif "stencil" in subs:
+        quota = subs["stencil"]["quota"]
+    elif "opencode" in subs:
+        quota = subs["opencode"]["quota"]
+    else:
+        quota = None
+    return {
+        "login": login,
+        "login_failure": None,
+        "models": list(providers.PROVIDERS["omp"].recommended_models),
+        "quota": quota,
+        "subscriptions": subs,
+    }
+
+
+_FACTS = {"claude": _claude_facts, "codex": _codex_facts, "agy": _agy_facts, "omp": _omp_facts}
 
 
 def _describe(p: providers.Provider) -> dict[str, Any]:
@@ -481,16 +518,31 @@ def quota_report() -> dict[str, dict[str, Any]]:
 
     with ThreadPoolExecutor() as pool:
         found = dict(zip(providers.PROVIDERS, pool.map(_describe, providers.PROVIDERS.values())))
-    return {
-        name: {
+    out: dict[str, dict[str, Any]] = {}
+    for name, info in found.items():
+        if name == "omp":
+            subs = info.get("subscriptions") if isinstance(info.get("subscriptions"), dict) else {}
+            for sub_name, sub_info in subs.items():
+                entry: dict[str, Any] = {
+                    "available": bool(sub_info.get("available")),
+                    "session_used": used(sub_info, "5h"),
+                    "week_used": used(sub_info, "7d"),
+                    "problem": sub_info.get("problem"),
+                    **({"reason": sub_info["reason"]} if sub_info.get("reason") else {}),
+                }
+                if "budget" in sub_info:
+                    entry["budget"] = sub_info["budget"]
+                    entry["spent"] = sub_info.get("spent")
+                out[sub_name] = entry
+            continue
+        out[name] = {
             "available": bool(info.get("available")),
             "session_used": used(info, "5h"),
             "week_used": used(info, "7d"),
             "problem": info.get("problem"),
             **({"reason": info["reason"]} if info.get("reason") else {}),
         }
-        for name, info in found.items()
-    }
+    return out
 
 
 # Rules only a Tern lead needs. They travel with the call every lead makes first, so sessions
@@ -556,9 +608,23 @@ def orchestrator_capabilities() -> dict[str, Any]:
 DelegateId = Annotated[str, Field(description="As returned by delegate_spawn, e.g. codex-1a2b3c")]
 
 
+def _pick_overflow(provider: str, model: str | None) -> dict[str, str] | None:
+    """First available equivalent-model overflow subscription (`stencil` -> `opencode`), or None."""
+    candidates = panel.fallbacks_for(provider, model)
+    if not candidates:
+        return None
+    omp_state = _describe(providers.get("omp"))
+    subs = omp_state.get("subscriptions") if isinstance(omp_state.get("subscriptions"), dict) else {}
+    for fb in candidates:
+        sub_info = subs.get(fb["subscription"].lower())
+        if isinstance(sub_info, dict) and sub_info.get("available"):
+            return fb
+    return None
+
+
 @tool(annotations=_MUTATING)
 def delegate_spawn(
-    provider: Literal["claude", "codex", "agy"],
+    provider: Literal["claude", "codex", "agy", "omp"],
     prompt: Annotated[str, Field(description="A brief that stands alone; the delegate sees nothing else")],
     cwd: Annotated[str, Field(description="Absolute folder to work in")],
     model: Annotated[str | None, Field(description="Omit for the provider's default")] = None,
@@ -596,22 +662,46 @@ def delegate_spawn(
             f"{provider} effort {effort!r} needs the owner's approval: ask them first, then spawn again "
             "with confirm_effort=true, or use high"
         )
-    # Only quota stops it here. A login this shell can't see may still be there in the delegate's own tab.
+    # Only quota stops or reroutes it here. A login this shell can't see may still exist in the tab.
     state = _describe(providers.get(provider))
-    if state.get("quota_exhausted"):
-        quota_info = state.get("quota") if isinstance(state.get("quota"), dict) else {}
-        reason = quota_info.get("exhausted_reason") or quota_info.get("summary")
-        problem = (
-            state.get("problem")
-            if state.get("reason") not in ("no_login", "probe_failed") and state.get("problem")
-            else (f"quota exhausted: {reason}" if reason else "quota exhausted")
-        )
-        raise DelegateError(
-            f"{provider} can't take this now: {problem}. "
-            "Use the next model `centaur route <task>` gives"
-        )
-    job_id = jobs.spawn(provider, prompt, cwd, model, effort, access, worktree, label, compact, notes)
-    return _started(job_id, compact)
+    sub_exhausted = bool(state.get("quota_exhausted"))
+    sub_problem = state.get("problem")
+    if provider == "omp":
+        sub_key = panel.subscription_for(provider, model or providers.get("omp").default_model)
+        subs = state.get("subscriptions") if isinstance(state.get("subscriptions"), dict) else {}
+        if sub_key in subs:
+            sub_exhausted = bool(subs[sub_key].get("quota_exhausted"))
+            sub_problem = subs[sub_key].get("problem") or sub_problem
+
+    rerouted_from: str | None = None
+    rerouted_note: str | None = None
+    if sub_exhausted:
+        if overflow := _pick_overflow(provider, model):
+            old_sub = panel.subscription_for(provider, model)
+            rerouted_from = old_sub
+            provider = overflow["provider"]  # type: ignore[assignment]
+            model = overflow["model"]
+            rerouted_note = f"{old_sub} -> {overflow['subscription']} ({model})"
+        else:
+            quota_info = state.get("quota") if isinstance(state.get("quota"), dict) else {}
+            reason = quota_info.get("exhausted_reason") or quota_info.get("summary")
+            problem = (
+                sub_problem
+                if state.get("reason") not in ("no_login", "probe_failed") and sub_problem
+                else (f"quota exhausted: {reason}" if reason else "quota exhausted")
+            )
+            raise DelegateError(
+                f"{provider} can't take this now: {problem}. "
+                "Use the next model `centaur route <task>` gives"
+            )
+    extra = {"rerouted_from": rerouted_from} if rerouted_from else {}
+    job_id = jobs.spawn(
+        provider, prompt, cwd, model, effort, access, worktree, label, compact, notes, **extra
+    )
+    out = _started(job_id, compact)
+    if rerouted_note:
+        out["rerouted"] = rerouted_note
+    return out
 
 
 def _as_text(value: Any) -> str:
@@ -639,7 +729,7 @@ def _view(state: dict[str, Any], compact: bool) -> dict[str, Any]:
         return state
     keys = ("delegate_id", "provider", "label", "status", "turn", "seconds", "access")
     out = {k: state[k] for k in keys if k in state}
-    for field in ("error", "rescued", "text"):
+    for field in ("error", "rescued", "rerouted", "text"):
         if value := clip(state.get(field)):
             out[field] = value
     if state.get("status") in ("failed", "lost") and (hint := clip(state.get("stderr"))):
@@ -774,13 +864,31 @@ def chat_handoff(
     Commit or mention unfinished edits first, and tell the owner the new tab's name. This chat stays open, as a card under the new tab."""
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and only the owner's own chat can be moved")
+    target_provider: str | None = None
+    target_model: str | None = None
+    rerouted_from: str | None = None
     if slot := panel.SLOTS.get(to):
         state = _describe(providers.PROVIDERS[slot["provider"]])
         if not state["available"]:
-            raise DelegateError(f"{to} can't take over now: {state.get('problem') or 'unavailable'}")
+            if state.get("quota_exhausted") and (overflow := _pick_overflow(slot["provider"], slot["model"])):
+                target_provider = overflow["provider"]
+                target_model = overflow["model"]
+                rerouted_from = slot["provider"]
+            else:
+                raise DelegateError(f"{to} can't take over now: {state.get('problem') or 'unavailable'}")
     params = getattr(ctx.session, "client_params", None)
     client = getattr(getattr(params, "client_info", None) or getattr(params, "clientInfo", None), "name", "") or ""
-    return handover.start(to, message=message, note=note, chat=chat, client=client, effort=effort)
+    return handover.start(
+        to,
+        message=message,
+        note=note,
+        chat=chat,
+        client=client,
+        effort=effort,
+        provider=target_provider,
+        model=target_model,
+        rerouted_from=rerouted_from,
+    )
 
 
 def main() -> None:

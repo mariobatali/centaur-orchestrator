@@ -17,7 +17,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import DelegateError, jobs, panel, tern
+from . import DelegateError, handoff_writer, jobs, panel, tern
 
 KEEP_S = 7 * 86400
 ACTIVE_S = 180  # a chat that is calling us wrote something this recently
@@ -110,9 +110,19 @@ def own_chat(client: str, note: str) -> dict[str, Any]:
     raise DelegateError(f"can't tell which saved chat this one is. Call again with its id as `chat`: {some or '`centaur chats` lists them'}")
 
 
-def command(slot: str, effort: str, opening: str) -> list[str]:
+def command(
+    slot: str,
+    effort: str,
+    opening: str,
+    *,
+    provider: str | None = None,
+    model: str | None = None,
+) -> list[str]:
     """How to open this model as a real chat. `--typed` is how Tern passes on what the owner would type."""
-    provider, model = panel.SLOTS[slot]["provider"], panel.SLOTS[slot]["model"]
+    provider = provider or panel.SLOTS[slot]["provider"]
+    model = model or panel.SLOTS[slot]["model"]
+    if provider == "omp":
+        return ["omp", "--model", model, "--thinking", effort, opening]
     argv = ["tern", "acp", f"--typed={provider}", *AUTO[provider]]
     if provider == "claude":
         # Claude's chat only takes the short names, which can lag a release. This maps them to the panel's models.
@@ -139,16 +149,101 @@ def _subject(title: str) -> str:
     return title
 
 
+_TALLY_PREFIX = re.compile(r"^[●◌✗?■✓↩\d\s]+  (.+)$")
+
+
+def _clean_tab_subject(name: str) -> str:
+    """Strip Delegate Tabs card-tally prefix and any prior ` · <slot>` suffix from a live Tern tab name."""
+    s = name.strip()
+    if m := _TALLY_PREFIX.match(s):
+        s = m.group(1).strip()
+    if panel.SLOTS:
+        slots_alt = "|".join(re.escape(k) for k in panel.SLOTS)
+        s = re.sub(rf"\s+·\s+(?:{slots_alt})\s*$", "", s, flags=re.IGNORECASE).strip()
+    return s
+
+
+def _live_subject(chat: str, here: bool, source_pane: int | None) -> str | None:
+    pane = source_pane if source_pane is not None else (jobs._origin_pane() if here else None)
+    if pane is None and chat.startswith("omp-"):
+        try:
+            named = [at for at, saved in tern.omp_chats().items() if saved.stem.endswith(chat.removeprefix("omp-"))]
+        except DelegateError:
+            named = []
+        pane = named[0] if len(named) == 1 else None
+    if pane is None:
+        return None
+    raw = tern.tab_name(pane)
+    if not raw:
+        return None
+    cleaned = _clean_tab_subject(raw)
+    return cleaned or None
+
+
 def _called_from(chat: str, note: str) -> bool:
     """Whether this very call is saved in that chat, so the tab it runs in is the one being moved."""
     words = _plain_words(note)
     return bool(words) and any(c["id"] == chat for c in _listed("--days", "2", "--calling", "chat_handoff", words))
 
 
-def _leave_a_card(chat: str, block: int) -> bool:
+def _norm_folder(path: str) -> str:
+    return os.path.normcase(os.path.normpath(path)) if path else ""
+
+
+def _guess_app(command: str, model: str) -> str | None:
+    cmd, mod = command.lower(), model.lower()
+    if m := re.search(r"--typed=([a-z0-9_-]+)", cmd):
+        typed = m.group(1)
+        for word, name in _APPS:
+            if word in typed:
+                return name
+    if "omp" in cmd or mod.startswith(("stencil/", "opencode-zen/", "llama.cpp/")):
+        return "OMP"
+    for text in (cmd, mod):
+        for word, name in _APPS:
+            if word in text:
+                return name
+    return None
+
+
+def find_chat_for_pane(
+    pane: int, *, cwd: str = "", model: str = "", command: str = ""
+) -> dict[str, Any]:
+    """Find the saved `centaur chats` entry for a live Tern pane."""
+    try:
+        omp_map = tern.omp_chats()
+    except DelegateError:
+        omp_map = {}
+    if saved := omp_map.get(pane):
+        suffix = re.sub(r"[^a-z0-9]", "", saved.stem.lower())[-8:]
+        want_id = f"omp-{suffix}"
+        found = [c for c in _listed("--days", "30") if c["id"] == want_id]
+        if found:
+            return found[0]
+
+    app = _guess_app(command, model)
+    norm_cwd = _norm_folder(cwd)
+    chats = _listed("--days", "30")
+    by_folder = [c for c in chats if norm_cwd and _norm_folder(c.get("folder", "")) == norm_cwd]
+    if app:
+        exact = [c for c in by_folder if c.get("app") == app]
+        if exact:
+            return max(exact, key=lambda c: float(c.get("at") or 0))
+    if by_folder:
+        return max(by_folder, key=lambda c: float(c.get("at") or 0))
+    if app:
+        by_app = [c for c in chats if c.get("app") == app]
+        if by_app:
+            return max(by_app, key=lambda c: float(c.get("at") or 0))
+    raise DelegateError(
+        f"no saved chat found for pane {pane}" + (f" in {cwd}" if cwd else "")
+    )
+
+
+def _leave_a_card(chat: str, block: int, *, pane_override: int | None = None) -> bool:
     """Tell the window plugin which tab took over from this one. It parks this one once the last answer is out."""
-    pane = jobs._origin_pane()
-    if chat.startswith("omp-"):  # OMP's chats share one server, so its own tab says nothing. Their files do.
+    pane = pane_override if pane_override is not None else jobs._origin_pane()
+    if pane_override is None and chat.startswith("omp-"):  # OMP's chats share one server, so its own tab says nothing. Their files do.
         try:
             named = [at for at, saved in tern.omp_chats().items() if saved.stem.endswith(chat.removeprefix("omp-"))]
         except DelegateError:
@@ -174,7 +269,20 @@ def _tidy(kept: Path) -> None:
             continue
 
 
-def start(to: str, *, message: str = "", note: str = "", chat: str = "", client: str = "", effort: str = "high") -> dict[str, Any]:
+def start(
+    to: str,
+    *,
+    message: str = "",
+    note: str = "",
+    chat: str = "",
+    client: str = "",
+    effort: str = "high",
+    provider: str | None = None,
+    model: str | None = None,
+    rerouted_from: str | None = None,
+    source_pane: int | None = None,
+    auto_note: bool = False,
+) -> dict[str, Any]:
     if to not in panel.SLOTS:
         raise DelegateError(f"no model called {to!r}; use one of: {', '.join(panel.SLOTS)}")
     if effort not in EFFORTS:
@@ -194,6 +302,12 @@ def start(to: str, *, message: str = "", note: str = "", chat: str = "", client:
     where = Path(old["folder"])
     if not where.is_dir():  # its worktree is gone
         where = panel.workspace_root(Path(__file__).resolve().parents[2])
+    note_writer: str | None = None
+    if not note.strip() and (rerouted_from or auto_note):
+        skip = (rerouted_from,) if rerouted_from else ()
+        note, note_writer = handoff_writer.write_handoff(
+            record, slot=to, cwd=str(where), skip_subscriptions=skip
+        )
     # Each cleaned by itself: a note that ends in half a key must not take the owner's message with it.
     note, message = (_centaur("clean", given=text) if text.strip() else "" for text in (note, message))
     text = [INTRO.format(model=old["model"], app=old["app"], chat=old["id"], then=CARRY_ON if message.strip() else CATCH_UP)]
@@ -207,11 +321,30 @@ def start(to: str, *, message: str = "", note: str = "", chat: str = "", client:
         file.write("\n".join(text))
     # One plain line: Tern gives it to a shell, and `centaur chat` finds the chat before this one by it.
     opening = f"Take over chat {old['id']} as the lead: read {path.as_posix()} first, it says what to do. This tab already has its name, so do not rename it."
-    block = tern.new_tab(where, command(to, effort, opening))
-    name = f"{_subject(old['title'])[:32].strip()} · {to}"
+    target_model = model or panel.SLOTS[to]["model"]
+    block = tern.new_tab(where, command(to, effort, opening, provider=provider, model=target_model))
+    live = _live_subject(old["id"], here, source_pane)
+    base_title = live or _subject(old["title"])
+    name = f"{base_title[:32].strip()} · {to}"
     try:
         tern.rename(block, name)
     except DelegateError:
         pass  # only its name
-    card = here and _leave_a_card(old["id"], block)
-    return {"moved": old["id"], "title": old["title"], "to": f"{to} ({panel.SLOTS[to]['model']}, {effort})", "folder": str(where), "file": str(path), "characters": path.stat().st_size, "tab": name, "block": block, "this_tab": CARD if card else "stays open", "next": NEXT}
+    card = (here or source_pane is not None) and _leave_a_card(old["id"], block, pane_override=source_pane)
+    out: dict[str, Any] = {
+        "moved": old["id"],
+        "title": old["title"],
+        "to": f"{to} ({target_model}, {effort})",
+        "folder": str(where),
+        "file": str(path),
+        "characters": path.stat().st_size,
+        "tab": name,
+        "block": block,
+        "this_tab": CARD if card else "stays open",
+        "next": NEXT,
+    }
+    if rerouted_from:
+        out["rerouted"] = f"{rerouted_from} -> {panel.subscription_for(provider or 'omp', target_model)} ({target_model})"
+    if note_writer:
+        out["note_writer"] = note_writer
+    return out

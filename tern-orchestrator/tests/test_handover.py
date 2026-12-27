@@ -51,6 +51,7 @@ def desk(tmp_path, monkeypatch):
     monkeypatch.setattr(handover, "_centaur", centaur)
     monkeypatch.setattr(tern, "new_tab", lambda cwd, argv: Desk.tabs.append((cwd, argv)) or 7)
     monkeypatch.setattr(tern, "rename", lambda block, name: Desk.names.append(name))
+    monkeypatch.setattr(tern, "tab_name", lambda block: None)
     return Desk
 
 
@@ -236,3 +237,17 @@ def test_delegates_sessions_are_named_so_they_can_be_left_out(fake, repo):
     running.mkdir(parents=True)
     (running / "stdout.log").write_text('{"event":"init","conversation_id":"at-work"}\n{"conversation_id":"later"}\n')
     assert "at-work" in jobs.board()["sessions"] and "later" not in jobs.board()["sessions"]
+
+
+def test_handoff_preserves_live_tern_tab_name_and_replaces_model_suffix(desk, monkeypatch):
+    monkeypatch.setenv("TERN_PANE", "55")
+    monkeypatch.setattr(tern, "tab_name", lambda block: "●1  🔀 centaur quota routing · opus" if block == 55 else None)
+    done = handover.start("astra", note=NOTE, client="claude-code")
+    assert done["tab"] == "🔀 centaur quota routing · astra"
+    assert desk.names == ["🔀 centaur quota routing · astra"]
+
+    # Explicit source_pane (from Sessions UI reroute) also uses live tab name
+    monkeypatch.delenv("TERN_PANE")
+    monkeypatch.setattr(tern, "tab_name", lambda block: "🤖 bot dev" if block == 88 else None)
+    done2 = handover.start("neon", chat="claude-1", note=NOTE, source_pane=88)
+    assert done2["tab"] == "🤖 bot dev · neon"

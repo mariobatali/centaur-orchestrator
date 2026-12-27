@@ -377,6 +377,173 @@ check("pin: the count goes away", h.tabs[1].name == "Sessions")
 check("pin: a split tab stays put", tab_order({ "", "+quota.usage", "inbox.inbox" }) == "30 10 20 / 1")
 
 print(if failures == 0 then "all passed" else failures .. " failed")
+
+-- Provider classification & route requests -------------------------------------------------------
+
+check("provider: stencil model is omp pass, not antigravity",
+	provider_of("stencil/google/gemini-4-neon", "omp") == "stencil")
+check("provider: opencode-zen model is opencode",
+	provider_of("opencode-zen/gpt-6.3-astra", "omp") == "opencode")
+check("provider: bare omp command defaults to stencil",
+	provider_of("neon", "omp") == "stencil")
+check("limits: agy individual quota reached matches",
+	limits.is_limited("✗ Individual quota reached. Please upgrade your subscription.", nil) == true)
+local LONG_PROSE = string.rep("Implemented subscription failover and verified all tests. ", 25)
+	.. "In Tern's status bar / Usage Limits page, the omp pass quota widget now shows the OMP symbol."
+check("limits: long prose mentioning Usage Limits page is not flagged limited",
+	limits.is_limited(LONG_PROSE, nil) == false)
+
+start(false, USED_5H)
+h.agent(1, "idle", CLAUDE_5H)
+h.request({ op = "route", pane = "1", target = "codex" })
+h.tick()
+check("route: invokes tern-orch reroute with pane and target",
+	#h.ran == 1 and h.ran[1][2] == "reroute" and h.ran[1][4] == "1" and h.ran[1][6] == "codex")
+
+start(false, USED_5H)
+h.agent(2, "working", "still building")
+h.request({ op = "route", pane = "2", target = "claude" })
+h.tick()
+check("route: refuses working in-flight session", #h.ran == 0)
+
+
+-- Rerouted delegate -> originating lead wake -----------------------------------------------------
+
+start(false, USED_5H)
+table.clear(reroutes)
+h.agents = {
+	{ pane = 10, state = "working", last_message = "thinking", command = "claude", model = "opus", cwd = "x" },
+	{ pane = 77, state = "idle", last_message = "Individual quota reached", command = "agy", model = "helium", cwd = "x" },
+}
+h.route_reply = {
+	ok = true,
+	kind = "delegate",
+	delegate_id = "agy-9862f9",
+	turn = 2,
+	parent_pane = 10,
+	from = "agy",
+	to = "claude",
+	model = "claude-opus-5-6",
+	summary = "agy-9862f9 turn 2 -> claude",
+}
+h.request({ op = "route", pane = "77", target = "claude" })
+h.tick()
+check("wake: watch persisted for rerouted delegate", reroutes["agy-9862f9:2"] ~= nil)
+
+-- Result lands while lead (pane 10) is still working -> must wait, never interrupt!
+h.files[DELEGATE_JOBS .. "agy-9862f9/turn-2/result.json"] = { status = "completed" }
+h.tick()
+check("wake: does not interrupt working lead", #h.asked == 0 and reroutes["agy-9862f9:2"] ~= nil)
+
+-- Lead was handed off from pane 10 -> pane 20, and pane 20 is idle -> wakes pane 20 once!
+h.files[DELEGATE_MOVED .. "10.json"] = { pane = 10, to = 20 }
+h.agents = {
+	{ pane = 20, state = "idle", last_message = "standing by", command = "codex", model = "astra", cwd = "x" },
+}
+h.tick()
+check("wake: follows moved lead and wakes pane 20 once",
+	#h.asked == 1
+	and string.sub(h.asked[1], 1, 3) == "20:"
+	and string.find(h.asked[1], "agy-9862f9", 1, true) ~= nil
+	and string.find(h.asked[1], "claude-opus-5-6", 1, true) ~= nil
+	and reroutes["agy-9862f9:2"] == nil)
+h.tick()
+check("wake: never pings twice", #h.asked == 1)
+
+
+-- Clean parked panes button ----------------------------------------------------------------------
+
+start(false, USED_5H)
+h.panes = {
+	{ pane = 10, tab = 1, parked = false }, -- open tab: never close
+	{ pane = 20, parked = true },           -- parked working delegate: never close
+	{ pane = 30, parked = true },           -- parked idle handoff: close
+	{ pane = 40, parked = true },           -- parked dead shell (not in agents): close
+}
+h.agents = {
+	{ pane = 10, state = "idle", last_message = "ok", command = "claude", model = "opus", cwd = "x" },
+	{ pane = 20, state = "working", last_message = "building", command = "codex", model = "astra", cwd = "x" },
+	{ pane = 30, state = "idle", last_message = "old chat", command = "agy", model = "neon", cwd = "x" },
+}
+h.tick()
+check("parked_cleanable counts only non-working parked panes",
+	h.kv and h.kv.agents and h.kv.agents.parked_cleanable == 2)
+
+h.request({ op = "clean_parked" })
+h.tick()
+table.sort(h.closed)
+check("clean_parked closes idle/dead parked panes and keeps open tab + working parked pane",
+	#h.closed == 2 and h.closed[1] == 30 and h.closed[2] == 40)
+check("parked_cleanable drops to 0 after cleanup",
+	h.kv and h.kv.agents and h.kv.agents.parked_cleanable == 0)
+
+-- Superseded (parked / handed-off) lead chats & async route callback -----------------------------
+
+start(true, USED_5H)
+h.panes = {
+	{ pane = 10, tab = 1, parked = false }, -- active open lead
+	{ pane = 20, parked = true },           -- parked quota-limited old lead: must be hidden + never resumed
+	{ pane = 30, parked = true },           -- parked quota-limited delegate: must stay visible for reroute
+	{ pane = 40, parked = true },           -- parked working pane: must stay visible
+}
+h.files[DELEGATE_PANES .. "30.json"] = { delegate_id = "agy-del1" }
+h.agents = {
+	{ pane = 10, state = "idle", last_message = "Ready.", command = "claude", model = "opus", cwd = "x" },
+	{ pane = 20, state = "idle", last_message = CLAUDE_5H, command = "claude", model = "opus", cwd = "x" },
+	{ pane = 30, state = "idle", last_message = CLAUDE_5H, command = "claude", model = "opus", cwd = "x" },
+	{ pane = 40, state = "working", last_message = "Running.", command = "agy", model = "neon", cwd = "x" },
+}
+h.tick()
+local shown_ids = {}
+for _, item in h.kv.agents.list do shown_ids[item.pane] = true end
+check("superseded: parked idle lead is hidden from active list", not shown_ids[20])
+check("superseded: open lead stays visible", shown_ids[10] == true)
+check("superseded: parked limited delegate stays visible", shown_ids[30] == true)
+check("superseded: parked working pane stays visible", shown_ids[40] == true)
+check("superseded: parked_cleanable still counts hidden parked lead + idle delegate",
+	h.kv.agents.parked_cleanable == 2)
+h.run_until(at(23, 12, 43))
+check("superseded: parked limited lead is never auto-resumed", #h.asked == 0)
+
+-- Armed lead gets handed off (.state/moved/<old>.json -> live new pane): hidden & disarmed before parking.
+stopped()
+h.files[DELEGATE_MOVED .. "1.json"] = { pane = 1, to = 2, at = NOON }
+h.agents = {
+	{ pane = 1, state = "idle", last_message = CLAUDE_5H, command = "claude", model = "opus", cwd = "x" },
+	{ pane = 2, state = "working", last_message = "Taking over.", command = "codex", model = "astra", cwd = "x" },
+}
+h.tick()
+local ids_after_move = {}
+for _, item in h.kv.agents.list do ids_after_move[item.pane] = true end
+check("superseded: handed-off lead hidden immediately when target is live",
+	not ids_after_move[1] and ids_after_move[2] == true)
+check("superseded: armed resume cleared on handoff", schedule.items["1"] == nil)
+h.run_until(at(23, 12, 43))
+check("superseded: handed-off lead is never resumed at reset", #h.asked == 0)
+
+-- Counterfactual: unparked lead whose moved target is closed stays visible.
+h.agents = {
+	{ pane = 1, state = "idle", last_message = "Back in old tab.", command = "claude", model = "opus", cwd = "x" },
+}
+h.panes = { { pane = 1, tab = 1, parked = false } }
+h.tick()
+check("superseded: unparked lead reappears when target pane is closed",
+	#h.kv.agents.list == 1 and h.kv.agents.list[1].pane == 1)
+
+-- Async route_session callback completes AFTER tick(cx) destructed WindowCx: must not crash!
+start(false, USED_5H)
+h.defer_proc = true
+h.agent(1, "idle", CLAUDE_5H)
+h.request({ op = "route", pane = "1", target = "claude" })
+h.tick()
+check("async route: spawned process and deferred callback", #h.ran == 1 and #h.pending_procs == 1)
+-- Calling pending_procs here runs AFTER tick() dropped its cx; touching old cx throws!
+h.flush_procs()
+check("async route: callback queued toast without touching expired cx", #h.toasts == 0)
+h.tick()
+check("async route: next tick delivers completion toast",
+	#h.toasts == 1 and h.toasts[1].level == "success" and h.toasts[1].title == "Routed to Claude Code")
+
 if failures > 0 then
 	error("tests failed")
 end

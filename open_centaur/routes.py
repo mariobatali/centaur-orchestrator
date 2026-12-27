@@ -30,8 +30,13 @@ def parse_ref(ref: str) -> tuple[str, str]:
     return slot.strip(), effort.strip()
 
 
+def _is_retired(model: str, retired: set[str]) -> bool:
+    low = model.lower()
+    return low in retired or low.rsplit("/", 1)[-1] in retired
+
+
 def validate_routes(data: dict[str, Any]) -> None:
-    """Ensure slots, efforts, tasks, runtime bindings, and retired-model bans are consistent."""
+    """Ensure slots, efforts, tasks, runtime bindings, fallbacks, and retired-model bans are consistent."""
     slots = data.get("slots") or {}
     tasks = data.get("tasks") or {}
     retired = {str(m).lower() for m in data.get("retired") or ()}
@@ -43,12 +48,23 @@ def validate_routes(data: dict[str, Any]) -> None:
             if key in limits and not (isinstance(limits[key], (int, float)) and 0 < limits[key] <= 100):
                 raise ValueError(f"{scope} {key} must be a percentage from 1 to 100")
 
+    handoff = data.get("handoff")
+    if handoff is not None:
+        if not isinstance(handoff, dict):
+            raise ValueError("[handoff] must be a table")
+        order = handoff.get("order")
+        if not isinstance(order, list) or not order or not all(isinstance(x, str) and x.strip() for x in order):
+            raise ValueError("[handoff] order must be a non-empty list of strings")
+        for key in ("glimmer_model", "glimmer_effort"):
+            if key in handoff and (not isinstance(handoff[key], str) or not handoff[key].strip()):
+                raise ValueError(f"[handoff] {key} must be a non-empty string")
+
     t3_slots: list[str] = []
     for sid, spec in slots.items():
         model = str(spec.get("model", "")).strip()
         if not model:
             raise ValueError(f"Slot {sid!r} missing model")
-        if model.lower() in retired:
+        if _is_retired(model, retired):
             raise ValueError(f"Slot {sid!r} references retired model {model!r}")
         efforts = list(spec.get("efforts") or ())
         if not efforts:
@@ -56,6 +72,21 @@ def validate_routes(data: dict[str, Any]) -> None:
         default_eff = spec.get("default_effort")
         if default_eff and default_eff not in efforts:
             raise ValueError(f"Slot {sid!r} default_effort {default_eff!r} not in {efforts}")
+
+        fallbacks = spec.get("fallbacks")
+        if fallbacks is not None:
+            if not isinstance(fallbacks, list):
+                raise ValueError(f"Slot {sid!r} fallbacks must be a list")
+            for idx, fb in enumerate(fallbacks):
+                if not isinstance(fb, dict):
+                    raise ValueError(f"Slot {sid!r} fallback #{idx + 1} must be a table")
+                for field in ("provider", "subscription", "model"):
+                    if not str(fb.get(field, "")).strip():
+                        raise ValueError(f"Slot {sid!r} fallback #{idx + 1} missing {field}")
+                fb_model = str(fb["model"]).strip()
+                if _is_retired(fb_model, retired):
+                    raise ValueError(f"Slot {sid!r} fallback #{idx + 1} references retired model {fb_model!r}")
+
         t3_spec = spec.get("t3")
         if t3_spec is not None:
             t3_slots.append(sid)
@@ -67,7 +98,7 @@ def validate_routes(data: dict[str, Any]) -> None:
             if "service_tier_key" in t3_spec and not str(t3_spec["service_tier_key"]).strip():
                 raise ValueError(f"Slot {sid!r} t3 binding has empty service_tier_key")
             t3_model = str(t3_spec["model"]).strip()
-            if t3_model.lower() in retired:
+            if _is_retired(t3_model, retired):
                 raise ValueError(f"Slot {sid!r} t3 binding references retired model {t3_model!r}")
 
     if t3_slots and len(t3_slots) != len(slots):
@@ -99,8 +130,10 @@ def panel(data: dict[str, Any]) -> dict[str, Any]:
     models: dict[str, list[str]] = {}
     for spec in data["slots"].values():
         models.setdefault(str(spec["provider"]), []).append(str(spec["model"]))
+        for fb in spec.get("fallbacks") or ():
+            models.setdefault(str(fb["provider"]), []).append(str(fb["model"]))
     return {
-        "models": models,
+        "models": {k: list(dict.fromkeys(v)) for k, v in models.items()},
         "slots": {sid: f"{s['provider']}/{s['model']}" for sid, s in data["slots"].items()},
         "routes": {tid: list(t["chain"]) for tid, t in data["tasks"].items() if t.get("chain")},
     }

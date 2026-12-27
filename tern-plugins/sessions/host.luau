@@ -16,7 +16,7 @@ local RANK = { waiting_input = 1, limited = 2, working = 3, idle = 4, unknown = 
 local LABEL = { waiting_input = "Needs you", limited = "Out of quota", working = "Working", idle = "Done", unknown = "Agent" }
 local TONE = { waiting_input = "warning", limited = "error", working = "accent", idle = "muted", unknown = "muted" }
 local ICON = { waiting_input = "bell", limited = "clock", working = "play", idle = "check", unknown = "bot" }
-local PROVIDER_NAME = { codex = "Codex", claude = "Claude", antigravity = "Gemini" }
+local PROVIDER_NAME = { codex = "Codex", claude = "Claude", antigravity = "Gemini", stencil = "omp pass", omp = "OMP", opencode = "OpenCode" }
 
 local REQUESTS = tern.plugin.data .. "/requests"
 local QUOTA_FILE = tern.plugin.data .. "/../quota/kv.json"
@@ -296,6 +296,38 @@ local function read_quota()
 	return if okj and type(doc) == "table" then doc else nil
 end
 
+local function provider_worst(doc, id: string, now: number): (number?, string?, number?, string?)
+	if type(doc) ~= "table" then
+		return nil, nil, nil, nil
+	end
+	local entry = doc[id]
+	local windows = if type(entry) == "table" and type(entry.reading) == "table" then entry.reading.windows else nil
+	if type(windows) ~= "table" then
+		return nil, nil, nil, nil
+	end
+	local worst_used = -1
+	local worst_label = ""
+	local worst_reset: number? = nil
+	local worst_pill: string? = nil
+	for _, w in windows do
+		if type(w) == "table" and type(w.used) == "number" then
+			local lbl = tostring(w.label or "")
+			local skip = id == "antigravity" and string.find(lbl, "Claude/GPT", 1, true) ~= nil
+			local past = type(w.resets) == "number" and now >= w.resets
+			if not skip and not past and w.used > worst_used then
+				worst_used = w.used
+				worst_label = lbl
+				worst_reset = if type(w.resets) == "number" then w.resets else nil
+				worst_pill = if type(w.pill) == "string" and w.pill ~= "" then w.pill else nil
+			end
+		end
+	end
+	if worst_used < 0 then
+		return nil, nil, nil, nil
+	end
+	return worst_used, worst_label, worst_reset, worst_pill
+end
+
 local function quota_strip(doc)
 	if type(doc) ~= "table" then
 		return nil
@@ -303,37 +335,21 @@ local function quota_strip(doc)
 	local now = os.time()
 	local chips = {}
 	for _, spec in {
+		{ id = "stencil", name = "omp pass" },
 		{ id = "codex", name = "Codex" },
 		{ id = "claude", name = "Claude" },
 		{ id = "antigravity", name = "Gemini" },
+		{ id = "opencode", name = "OpenCode" },
 	} do
-		local entry = doc[spec.id]
-		local windows = if type(entry) == "table" and type(entry.reading) == "table" then entry.reading.windows else nil
-		if type(windows) == "table" then
-			local worst_used = -1
-			local worst_label = ""
-			local worst_reset: number? = nil
-			for _, w in windows do
-				if type(w) == "table" and type(w.used) == "number" then
-					local lbl = tostring(w.label or "")
-					local skip = spec.id == "antigravity" and string.find(lbl, "Claude/GPT", 1, true) ~= nil
-					local past = type(w.resets) == "number" and now >= w.resets
-					if not skip and not past and w.used > worst_used then
-						worst_used = w.used
-						worst_label = lbl
-						worst_reset = if type(w.resets) == "number" then w.resets else nil
-					end
-				end
+		local worst_used, worst_label, worst_reset, worst_pill = provider_worst(doc, spec.id, now)
+		if worst_used ~= nil then
+			local pct_i = math.floor(worst_used * 100 + 0.5)
+			local txt = if worst_pill then (spec.name .. " " .. worst_pill) else (spec.name .. " " .. (worst_label or "") .. " " .. tostring(pct_i) .. "%")
+			if not worst_pill and pct_i >= 95 and worst_reset then
+				txt = txt .. " · " .. when(worst_reset)
 			end
-			if worst_used >= 0 then
-				local pct_i = math.floor(worst_used * 100 + 0.5)
-				local txt = spec.name .. " " .. worst_label .. " " .. tostring(pct_i) .. "%"
-				if pct_i >= 95 and worst_reset then
-					txt = txt .. " · " .. when(worst_reset)
-				end
-				local tone = if pct_i >= 95 then "error" elseif pct_i >= 75 then "warning" else "neutral"
-				table.insert(chips, with(ui.badge(txt, tone), { key = "q-" .. spec.id, actions = { click = "usage=open" } }))
-			end
+			local tone = if pct_i >= 95 then "error" elseif pct_i >= 75 then "warning" else "neutral"
+			table.insert(chips, with(ui.badge(txt, tone), { key = "q-" .. spec.id, actions = { click = "usage=open" } }))
 		end
 	end
 	if #chips == 0 then
@@ -358,6 +374,7 @@ local function refresh(state)
 	local at = if type(snap) == "table" and type(snap.at) == "number" then snap.at else nil
 	state.stale = at == nil or (os.time() - at) > STALE_S
 	state.auto = type(snap) == "table" and snap.auto == true
+	state.parked_cleanable = if type(snap) == "table" and type(snap.parked_cleanable) == "number" then snap.parked_cleanable else 0
 	state.quota = read_quota() or state.quota
 
 	local agents = {}
@@ -367,8 +384,11 @@ local function refresh(state)
 			local pane = if type(a) == "table" then a.pane else nil
 			local info = if pane ~= nil then panes[pane] else nil
 			if info and pane ~= state.cx.pane and not seen[pane] then
-				seen[pane] = true
 				local st = if a.limited == true then "limited" elseif RANK[a.state] then a.state else "unknown"
+				if a.parked == true and a.is_delegate ~= true and st ~= "working" then
+					continue
+				end
+				seen[pane] = true
 				local prev = state.since[pane]
 				if not prev or prev.state ~= st then
 					state.since[pane] = { state = st, t = os.time() }
@@ -382,6 +402,8 @@ local function refresh(state)
 					cwd = a.cwd or info.cwd,
 					since = state.since[pane].t,
 					provider = a.provider,
+					is_delegate = a.is_delegate == true,
+					parked = a.parked == true,
 					reset = if type(a.reset) == "number" then a.reset else nil,
 					resume_at = if type(a.resume_at) == "number" then a.resume_at else nil,
 					resume_estimated = a.resume_estimated == true,
@@ -468,21 +490,78 @@ local function chip(label: string, act: string, tone: string, key: string)
 	return with(ui.badge(label, tone), { actions = { click = act }, key = key })
 end
 
+local ROUTE_TARGETS = {
+	{ id = "stencil", label = "Route to omp pass", quota_id = "stencil", provider = "stencil" },
+	{ id = "opencode", label = "Route to OpenCode", quota_id = "opencode", provider = "opencode" },
+	{ id = "claude", label = "Route to Claude Code", quota_id = "claude", provider = "claude" },
+	{ id = "codex", label = "Route to Codex", quota_id = "codex", provider = "codex" },
+	{ id = "agy", label = "Route to agy", quota_id = "antigravity", provider = "antigravity" },
+}
+local ROUTE_LABELS = {
+	stencil = "omp pass",
+	opencode = "OpenCode",
+	claude = "Claude Code",
+	codex = "Codex",
+	agy = "agy",
+}
+
+local function route_chips(a, quota_doc)
+	local p = tostring(a.pane)
+	local now = os.time()
+	local out = {}
+	for _, t in ROUTE_TARGETS do
+		if a.provider ~= t.provider then
+			local used = provider_worst(quota_doc, t.quota_id, now)
+			-- Skip targets currently at 100% exhausted; still allow routing if quota is unknown or <99.5%.
+			if used == nil or used < 0.995 then
+				local tone = if used ~= nil and used >= 0.95 then "warning" else "neutral"
+				table.insert(out, chip(t.label, "route=" .. p .. ":" .. t.id, tone, "rt-" .. t.id))
+			end
+		end
+	end
+	return out
+end
+
+local function is_failed_delegate(a): boolean
+	return a.is_delegate == true and type(a.last) == "string" and string.find(a.last, "✗", 1, true) ~= nil
+end
+
 -- Action row underneath a session card (sibling so tapping buttons never jumps).
--- Only shown for sessions stopped early due to quota (or already scheduled), never for normal finished/waiting chats.
-local function action_row(a)
+-- Working (in-flight) sessions are never eligible. Quota-limited sessions and failed delegates show
+-- Route-to buttons immediately; idle/waiting lead chats show a compact "Route ›" expander.
+local function action_row(a, state)
+	if a.state == "working" then
+		return nil
+	end
 	local p = tostring(a.pane)
 	local kids = {}
+	local show_routes_inline = false
 	if a.resume_at then
 		local est = if a.resume_estimated then "~" else ""
 		local eta = span(a.resume_at - os.time())
 		table.insert(kids, with(ui.text(ui.span("⏰ resumes " .. est .. when(a.resume_at) .. " (" .. eta .. ")", "accent")), { key = "when" }))
 		table.insert(kids, chip("Resume now", "now=" .. p, "neutral", "now"))
 		table.insert(kids, chip("Cancel", "cancel=" .. p, "neutral", "cancel"))
+		show_routes_inline = true
 	elseif a.state == "limited" then
 		table.insert(kids, chip("Resume at reset", "arm=" .. p, "accent", "arm"))
 		table.insert(kids, chip("Resume now", "now=" .. p, "neutral", "now"))
+		show_routes_inline = true
+	elseif is_failed_delegate(a) then
+		show_routes_inline = true
+	elseif not a.is_delegate and (a.state == "waiting_input" or a.state == "idle") then
+		local open = state.route_open and state.route_open[p] == true
+		table.insert(kids, chip(if open then "Route ▾" else "Route ›", "route_toggle=" .. p, "neutral", "rt-toggle"))
+		show_routes_inline = open
 	else
+		return nil
+	end
+	if show_routes_inline then
+		for _, c in route_chips(a, state.quota) do
+			table.insert(kids, c)
+		end
+	end
+	if #kids == 0 then
 		return nil
 	end
 	return with(ui.row(kids), { key = "r" .. p, role = "session-actions" })
@@ -496,6 +575,9 @@ local function card_for(a, stale)
 	local repo = repo_name(a.cwd)
 	if repo then
 		table.insert(meta_parts, repo)
+	end
+	if a.parked then
+		table.insert(meta_parts, "parked")
 	end
 	if stale then
 		table.insert(meta_parts, "last seen " .. LABEL[a.state])
@@ -582,7 +664,7 @@ local function view(state)
 	for _, a in state.agents do
 		table.insert(kids, card_for(a, state.stale))
 		if not state.stale then
-			local row = action_row(a)
+			local row = action_row(a, state)
 			if row then
 				table.insert(kids, row)
 			end
@@ -600,6 +682,17 @@ local function view(state)
 				"auto"
 			)
 		)
+		if (state.parked_cleanable or 0) > 0 then
+			table.insert(
+				footer,
+				chip(
+					"Clean parked (" .. tostring(state.parked_cleanable) .. ")",
+					"clean_parked=all",
+					"neutral",
+					"clean-parked"
+				)
+			)
+		end
 		if c.armed > 0 then
 			table.insert(footer, with(ui.badge("⏰ " .. tostring(c.armed) .. " scheduled", "accent"), { key = "armed-count" }))
 		end
@@ -615,7 +708,7 @@ tern.block.define("inbox", {
 		if previous and previous.timer then
 			previous.timer:cancel()
 		end
-		local state = { cx = cx, agents = {}, since = {}, quota = read_quota(), stale = false, auto = false, timer = nil }
+		local state = { cx = cx, agents = {}, since = {}, route_open = {}, quota = read_quota(), stale = false, auto = false, timer = nil }
 		running[cx.pane] = state
 		refresh(state)
 		poll(state)
@@ -680,6 +773,23 @@ tern.block.define("inbox", {
 		elseif ev.act == "arm30" then
 			request(cx, { op = "arm_in", pane = ev.value, seconds = 1800 })
 			cx:toast("info", "Scheduled continue in 30m")
+		elseif ev.act == "route_toggle" then
+			state.route_open = state.route_open or {}
+			state.route_open[ev.value] = not state.route_open[ev.value]
+			cx:render()
+		elseif ev.act == "route" then
+			local pane_id, target = string.match(ev.value, "^([^:]+):([%w_%-]+)$")
+			if pane_id and target and ROUTE_LABELS[target] then
+				if state.route_open then
+					state.route_open[pane_id] = nil
+				end
+				request(cx, { op = "route", pane = pane_id, target = target })
+				cx:toast("info", "Routing to " .. ROUTE_LABELS[target] .. "…")
+				cx:render()
+			end
+		elseif ev.act == "clean_parked" then
+			request(cx, { op = "clean_parked" })
+			cx:toast("info", "Cleaning idle parked panes…")
 		elseif ev.act == "auto" then
 			local turning_on = ev.value == "1"
 			request(cx, { op = "auto", on = turning_on })

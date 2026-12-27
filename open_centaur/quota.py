@@ -1,8 +1,9 @@
 """Live provider quota for routing, read from the probe a profile names in machine.json.
 
-The probe prints one JSON object keyed by the provider names in core/routes.toml:
+The probe prints one JSON object keyed by the provider/subscription names in core/routes.toml:
     {"claude": {"available": true, "session_used": 48.0, "week_used": 4.0, "problem": null}, ...}
 `session_used` / `week_used` are percentages of the short and weekly windows, or null when unknown.
+Prepaid budgets (e.g. OpenCode) may also include numeric `budget` and `spent`.
 An optional `reason` says why a provider is out: "ok", "exhausted", "no_login" or "probe_failed".
 A missing, slow or broken probe never blocks routing: callers get None and route without quota.
 """
@@ -40,6 +41,16 @@ def _percent(value: Any) -> float | None:
     return number if math.isfinite(number) and 0 <= number <= 100 else None
 
 
+def _money(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) and number >= 0 else None
+
+
 def run_probe(command: list[str], cwd: Path, timeout: float) -> str | None:
     """The probe's stdout, or None if it fails. The timeout covers everything the probe started.
 
@@ -74,13 +85,19 @@ def _clean(data: Any) -> dict[str, dict[str, Any]] | None:
         if not isinstance(reading, dict):
             continue
         used = {key: _percent(reading.get(key)) for key in ("session_used", "week_used")}
-        out[str(provider)] = {
+        entry: dict[str, Any] = {
             "available": reading.get("available") is not False,
             "problem": str(reading["problem"]) if reading.get("problem") else None,
             **used,
         }
         if isinstance(reading.get("reason"), str):
-            out[str(provider)]["reason"] = reading["reason"]
+            entry["reason"] = reading["reason"]
+        budget, spent = _money(reading.get("budget")), _money(reading.get("spent"))
+        if budget is not None and budget > 0:
+            entry["budget"] = budget
+            if spent is not None:
+                entry["spent"] = spent
+        out[str(provider)] = entry
     return out or None
 
 
@@ -128,6 +145,9 @@ def over_limit(reading: dict[str, Any], limits: dict[str, float]) -> str | None:
     """Why this provider should be skipped under these limits, or None when it has room."""
     if not reading["available"]:
         return reading["problem"] or "unavailable"
+    budget, spent = reading.get("budget"), reading.get("spent")
+    if budget is not None and spent is not None and spent >= budget:
+        return f"budget ${spent:.2f}/${budget:g} spent"
     for key, label in (("session", "5h"), ("week", "7d")):
         used, limit = reading.get(f"{key}_used"), limits.get(f"{key}_max")
         if used is not None and limit is not None and used >= limit:
@@ -136,12 +156,17 @@ def over_limit(reading: dict[str, Any], limits: dict[str, float]) -> str | None:
 
 
 def describe(quota: dict[str, dict[str, Any]]) -> str:
-    """One line: `claude 5h 48% 7d 4% | codex 5h 0% 7d 62%`."""
+    """One line: `claude 5h 48% 7d 4% | codex 5h 0% 7d 62% | opencode $6.47/$50`."""
     def pct(value: float | None) -> str:
         return "?" if value is None else f"{value:g}%"
 
-    return " | ".join(
-        f"{name} 5h {pct(r['session_used'])} 7d {pct(r['week_used'])}" if r["available"]
-        else f"{name} out ({r['problem'] or 'unavailable'})"
-        for name, r in quota.items()
-    )
+    def fmt(name: str, r: dict[str, Any]) -> str:
+        if not r["available"]:
+            return f"{name} out ({r['problem'] or 'unavailable'})"
+        if r.get("session_used") is None and r.get("week_used") is None and r.get("budget") is not None:
+            spent = r.get("spent")
+            spent_s = f"${spent:.2f}" if spent is not None else "?"
+            return f"{name} {spent_s}/${r['budget']:g}"
+        return f"{name} 5h {pct(r['session_used'])} 7d {pct(r['week_used'])}"
+
+    return " | ".join(fmt(name, r) for name, r in quota.items())

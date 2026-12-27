@@ -10,7 +10,7 @@ const here = fileURLToPath(new URL(".", import.meta.url));
 const read = (name) => readFileSync(join(here, name), "utf8").replace(/\r\n/g, "\n");
 
 const harness = String.raw`
-local h = { now = 0, files = {}, asked = {}, agents = {}, timers = {}, handlers = {}, seq = 0 }
+local h = { now = 0, files = {}, asked = {}, ran = {}, closed = {}, toasts = {}, pending_procs = {}, defer_proc = false, agents = {}, timers = {}, handlers = {}, seq = 0 }
 -- Tern's os works in local time. The luau runner reads tables as UTC, so shift it here.
 local real_os = os
 local os = {
@@ -24,30 +24,49 @@ local function copy(v)
 	for k, x in v do out[k] = copy(x) end
 	return out
 end
-local cx = {
-	agents = {
-		list = function() if h.list_fails then error("busy") end return h.agents end,
-		ask = function(_, pane, text) table.insert(h.asked, pane .. ":" .. text) end,
-	},
-	notify = function() return true end,
-	toast = function() end,
-	session = {
-		tabs = function() return h.tabs or {} end,
-		panes = function() return h.panes or {} end,
-	},
-	layout = {
-		name_tab = function(_, id, name)
-			for _, t in h.tabs do if t.id == id then t.name = name end end
-		end,
-		order_tab = function(_, id, position)
-			h.moves += 1
-			local from
-			for i, t in h.tabs do if t.id == id then from = i end end
-			table.insert(h.tabs, position, table.remove(h.tabs, from))
-			for i, t in h.tabs do t.position = i end
-		end,
-	},
-}
+-- Tern passes a scoped WindowCx userdata to each hook and destructs it when the hook returns.
+local function make_cx()
+	local alive = true
+	local function check_alive()
+		if not alive then error("userdata has been destructed") end
+	end
+	local cx = {
+		agents = {
+			list = function() check_alive(); if h.list_fails then error("busy") end return h.agents end,
+			ask = function(_, pane, text) check_alive(); table.insert(h.asked, pane .. ":" .. text) end,
+		},
+		notify = function() check_alive(); return true end,
+		toast = function(_, level, title, body) check_alive(); table.insert(h.toasts, { level = level, title = title, body = body }) end,
+		session = {
+			tabs = function() check_alive(); return h.tabs or {} end,
+			panes = function() check_alive(); return h.panes or {} end,
+		},
+		layout = {
+			name_tab = function(_, id, name)
+				check_alive()
+				for _, t in h.tabs do if t.id == id then t.name = name end end
+			end,
+			close = function(_, pid)
+				check_alive()
+				table.insert(h.closed, pid)
+				if h.panes then
+					local kept = {}
+					for _, p in h.panes do if p.pane ~= pid then table.insert(kept, p) end end
+					h.panes = kept
+				end
+			end,
+			order_tab = function(_, id, position)
+				check_alive()
+				h.moves += 1
+				local from
+				for i, t in h.tabs do if t.id == id then from = i end end
+				table.insert(h.tabs, position, table.remove(h.tabs, from))
+				for i, t in h.tabs do t.position = i end
+			end,
+		},
+	}
+	return cx, function() alive = false end
+end
 local tern = {
 	plugin = { data = "data", dir = "C:\\work\\centaur\\tern-plugins\\sessions" },
 	json = { encode = copy, decode = copy },
@@ -69,23 +88,48 @@ local tern = {
 	timer = function(_, f) h.next = f end,
 	on = function() end,
 	command = function() end,
+	process = {
+		run = function(argv, _opts, cb)
+			table.insert(h.ran, copy(argv))
+			if cb then
+				local res = { status = 0, stdout = h.route_reply or { ok = true, summary = "routed" }, stderr = "" }
+				if h.defer_proc then
+					table.insert(h.pending_procs, function() cb(res) end)
+				else
+					cb(res)
+				end
+			end
+		end,
+	},
 }
 function h.request(req) h.seq += 1; h.files["data/requests/" .. h.seq .. ".json"] = req end
 function h.agent(pane, state, text)
 	h.agents = { { pane = pane, state = state, last_message = text, command = "claude", model = "opus", cwd = "x" } }
 end
-function h.tick() h.now += 1; h.next(cx) end
+function h.flush_procs()
+	local list = h.pending_procs
+	h.pending_procs = {}
+	for _, fn in list do fn() end
+end
+function h.tick()
+	h.now += 1
+	local tcx, drop = make_cx()
+	h.next(tcx)
+	drop()
+end
 function h.run_until(t)
 	while h.now < t do
 		h.now = math.min(t, h.now + 20)
-		h.next(cx)
+		local tcx, drop = make_cx()
+		h.next(tcx)
+		drop()
 	end
 end
 function h.reload(schedule, load)
 	schedule.auto, schedule.items, schedule.handled = false, {}, {}
 	load()
 end
-function h.reset(now) h.now = now; h.files = {}; h.asked = {}; h.agents = {} end
+function h.reset(now) h.now = now; h.files = {}; h.asked = {}; h.ran = {}; h.closed = {}; h.toasts = {}; h.pending_procs = {}; h.defer_proc = false; h.panes = {}; h.route_reply = nil; h.agents = {} end
 `;
 
 // December 2026 in this machine's time zone, from node rather than Luau.

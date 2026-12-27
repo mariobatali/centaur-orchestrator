@@ -597,6 +597,7 @@ def spawn(
     label: str | None = None,
     compact: bool = False,
     notes: str = "off",
+    rerouted_from: str | None = None,
 ) -> str:
     p = providers.get(provider)
     if notes not in teamnotes.MODES:
@@ -636,6 +637,7 @@ def spawn(
             "repo": gitinfo.repo_key(folder),
             "pane": None,
             "created_at": time.time(),
+            **({"rerouted_from": rerouted_from} if rerouted_from else {}),
         }
         known = recall.lines(prompt, folder) if notes == "share" else ""  # may take seconds: not under the lock
         with _state_lock():
@@ -671,6 +673,49 @@ def send(delegate_id: str, prompt: str) -> None:
     if turn is not None:
         _launch_worker(job, turn)
 
+def reroute_delegate(
+    delegate_id: str,
+    provider: str,
+    model: str,
+    prompt: str,
+    *,
+    rerouted_from: str | None = None,
+) -> dict[str, Any]:
+    """Start the next turn of an inactive delegate on a different provider/subscription in the same worktree."""
+    p = providers.get(provider)
+    with _state_lock():
+        job_dir = _job_dir(delegate_id)
+        job = read_json(job_dir / "job.json")
+        state = status(delegate_id)
+        if state["status"] in ACTIVE:
+            raise DelegateError(
+                f"{delegate_id} is still {state['status']}; wait for it or stop it before routing"
+            )
+        providers.check_options(p, model, job.get("effort"), job["access"])
+        exe = providers.find_exe(p)
+        old_provider, old_model, old_pane = job["provider"], job.get("model"), job.get("pane")
+        old_sub = rerouted_from or panel.subscription_for(old_provider, old_model)
+        # Tell any idle worker from the previous provider to exit so the new tab opens cleanly.
+        if _worker_alive(job_dir):
+            (job_dir / "shutdown").touch()
+        job.setdefault("original_provider", old_provider)
+        job.setdefault("original_model", old_model)
+        job["provider"] = provider
+        job["model"] = model
+        job["rerouted_from"] = old_sub
+        write_json(job_dir / "job.json", job)
+        last = read_record(_turns(job_dir)[-1] / "spec.json").get("started_at", time.time())
+        turn = _start_turn(
+            job, exe, prompt, number=state["turn"] + 1, resume=None, since=last, force_new_worker=True
+        )
+    if turn is not None:
+        _launch_worker(job, turn)
+        if isinstance(old_pane, int) and old_pane != job.get("pane"):
+            with suppress(DelegateError):
+                tern.close(old_pane)
+            remove_pane_record(old_pane, delegate_id)
+    return status(delegate_id)
+
 
 def _start_turn(
     job: dict[str, Any],
@@ -680,14 +725,17 @@ def _start_turn(
     resume: str | None,
     since: float = 0.0,
     known: str = "",
+    force_new_worker: bool = False,
 ) -> Path | None:
     """Publish a turn under the state lock. Return its path if a new tab is needed."""
     if not prompt.strip():
         raise DelegateError("the prompt is empty")
+    job_dir = state_home() / "jobs" / job["id"]
     session = resume
-    if session is None and job["provider"] == "claude":
-        # Chosen up front so a Claude turn that is stopped halfway can still be resumed.
+    if session is None and job["provider"] in ("claude", "omp"):
+        # Chosen up front so a turn that is stopped halfway can still be resumed.
         session = str(uuid.uuid4())
+    session_dir = str(job_dir / "omp-sessions") if job["provider"] == "omp" else None
     build = functools.partial(
         providers.build_command,
         job["provider"],
@@ -698,6 +746,7 @@ def _start_turn(
         access=job["access"],
         resume=resume,
         new_session_id=session,
+        session_dir=session_dir,
         in_git=job["git"] is not None,
     )
     mode = job.get("notes", "off")  # jobs from before there were notes
@@ -709,7 +758,6 @@ def _start_turn(
     except DelegateError:  # agy's brief has to fit on a command line: the lead's own words come first
         argv, stdin = build(prompt=prompt)
         shared, known = 0, ""
-    job_dir = state_home() / "jobs" / job["id"]
     if number == 1:
         job_dir.mkdir()
     turn = job_dir / f"turn-{number}"
@@ -718,7 +766,7 @@ def _start_turn(
     except FileExistsError:
         raise DelegateError(f"another chat just sent {job['id']} a prompt") from None
     (turn / "prompt.md").write_text(prompt, encoding="utf-8", newline="")
-    reuse = number > 1 and _worker_alive(job_dir)
+    reuse = (not force_new_worker) and number > 1 and _worker_alive(job_dir)
     if not reuse:
         # Revoke the old generation before making the spec visible.
         (job_dir / "worker.json").unlink(missing_ok=True)
@@ -870,6 +918,8 @@ def status(delegate_id: str, full: bool = True) -> dict[str, Any]:
             if found := providers.parse_output(job["provider"], seen, 1)["session_id"]:
                 out["session_id"] = found
                 break
+    if job.get("rerouted_from"):
+        out["rerouted_from"] = job["rerouted_from"]
     if job["worktree"]:
         out["worktree"] = {k: job["worktree"][k] for k in ("path", "branch")}
         if job["worktree"]["uncommitted_left_behind"]:
@@ -880,7 +930,7 @@ def status(delegate_id: str, full: bool = True) -> dict[str, Any]:
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT] + f"\n… cut at {MAX_TEXT} characters; the rest is in result.json"
     out["text"] = text
-    for key in ("error", "rescued", "denied", "changes", "usage", "stderr"):
+    for key in ("error", "rescued", "rerouted", "handoff_file", "denied", "changes", "usage", "stderr"):
         if result.get(key):
             out[key] = result[key]
     out["files"] = str(turn)

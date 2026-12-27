@@ -127,9 +127,17 @@ def load_fallbacks(path: Path | None = None) -> dict[str, tuple[dict[str, str], 
 
 def load_handoff(path: Path | None = None) -> dict[str, Any]:
     """Handoff writer order and local Glimmer fallback settings."""
-    raw = _load_doc(path).get("handoff")
+    return _writer_config(_load_doc(path).get("handoff"), DEFAULT_HANDOFF)
+
+
+def load_tab_renamer(path: Path | None = None) -> dict[str, Any]:
+    defaults = {**load_handoff(path), "order": ("subscriptions", "glimmer"), "glimmer_effort": "high"}
+    return _writer_config(_load_doc(path).get("tab_renamer"), defaults)
+
+
+def _writer_config(raw: Any, defaults: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw, dict):
-        return dict(DEFAULT_HANDOFF)
+        return dict(defaults)
     order = raw.get("order")
     parsed_order = (
         tuple(str(x).strip() for x in order if isinstance(x, str) and x.strip())
@@ -138,12 +146,12 @@ def load_handoff(path: Path | None = None) -> dict[str, Any]:
     )
     slots = raw.get("subscription_slots")
     return {
-        "order": parsed_order or DEFAULT_HANDOFF["order"],
+        "order": parsed_order or defaults["order"],
         "subscription_slots": tuple(str(x) for x in slots)
         if isinstance(slots, list)
-        else DEFAULT_HANDOFF["subscription_slots"],
-        "glimmer_model": str(raw.get("glimmer_model") or DEFAULT_HANDOFF["glimmer_model"]),
-        "glimmer_effort": str(raw.get("glimmer_effort") or DEFAULT_HANDOFF["glimmer_effort"]),
+        else defaults["subscription_slots"],
+        "glimmer_model": str(raw.get("glimmer_model") or defaults["glimmer_model"]),
+        "glimmer_effort": str(raw.get("glimmer_effort") or defaults["glimmer_effort"]),
     }
 
 
@@ -184,6 +192,7 @@ def load_confirm_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]
 SLOTS = load_slots()
 FALLBACKS = load_fallbacks()
 HANDOFF = load_handoff()
+TAB_RENAMER = load_tab_renamer()
 OVERFLOW = load_overflow()
 CONFIRM_EFFORTS = load_confirm_efforts()
 

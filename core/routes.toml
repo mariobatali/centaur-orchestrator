@@ -34,6 +34,12 @@ subscription_slots = ["helium", "astra", "sonnet"]
 glimmer_model = "llama.cpp/muse-glimmer-30b"
 glimmer_effort = "medium"
 
+# Who renames Tern tabs from Session Manager: the 3 main subscriptions (most quota left first),
+# falling straight back to local Glimmer at high thinking ($0) — never OpenCode or the omp pass.
+[tab_renamer]
+order = ["subscriptions", "glimmer"]
+glimmer_effort = "high"
+
 # `confirm_efforts` need the owner's approval first: `centaur route` answers CONFIRM, and Tern's
 # `delegate_spawn` refuses them without `confirm_effort=true`.
 [slots.neon]

@@ -376,6 +376,7 @@ local function refresh(state)
 		snap = nil
 	end
 	local at = if type(snap) == "table" and type(snap.at) == "number" then snap.at else nil
+	state.renaming_tabs = type(snap) == "table" and snap.renaming_tabs == true
 	state.stale = at == nil or (os.time() - at) > STALE_S
 	state.auto = type(snap) == "table" and snap.auto == true
 	state.parked_cleanable = if type(snap) == "table" and type(snap.parked_cleanable) == "number" then snap.parked_cleanable else 0
@@ -727,6 +728,10 @@ local function view(state)
 				"auto"
 			)
 		)
+		table.insert(footer, chip(
+			if state.renaming_tabs then "Renaming tabs…" else "Rename tabs",
+			"rename_tabs=all", if state.renaming_tabs then "accent" else "neutral", "rename-tabs"
+		))
 		if (state.parked_cleanable or 0) > 0 then
 			table.insert(
 				footer,
@@ -831,6 +836,13 @@ tern.block.define("inbox", {
 				request(cx, { op = "route", pane = pane_id, target = target })
 				cx:toast("info", "Routing to " .. ROUTE_LABELS[target] .. "…")
 				cx:render()
+			end
+		elseif ev.act == "rename_tabs" then
+			if state.renaming_tabs then
+				cx:toast("info", "Already renaming tabs…")
+			else
+				request(cx, { op = "rename_tabs" })
+				cx:toast("info", "Renaming agent tabs…")
 			end
 		elseif ev.act == "clean_parked" then
 			request(cx, { op = "clean_parked" })

@@ -4,6 +4,11 @@ A **Session Manager** inside Tern (desktop and phone) for live agents,
 context/token usage, and scheduling or auto-continuing sessions that run out of
 quota mid-turn.
 
+Choose **Rename tabs** in the footer or **Session Manager: Rename all agent tabs**
+in the command palette. A subscription model (or local Glimmer) uses recent chat
+and delegate context to name live, single-pane agent tabs by project and task.
+Split tabs, parked panes and delegate tabs keep their names.
+
 ## What it shows
 - **Live Quota Strip** at the top: Claude, Codex, and Gemini 5h/7d usage and
   reset times read from the Usage Limits plugin (`../limits`), with

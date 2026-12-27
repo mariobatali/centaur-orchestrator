@@ -417,6 +417,7 @@ def _run_omp_writer(
     cwd: str,
     *,
     timeout_s: float = HANDOFF_TIMEOUT_S,
+    system_prompt: str = _WRITER_SYSTEM_PROMPT,
 ) -> str | None:
     argv = [
         *exe,
@@ -431,7 +432,7 @@ def _run_omp_writer(
         "--no-context-files",
         "--no-title",
         "--system-prompt",
-        _WRITER_SYSTEM_PROMPT,
+        system_prompt,
         "--model",
         model,
         "--thinking",
@@ -458,13 +459,13 @@ def _run_omp_writer(
     return None
 
 
-def subscription_writers(skip: set[str]) -> list[tuple[str, str]]:
+def subscription_writers(skip: set[str], *, slots: tuple[str, ...] | None = None) -> list[tuple[str, str]]:
     """`(provider, model)` for each subscription that can write a note, most quota left first."""
     from . import server  # server imports this module
 
     report = server.quota_report()
     found: list[tuple[float, str, str]] = []
-    for name in panel.HANDOFF.get("subscription_slots") or ():
+    for name in slots or panel.HANDOFF.get("subscription_slots") or ():
         spec = panel.SLOTS.get(name)
         if not spec or spec["provider"] in skip:
             continue
@@ -476,19 +477,21 @@ def subscription_writers(skip: set[str]) -> list[tuple[str, str]]:
 
 
 def _run_subscription_writer(
-    provider: str, model: str, context: str, cwd: str, *, timeout_s: float = HANDOFF_TIMEOUT_S
+    provider: str, model: str, context: str, cwd: str, *, timeout_s: float = HANDOFF_TIMEOUT_S,
+    system_prompt: str = _WRITER_SYSTEM_PROMPT, instructions: str = _HANDOFF_INSTRUCTIONS,
+    effort: str = "medium",
 ) -> str | None:
     from .jobs import WORKER_FLAG
 
     if provider == "agy":
         context = _clip(context, AGY_CONTEXT_CHARS)
     # The first words also keep the note's own session out of `centaur chats`.
-    prompt = f"You are a delegate. {_WRITER_SYSTEM_PROMPT}\n\n{_HANDOFF_INSTRUCTIONS}\n\n---\n\n{context}"
+    prompt = f"You are a delegate. {system_prompt}\n\n{instructions}\n\n---\n\n{context}"
     where = cwd if Path(cwd).is_dir() else str(Path.cwd())
     try:
         exe = providers.find_exe(providers.get(provider))
         argv, stdin = providers.build_command(
-            provider, exe, prompt, where, model=model, effort="medium", access="read", in_git=False
+            provider, exe, prompt, where, model=model, effort=effort, access="read", in_git=False
         )
         if provider == "claude":
             argv.append("--no-session-persistence")

@@ -48,16 +48,26 @@ def validate_routes(data: dict[str, Any]) -> None:
             if key in limits and not (isinstance(limits[key], (int, float)) and 0 < limits[key] <= 100):
                 raise ValueError(f"{scope} {key} must be a percentage from 1 to 100")
 
-    handoff = data.get("handoff")
-    if handoff is not None:
+    for section in ("handoff", "tab_renamer"):
+        if section not in data:
+            continue
+        handoff = data[section]
         if not isinstance(handoff, dict):
-            raise ValueError("[handoff] must be a table")
+            raise ValueError(f"[{section}] must be a table")
         order = handoff.get("order")
         if not isinstance(order, list) or not order or not all(isinstance(x, str) and x.strip() for x in order):
-            raise ValueError("[handoff] order must be a non-empty list of strings")
+            raise ValueError(f"[{section}] order must be a non-empty list of strings")
+        if section == "tab_renamer" and set(order) - {"subscriptions", "glimmer"}:
+            raise ValueError("[tab_renamer] only supports subscriptions and glimmer")
+        if "subscription_slots" in handoff:
+            names = handoff["subscription_slots"]
+            if not isinstance(names, list) or not names or any(
+                not isinstance(name, str) or name not in slots for name in names
+            ):
+                raise ValueError(f"[{section}] subscription_slots must list known slots")
         for key in ("glimmer_model", "glimmer_effort"):
             if key in handoff and (not isinstance(handoff[key], str) or not handoff[key].strip()):
-                raise ValueError(f"[handoff] {key} must be a non-empty string")
+                raise ValueError(f"[{section}] {key} must be a non-empty string")
 
     t3_slots: list[str] = []
     for sid, spec in slots.items():

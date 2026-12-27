@@ -130,6 +130,13 @@ def find_blocks(marker: str) -> list[int]:
     return found
 
 
+def inspect() -> dict[str, Any]:
+    doc = json.loads(_tern("inspect", "--json"))
+    if not isinstance(doc, dict):
+        raise ValueError("Invalid Tern snapshot")
+    return doc
+
+
 def pane_info(block: int) -> dict[str, Any] | None:
     """Combine layout metadata with the process details of a live or parked pane."""
     try:

@@ -898,6 +898,20 @@ def cmd_reroute(args: argparse.Namespace) -> int:
 # -- entrypoint --------------------------------------------------------------------------
 
 
+def cmd_rename_tabs(args: argparse.Namespace) -> int:
+    from .tab_renamer import rename_tabs
+
+    result = rename_tabs(context_file=args.context_file, dry_run=args.dry_run)
+    if args.json:
+        print(json.dumps(result))
+    else:
+        for change in result.get("renamed", []):
+            line = f"{change['pane']}  {change['name']}"
+            print(line.encode(sys.stdout.encoding or "utf-8", "replace").decode(sys.stdout.encoding or "utf-8"))
+        print(_ascii(result.get("summary") or result["error"]))
+    return 0 if result["ok"] else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="tern-orch",
@@ -948,6 +962,12 @@ def build_parser() -> argparse.ArgumentParser:
     p_prune.add_argument("--dry-run", action="store_true", help="Report what would be removed")
     p_prune.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     p_prune.set_defaults(func=cmd_prune)
+
+    rename = sub.add_parser("rename-tabs", help="Name live agent tabs from their current work")
+    rename.add_argument("--context-file", type=Path)
+    rename.add_argument("--dry-run", action="store_true")
+    rename.add_argument("--json", action="store_true")
+    rename.set_defaults(func=cmd_rename_tabs)
 
     p_rr = sub.add_parser(
         "reroute",

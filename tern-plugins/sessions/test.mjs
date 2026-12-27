@@ -32,6 +32,11 @@ local function make_cx()
 	end
 	local cx = {
 		agents = {
+			transcript = function(_, pane, opts)
+				check_alive()
+				h.last_count = opts.last
+				return h.messages or {}
+			end,
 			list = function() check_alive(); if h.list_fails then error("busy") end return h.agents end,
 			ask = function(_, pane, text) check_alive(); table.insert(h.asked, pane .. ":" .. text) end,
 		},
@@ -87,7 +92,7 @@ local tern = {
 	kv = { set = function(k, v) h.kv = h.kv or {}; h.kv[k] = copy(v) end },
 	timer = function(_, f) h.next = f end,
 	on = function() end,
-	command = function() end,
+	command = function(spec) h.handlers[spec.id] = spec end,
 	process = {
 		run = function(argv, _opts, cb)
 			table.insert(h.ran, copy(argv))
@@ -160,7 +165,7 @@ h.panes = {
 	{ pane = 5, is_delegate = true, parent_pane = 1, state = "waiting_input" },
 }
 h.kv.agents = { at = h.now, list = h.panes }
-local cx = { pane = 100 }
+local cx = { pane = 100, toast = function(_, _, msg) h.toast = msg end }
 local state = h.host.init(cx)
 local rows = h.host.view(state).main.kids[1].kids
 local byKey = {}
@@ -171,6 +176,19 @@ for i, row in rows do
 		assert(rows[i-1].p.key == "a1" or rows[i-1].p.key == "r1")
 	end
 end
+local rename = byKey.footer.kids[2]
+assert(rename.p.key == "rename-tabs" and rename.label == "Rename tabs" and rename.p.actions.click == "rename_tabs=all")
+local event = { ev = "action", act = "rename_tabs", value = "all" }
+h.host.event(state, event, cx)
+assert(h.toast == "Renaming agent tabs…" and h.files["data/requests/" .. h.now .. "-" .. 1 .. ".json"].op == "rename_tabs")
+h.kv.agents.renaming_tabs = true
+h.host.key(state, { text = "r" }, cx)
+assert(state.renaming_tabs)
+for _, row in h.host.view(state).main.kids[1].kids do
+	if row.p.key == "footer" then assert(row.kids[2].label == "Renaming tabs…") end
+end
+h.host.event(state, event, cx)
+assert(h.toast == "Already renaming tabs…" and #tern.fs.list("data/requests") == 1)
 assert(byKey.a1.kids[1].label == "Waiting on 1")
 local child = byKey.a2
 assert(child.p.role == "delegate-row" and child.kids[2].kids == "opus · review")

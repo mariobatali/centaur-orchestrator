@@ -107,6 +107,7 @@ local function is_superseded(
 	return parked or is_moved_pane(pane, live_panes)
 end
 
+local renaming_tabs = false
 local last_sig = ""
 local last_write = 0
 local last_quota_refresh_req = 0
@@ -583,7 +584,7 @@ local function publish(cx: any, force: boolean?)
 	end
 	last_list, list_fresh = list, true
 	local out = {}
-	local sig = { if schedule.auto then "A" else "a" }
+	local sig = { if schedule.auto then "A" else "a", if renaming_tabs then "R" else "r" }
 	local now = os.time()
 	local tab_names = live_tab_names(cx)
 	local live_panes, parked_map = session_pane_maps(cx)
@@ -702,7 +703,7 @@ local function publish(cx: any, force: boolean?)
 	if force or s ~= last_sig or (now - last_write) * 1000 >= HEARTBEAT_MS then
 		last_sig = s
 		last_write = now
-		pcall(tern.kv.set, "agents", { at = now, auto = schedule.auto, parked_cleanable = parked_cleanable, list = out })
+		pcall(tern.kv.set, "agents", { at = now, auto = schedule.auto, renaming_tabs = renaming_tabs, parked_cleanable = parked_cleanable, list = out })
 	end
 end
 
@@ -764,6 +765,110 @@ local function tern_orch_exe(): string
 		return posix_exe
 	end
 	return "tern-orch"
+end
+
+local function rename_transcript(cx: any, pane: number, provider: string?): { string }
+	local ok, messages = pcall(function()
+		return cx.agents:transcript(pane, { last = 60 })
+	end)
+	local lines = {}
+	if ok and type(messages) == "table" then
+		for _, m in messages do
+			local text = type(m) == "table" and str(m.text)
+			if text and text:match("%S") and not limits.is_limited(nil, text) and not limits.is_stop(provider, text) then
+				table.insert(lines, (str(m.role) or "agent") .. ": " .. utf8_cut(one_line(text) or "", 300))
+				if #lines > 10 then table.remove(lines, 3) end
+			end
+		end
+	end
+	return lines
+end
+
+local function rename_context(cx: any)
+	local tabs, by_pane, panes, leads, rows = {}, {}, {}, {}, {}
+	for _, tab in cx.session:tabs() do
+		if tab.panes == 1 and not tab.parked and not tab.block then
+			tabs[tab.id] = tab
+			if tab.pane then by_pane[tab.pane] = tab end
+		end
+	end
+	for _, p in cx.session:panes() do
+		panes[p.pane] = p
+	end
+	for _, a in cx.agents:list() do
+		local p = panes[a.pane]
+		local tab = p and (tabs[p.tab] or by_pane[a.pane])
+		if tab and not p.parked and not p.block and not p.exited and p.live ~= false and not a.parked and not a.block
+			and not is_delegate_pane(tostring(a.pane)) then
+			local provider = provider_of(str(a.model), str(a.command))
+			local row = {
+				pane = a.pane, tab_id = tab.id, current_name = clean_tab_name(tab.name),
+				raw_tab_name = tab.name, title = p.title or a.title, cwd = a.cwd or p.cwd,
+				provider = provider, model = a.model, command = a.command, state = a.state,
+				last_message = one_line(str(a.last_message)),
+				transcript = rename_transcript(cx, a.pane, provider), delegates = {}, moved_count = 0,
+			}
+			leads[a.pane] = row
+			table.insert(rows, row)
+		end
+	end
+	for pid, p in panes do
+		local rec = read_state_doc(tostring(pid), { DELEGATE_PANES, LEGACY_DELEGATE_PANES }, 16384)
+		local parent = rec and tonumber(rec.parent_pane)
+		local lead = parent and leads[follow_moved_pane(parent)]
+		if lead then
+			table.insert(lead.delegates, {
+				pane = pid, label = rec.label, status = rec.status, cwd = rec.cwd or p.cwd,
+				model = rec.model, provider = rec.provider, parked = p.parked == true,
+			})
+		end
+		if p.parked and read_moved_doc(tostring(pid)) then
+			local owner = leads[follow_moved_pane(pid)]
+			if owner then owner.moved_count += 1 end
+		end
+	end
+	return rows
+end
+
+local function rename_tabs(cx: any)
+	if renaming_tabs then
+		cx:toast("info", "Already renaming tabs…")
+		return
+	end
+	local path = DATA .. "/rename-tabs-" .. os.time() .. ".json"
+	local function finish(res: any)
+		pcall(tern.fs.remove, path)
+		renaming_tabs = false
+		pending_publish = true
+		local ok, doc = pcall(tern.json.decode, res.stdout or "")
+		if not ok or type(doc) ~= "table" then doc = {} end
+		if res.status == 0 and doc.ok then
+			table.insert(pending_toasts, {
+				level = if doc.errors and #doc.errors > 0 then "error" else "success",
+				title = "Renamed " .. tostring(#(doc.renamed or {})) .. (if doc.renamed and #doc.renamed == 1 then " tab" else " tabs"),
+				body = doc.writer or doc.summary,
+			})
+		else
+			table.insert(pending_toasts, {
+				level = "error", title = "Couldn't rename tabs",
+				body = one_line(str(doc.error) or str(res.stderr)),
+			})
+		end
+	end
+	renaming_tabs = true
+	local ok, err = pcall(function()
+		local rows = rename_context(cx)
+		if #rows == 0 then
+			renaming_tabs = false
+			cx:toast("info", "No agent tabs to rename")
+			return
+		end
+		tern.fs.write(path, tern.json.encode(rows))
+		local argv = { tern_orch_exe(), "rename-tabs", "--context-file", path, "--json" }
+		tern.process.run(argv, { cwd = REPO_ROOT, timeout_ms = 180000 }, finish)
+	end)
+	if not ok then finish({ status = 1, stderr = tostring(err) }) end
+	publish(cx, true)
 end
 
 local function route_hints(cx: any, a: any): {string}
@@ -977,7 +1082,9 @@ local function handle_requests(cx: any)
 					finish_stop(key, if a then said_last(a) else nil)
 				end
 			end
-			if req.op == "ask" and a and str(req.text) then
+			if req.op == "rename_tabs" then
+				rename_tabs(cx)
+			elseif req.op == "ask" and a and str(req.text) then
 				local ok = pcall(function()
 					cx.agents:ask(a.pane, req.text)
 				end)
@@ -1336,6 +1443,13 @@ end)
 
 pcall(tern.fs.mkdir, REQUESTS)
 tern.timer(500, tick)
+
+tern.command({
+	id = "rename_tabs",
+	title = "Session Manager: Rename all agent tabs",
+	icon = "tag",
+	run = rename_tabs,
+})
 
 tern.command({
 	id = "open",

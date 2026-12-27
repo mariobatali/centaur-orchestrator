@@ -596,6 +596,50 @@ h.tick()
 check("async route: next tick delivers completion toast",
 	#h.toasts == 1 and h.toasts[1].level == "success" and h.toasts[1].title == "Routed to Claude Code")
 
+h.reset(at(24, 14, 0))
+h.tabs = {
+	{ id = 10, panes = 1, name = "●2  Atlas" }, { id = 20, panes = 2 },
+	{ id = 30, panes = 1 }, { id = 40, panes = 1 }, { id = 50, panes = 1 },
+}
+h.panes = {
+	{ pane = 1, tab = 10 }, { pane = 2, tab = 20 }, { pane = 3, tab = 30, block = "extra.page" },
+	{ pane = 4, tab = 40, parked = true }, { pane = 5, tab = 50 }, { pane = 6, parked = true },
+}
+for i = 1, 5 do
+	table.insert(h.agents, { pane = i, command = "claude", state = "idle" })
+end
+h.messages = {}
+for i = 1, 12 do table.insert(h.messages, { role = "user", text = "message " .. i }) end
+table.insert(h.messages, { role = "assistant", text = "You've hit your limit · resets 6pm" })
+h.files[DELEGATE_PANES .. "5.json"] = { parent_pane = 6, label = "review" }
+h.files[DELEGATE_MOVED .. "6.json"] = { to = 1 }
+h.defer_proc = true
+h.route_reply = { ok = true, writer = "local", renamed = { { pane = 1 } } }
+h.request({ op = "rename_tabs" })
+h.tick()
+check("rename palette and pending state", h.handlers.rename_tabs.icon == "tag" and h.kv.agents.renaming_tabs)
+local argv = h.ran[1]
+check("rename command", argv and argv[2] == "rename-tabs" and argv[3] == "--context-file" and argv[5] == "--json")
+local batch = h.files[argv[4]]
+check("only lead, with cards", #batch == 1 and batch[1].pane == 1 and batch[1].moved_count == 1
+	and batch[1].delegates[1].label == "review")
+local lines = batch[1].transcript
+check("first two and last eight", h.last_count == 60 and #lines == 10 and lines[2] == "user: message 2"
+	and lines[3] == "user: message 5" and lines[10] == "user: message 12")
+h.request({ op = "rename_tabs" })
+h.tick()
+check("rename guard", #h.ran == 1 and h.toasts[1].title == "Already renaming tabs…")
+h.flush_procs()
+check("rename cleanup", not h.files[argv[4]] and #h.toasts == 1 and not renaming_tabs)
+h.tick()
+check("rename toast", not h.kv.agents.renaming_tabs and h.toasts[2].title == "Renamed 1 tab" and h.toasts[2].body == "local")
+h.route_reply = { ok = false, error = "offline" }
+h.request({ op = "rename_tabs" })
+h.tick()
+h.flush_procs()
+h.tick()
+check("rename failure", h.toasts[3].level == "error" and h.toasts[3].body == "offline" and not h.files[h.ran[2][4]])
+
 if failures > 0 then
 	error("tests failed")
 end

@@ -35,10 +35,26 @@
 	font-variant-numeric: tabular-nums;
 }
 
+.sf-main[data-surface='plugin.history.usage'] [data-role='history-custom'] {
+	display: flex;
+	flex-direction: column;
+	gap: 6px;
+}
+.sf-main[data-surface='plugin.history.usage'] [data-role='history-custom-row'] {
+	flex-wrap: wrap;
+	align-items: center;
+	gap: 6px;
+}
+.sf-main[data-surface='plugin.history.usage'] [data-role='history-custom-label'] {
+	min-width: 96px;
+	font-variant-numeric: tabular-nums;
+}
+
 @media (max-width: 640px) {
 	.sf-main[data-surface='plugin.history.usage'] .sf-tabs.seg { height: 40px; }
 	.sf-main[data-surface='plugin.history.usage'] .sf-tabs.seg .sf-tab { height: 36px; line-height: 36px; }
 	.sf-main[data-surface='plugin.history.usage'] .sf-button { min-height: 40px; }
+	.sf-main[data-surface='plugin.history.usage'] [data-role='history-custom-row'] .sf-button { min-height: 40px; padding: 0 10px; }
 }
 
 /* The series colours, in host.luau's STACK order; one app alone keeps its own. The rows under the chart are its legend. */

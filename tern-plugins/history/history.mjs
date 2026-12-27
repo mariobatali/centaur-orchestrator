@@ -2,7 +2,8 @@
 // the summary the Tern page draws. Reads only files already on this PC, never credentials or
 // prompts, and never deletes: a call stays after Claude Code, Codex or Antigravity drop their logs.
 //
-//   node history.mjs DIR    update DIR/ledger.db, then DIR/summary.json
+//   node history.mjs DIR                          update DIR/ledger.db, then DIR/summary.json
+//   node history.mjs DIR --custom FROM TO         read DIR/ledger.db, write DIR/custom.json + custom PNGs
 //
 // The counting rules follow T3 Code's Usage page, so the two agree on the same days.
 import fs from 'node:fs';
@@ -13,7 +14,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
 export const PROVIDERS = ['codex', 'claude', 'antigravity', 'omp'];
-export const RANGES = ['24h', '7d', '30d', '90d', '1y', 'all'];
+export const RANGES = ['24h', '7d', '14d', '30d', '90d', '1y', 'all'];
 const RATES_URL = 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
 const DAY = 86_400_000, HOUR = 3_600_000;
 const int = (v) => (Number.isFinite(v) && v > 0 ? Math.trunc(v) : 0);
@@ -478,41 +479,61 @@ export function price(c, rate) {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dayStart = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
 const addDays = (t, n) => { const d = new Date(t); d.setDate(d.getDate() + n); return d.getTime(); };
+const dayDiff = (a, b) => {
+	const da = new Date(a), db = new Date(b);
+	return Math.round((Date.UTC(db.getFullYear(), db.getMonth(), db.getDate()) - Date.UTC(da.getFullYear(), da.getMonth(), da.getDate())) / DAY);
+};
 const name = (t) => { const d = new Date(t); return `${MONTHS[d.getMonth()]} ${d.getDate()}`; };
+const cents = (v) => Math.round(v * 10_000) / 10_000;
 
-// Bars for a range: hours for a day, days up to about four months, then weeks, then months.
-export function bars(range, now, oldest) {
-	const today = dayStart(now), out = [];
-	if (range === '24h') {
-		const last = new Date(now).setMinutes(0, 0, 0);
-		for (let i = 23; i >= 0; i--) { const t = last - i * HOUR; out.push({ from: t, label: `${new Date(t).getHours() % 12 || 12} ${new Date(t).getHours() < 12 ? 'AM' : 'PM'}` }); }
-		return out;
-	}
-	const span = { '7d': 7, '30d': 30, '90d': 90, '1y': 365 }[range] ?? Math.max(1, Math.round((today - dayStart(oldest)) / DAY) + 1);
-	const from = addDays(today, 1 - span);
+// Strict YYYY-MM-DD local calendar date check; returns local midnight ms or null.
+export function parseDay(iso) {
+	if (typeof iso !== 'string') return null;
+	const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso);
+	if (!m) return null;
+	const y = Number(m[1]), mo = Number(m[2]), d = Number(m[3]);
+	const dt = new Date(y, mo - 1, d, 0, 0, 0, 0);
+	if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) return null;
+	return dt.getTime();
+}
+
+// Bars for any inclusive local-day span: daily up to 120 days, weekly up to 740 days, then monthly.
+export function rangeBars(fromDay, toDay) {
+	const from = dayStart(fromDay), to = dayStart(toDay);
+	const span = Math.max(1, dayDiff(from, to) + 1), out = [];
 	if (span <= 120) for (let i = 0; i < span; i++) out.push({ from: addDays(from, i) });
 	else if (span <= 740) {
-		// Whole weeks counted back from today; the first one may be short.
-		for (let t = addDays(today, -6); ; t = addDays(t, -7)) { out.unshift({ from: Math.max(t, from) }); if (t <= from) break; }
+		// Whole weeks counted back from toDay; the first one may be short.
+		for (let t = addDays(to, -6); ; t = addDays(t, -7)) { out.unshift({ from: Math.max(t, from) }); if (t <= from) break; }
 	} else {
 		const d = new Date(from);
 		out.push({ from });
-		for (let m = 1; ; m++) { const t = new Date(d.getFullYear(), d.getMonth() + m, 1).getTime(); if (t > today) break; out.push({ from: t }); }
+		for (let m = 1; ; m++) { const t = new Date(d.getFullYear(), d.getMonth() + m, 1).getTime(); if (t > to) break; out.push({ from: t }); }
 		return out.map((b) => ({ ...b, label: `${MONTHS[new Date(b.from).getMonth()]} ${new Date(b.from).getFullYear()}` }));
 	}
 	return out.map((b, i) => {
-		const end = addDays(out[i + 1]?.from ?? addDays(today, 1), -1);
+		const end = addDays(out[i + 1]?.from ?? addDays(to, 1), -1);
 		return { ...b, label: end > b.from ? `${name(b.from)} – ${name(end)}` : name(b.from) };
 	});
 }
 
-export function summarize(db, now = Date.now()) {
-	const rates = new Map(db.prepare('SELECT model, rate FROM rates').all().map((r) => [r.model, JSON.parse(r.rate)]));
-	const calls = db.prepare('SELECT * FROM calls WHERE ts <= ? ORDER BY ts').all(now + HOUR);
-	const oldest = calls[0]?.ts ?? now, sets = RANGES.map((range) => {
-		const b = bars(range, now, oldest);
-		return { range, bars: b, providers: new Map(), at: 0 };
-	});
+// Bars for a range: hours for a day, days up to about four months, then weeks, then months.
+export function bars(range, now, oldest) {
+	const today = dayStart(now);
+	if (range === '24h') {
+		const last = new Date(now).setMinutes(0, 0, 0), out = [];
+		for (let i = 23; i >= 0; i--) { const t = last - i * HOUR; out.push({ from: t, label: `${new Date(t).getHours() % 12 || 12} ${new Date(t).getHours() < 12 ? 'AM' : 'PM'}` }); }
+		return out;
+	}
+	const span = { '7d': 7, '14d': 14, '30d': 30, '90d': 90, '1y': 365 }[range] ?? Math.max(1, dayDiff(dayStart(oldest), today) + 1);
+	return rangeBars(addDays(today, 1 - span), today);
+}
+
+function loadRates(db) {
+	return new Map(db.prepare('SELECT model, rate FROM rates').all().map((r) => [r.model, JSON.parse(r.rate)]));
+}
+
+function aggregate(calls, sets, rates) {
 	const rateOf = new Map(), days = new Map();
 	for (const c of calls) {
 		const key = `${c.provider}\0${c.model}`;
@@ -536,19 +557,54 @@ export function summarize(db, now = Date.now()) {
 			p.parts?.forEach((v, i) => { g.parts[i] += v; });
 		}
 	}
-	const cents = (v) => Math.round(v * 10_000) / 10_000;
+}
+
+function formatProviders(s, originDay) {
+	return PROVIDERS.filter((p) => s.providers.has(p)).map((id) => {
+		const g = s.providers.get(id);
+		return { ...g, id, usd: cents(g.usd), saved: cents(g.saved), parts: g.parts.map(cents), sessions: g.sessions.size,
+			days: [...g.days].map((d) => dayDiff(originDay, d)), barUsd: g.barUsd.map(cents),
+			models: [...g.models].map(([model, m]) => ({ model, ...m, usd: cents(m.usd) })) };
+	});
+}
+
+export function summarize(db, now = Date.now()) {
+	const rates = loadRates(db);
+	const calls = db.prepare('SELECT * FROM calls WHERE ts <= ? ORDER BY ts').all(now + HOUR);
+	const oldest = calls[0]?.ts ?? now, originDay = dayStart(oldest);
+	const sets = RANGES.map((range) => ({ range, bars: bars(range, now, oldest), providers: new Map(), at: 0 }));
+	aggregate(calls, sets, rates);
 	return {
 		version: 1, updated: Math.floor(now / 1000), since: name(oldest) + `, ${new Date(oldest).getFullYear()}`,
 		ranges: Object.fromEntries(sets.map((s) => [s.range, {
-			bars: s.bars.map((b) => b.label), from: s.range === '24h' ? s.bars[0].label : name(s.bars[0].from) + (now - s.bars[0].from > 330 * DAY ? `, ${new Date(s.bars[0].from).getFullYear()}` : ''),
+			bars: s.bars.map((b) => b.label),
+			from: s.range === '24h' ? s.bars[0].label : name(s.bars[0].from) + (now - s.bars[0].from > 330 * DAY ? `, ${new Date(s.bars[0].from).getFullYear()}` : ''),
 			to: s.range === '24h' ? 'Now' : name(now),
-			providers: PROVIDERS.filter((p) => s.providers.has(p)).map((id) => {
-				const g = s.providers.get(id);
-				return { ...g, id, usd: cents(g.usd), saved: cents(g.saved), parts: g.parts.map(cents), sessions: g.sessions.size,
-					days: [...g.days].map((d) => Math.round((d - dayStart(oldest)) / DAY)), barUsd: g.barUsd.map(cents),
-					models: [...g.models].map(([model, m]) => ({ model, ...m, usd: cents(m.usd) })) };
-			}),
+			providers: formatProviders(s, originDay),
 		}])),
+	};
+}
+
+export function summarizeRange(db, fromIso, toIso, now = Date.now()) {
+	const fromDay = parseDay(fromIso), toDay = parseDay(toIso);
+	if (fromDay === null) throw new Error(`invalid start date: ${fromIso}`);
+	if (toDay === null) throw new Error(`invalid end date: ${toIso}`);
+	if (fromDay > toDay) throw new Error(`start date ${fromIso} is after end date ${toIso}`);
+	const endDay = addDays(toDay, 1);
+	const rates = loadRates(db);
+	const calls = db.prepare('SELECT * FROM calls WHERE ts >= ? AND ts < ? ORDER BY ts').all(fromDay, endDay);
+	const set = { bars: rangeBars(fromDay, toDay), providers: new Map(), at: 0 };
+	aggregate(calls, [set], rates);
+	const span = dayDiff(fromDay, toDay) + 1, thisYear = new Date(now).getFullYear();
+	const edge = (t) => name(t) + (new Date(t).getFullYear() !== thisYear || span > 330 ? `, ${new Date(t).getFullYear()}` : '');
+	return {
+		version: 1, updated: Math.floor(now / 1000), fromIso, toIso,
+		range: {
+			bars: set.bars.map((b) => b.label),
+			from: edge(fromDay),
+			to: edge(toDay),
+			providers: formatProviders(set, fromDay),
+		},
 	};
 }
 
@@ -644,8 +700,39 @@ export function pictures(summary) {
 	return out;
 }
 
-async function main([dir]) {
-	if (!dir) throw new Error('usage: node history.mjs DIR');
+async function main([dir, mode, fromIso, toIso]) {
+	if (!dir) throw new Error('usage: node history.mjs DIR [--custom YYYY-MM-DD YYYY-MM-DD]');
+	if (mode === '--custom') {
+		if (!fromIso || !toIso) throw new Error('usage: node history.mjs DIR --custom YYYY-MM-DD YYYY-MM-DD');
+		const ledger = path.join(dir, 'ledger.db');
+		if (!fs.existsSync(ledger)) throw new Error(`missing ledger: ${ledger}`);
+		const t0 = Date.now(), db = new DatabaseSync(ledger, { readOnly: true });
+		let res;
+		try {
+			db.exec('PRAGMA busy_timeout = 20000');
+			res = summarizeRange(db, fromIso, toIso);
+		} finally { db.close(); }
+		const art = path.join(dir, 'pictures'), out = path.join(dir, 'custom.json');
+		fs.mkdirSync(art, { recursive: true });
+		const pics = pictures({ ranges: { custom: res.range } }), kept = new Set();
+		for (const [file, data] of pics) {
+			const dest = path.join(art, `${file}.png`);
+			if (file.startsWith('dot-') && fs.existsSync(dest)) continue;
+			if (file.startsWith('custom-')) kept.add(`${file}.png`);
+			fs.writeFileSync(`${dest}.tmp`, data);
+			fs.renameSync(`${dest}.tmp`, dest);
+		}
+		for (const existing of fs.readdirSync(art)) {
+			if (existing.startsWith('custom-') && existing.endsWith('.png') && !kept.has(existing)) {
+				try { fs.unlinkSync(path.join(art, existing)); } catch { /* ignore */ }
+			}
+		}
+		fs.writeFileSync(`${out}.tmp`, JSON.stringify(res));
+		fs.renameSync(`${out}.tmp`, out);
+		console.log(JSON.stringify({ fromIso: res.fromIso, toIso: res.toIso, ms: Date.now() - t0 }));
+		return;
+	}
+	if (mode !== undefined) throw new Error('usage: node history.mjs DIR [--custom YYYY-MM-DD YYYY-MM-DD]');
 	fs.mkdirSync(dir, { recursive: true });
 	const db = openLedger(path.join(dir, 'ledger.db')), t0 = Date.now();
 	const skipped = scan(db);

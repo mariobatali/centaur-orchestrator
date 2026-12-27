@@ -1,14 +1,19 @@
 # Usage History (Tern plugin)
 
 What Claude Code, Codex, Antigravity and OMP used over time: estimated API cost, tokens, sessions,
-cost by type and every model, for 24 hours up to all time. The Usage Limits page (`../limits`)
-stays the quick look at limits; its **History** button opens this page, and **Limits** goes back.
+cost by type and every model, for 24 hours, 7 days, 14 days, 30 days, 90 days, 1 year, all time, or a
+**Custom** date range. The Usage Limits page (`../limits`) stays the quick look at limits; its
+**History** button opens this page, and **Limits** goes back.
 
 Open it from the palette (**Usage History: Open**) or with `tern ctl plugins run plugin.history.open`.
 Link it once: `tern plugin link <this repo>\tern-plugins\history`
 
 **Share %** makes every bar the same height, to compare apps when the days differ a lot. It shows with
 **All** apps selected.
+
+**Custom** picks any inclusive local-day range up to today with `−7d`, `−1d`, `+1d`, `+7d`, and
+`Today` steppers. Queries run directly against the existing ledger without rescanning logs:
+`node history.mjs DIR --custom YYYY-MM-DD YYYY-MM-DD` (writes `custom.json` and `pictures/custom-*.png`).
 
 ## How it keeps more than 90 days
 

@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
-import { bars, claudeCalls, codexReader, drawBars, openLedger, parseRates, pictures, price, rateModel, scan, summarize, updateRates } from './history.mjs';
+import { RANGES, bars, claudeCalls, codexReader, drawBars, openLedger, parseDay, parseRates, pictures, price, rangeBars, rateModel, scan, summarize, summarizeRange, updateRates } from './history.mjs';
 
 function ledger(t) {
 	const d = fs.mkdtempSync(path.join(os.tmpdir(), 'history-')), db = openLedger(path.join(d, 'ledger.db'));
-	t.after(() => { db.close(); fs.rmSync(d, { recursive: true, force: true }); });
+	t.after(() => { if (db.isOpen) db.close(); fs.rmSync(d, { recursive: true, force: true }); });
 	return { d, db };
 }
 const src = (d) => ({ claude: [path.join(d, 'claude')], codex: [path.join(d, 'codex'), path.join(d, 'archive')], antigravity: [path.join(d, 'agy')], omp: path.join(d, 'stats.db') });
@@ -120,23 +121,29 @@ test('a price that leaves the public list is kept', async (t) => {
 
 test('bars cover each range without gaps, and totals match them', (t) => {
 	const now = new Date(2026, 11, 24, 9, 30).getTime(), old = new Date(2024, 0, 15).getTime();
-	assert.deepEqual(['24h', '7d', '30d', '90d', '1y'].map((r) => bars(r, now, old).length), [24, 7, 30, 90, 53]);
+	assert.deepEqual(RANGES, ['24h', '7d', '14d', '30d', '90d', '1y', 'all']);
+	assert.deepEqual(['24h', '7d', '14d', '30d', '90d', '1y'].map((r) => bars(r, now, old).length), [24, 7, 14, 30, 90, 53]);
 	assert.equal(bars('7d', now, old)[0].label, 'Dec 18');
+	assert.equal(bars('14d', now, old)[0].label, 'Dec 11');
+	assert.equal(bars('14d', now, old).at(-1).label, 'Dec 24');
 	assert.equal(bars('all', now, now - 5 * 86_400_000).length, 6);
 	assert.equal(bars('all', now, old).at(-1).label, 'Dec 2026');
 	for (const r of ['1y', 'all']) { const b = bars(r, now, old).map((x) => x.from); assert.deepEqual(b, [...new Set(b)].sort((x, y) => x - y)); }
-	const { d, db } = ledger(t);
+	const { db } = ledger(t);
 	const put = db.prepare("INSERT INTO calls VALUES (?,?,?,'m',?,10,0,0,0,0,0,'standard',?,4,2)");
-	put.run('a', 'claude', now - 3_600_000, 's1', 1); put.run('b', 'claude', now - 40 * 86_400_000, 's1', 2); put.run('c', 'omp', now - 400 * 86_400_000, 's2', 4);
+	put.run('a', 'claude', now - 3_600_000, 's1', 1);
+	put.run('d10', 'codex', now - 10 * 86_400_000, 's3', 8);
+	put.run('b', 'claude', now - 40 * 86_400_000, 's1', 2);
+	put.run('c', 'omp', now - 400 * 86_400_000, 's2', 4);
 	const s = summarize(db, now), sum = (r) => s.ranges[r].providers.reduce((n, p) => n + p.usd, 0);
-	assert.deepEqual(['24h', '30d', '90d', '1y', 'all'].map(sum), [1, 1, 3, 3, 7]);
+	assert.deepEqual(['24h', '7d', '14d', '30d', '90d', '1y', 'all'].map(sum), [1, 1, 9, 9, 11, 11, 15]);
 	for (const r of Object.values(s.ranges)) for (const p of r.providers) assert.equal(p.barUsd.reduce((a, b) => a + b, 0), p.usd);
 });
 
 test('phone pictures: one per range, app and measure, with bar heights that match the numbers', () => {
 	const p = (id, barUsd) => ({ id, barUsd, barTokens: barUsd, parts: [1, 1, 0, 2] });
-	const art = pictures({ ranges: { '7d': { bars: ['a', 'b'], providers: [p('codex', [1, 0]), p('claude', [1, 1])] }, '24h': { bars: ['a'], providers: [] } } });
-	assert.deepEqual([...art.keys()].filter((k) => !k.startsWith('dot-')), ['7d-all-usd', '7d-all-usd-share', '7d-all-tokens', '7d-all-tokens-share', '7d-all-split', '7d-codex-usd', '7d-codex-tokens', '7d-codex-split', '7d-claude-usd', '7d-claude-tokens', '7d-claude-split']);
+	const art = pictures({ ranges: { '14d': { bars: ['a', 'b'], providers: [p('codex', [1, 0]), p('claude', [1, 1])] }, '24h': { bars: ['a'], providers: [] } } });
+	assert.deepEqual([...art.keys()].filter((k) => !k.startsWith('dot-')), ['14d-all-usd', '14d-all-usd-share', '14d-all-tokens', '14d-all-tokens-share', '14d-all-split', '14d-codex-usd', '14d-codex-tokens', '14d-codex-split', '14d-claude-usd', '14d-claude-tokens', '14d-claude-split']);
 	const heights = (even) => {
 		const file = drawBars([[[3, 1], [4, 1]], [[4, 1]], [[4, 0]]], even, 300, 109), at = file.indexOf('IDAT');
 		const px = zlib.inflateSync(file.subarray(at + 4, at + 4 + file.readUInt32BE(at - 4)));
@@ -145,4 +152,116 @@ test('phone pictures: one per range, app and measure, with bar heights that matc
 	};
 	assert.deepEqual(heights(false), [50, 50, 0, 50, 0]);
 	assert.deepEqual(heights(true), [50, 50, 0, 100, 0], 'shares fill the height, an empty day stays empty');
+});
+
+test('parseDay validates strict local YYYY-MM-DD dates and rejects rollover or malformed inputs', () => {
+	assert.equal(parseDay('2026-12-27'), new Date(2026, 11, 27, 0, 0, 0, 0).getTime());
+	assert.equal(parseDay('2024-02-29'), new Date(2024, 1, 29, 0, 0, 0, 0).getTime());
+	for (const bad of ['2026-02-31', '2026-04-31', '2025-02-29', '2026-13-01', '2026-00-10', '2026-1-5', '2026/12/27', '2026-12-27T00:00:00Z', '', null, undefined, 20261227]) {
+		assert.equal(parseDay(bad), null, `should reject ${String(bad)}`);
+	}
+});
+
+test('summarizeRange matches 14d preset, enforces exact day boundaries, buckets >120d/>740d, and rejects bad ranges', (t) => {
+	const { db } = ledger(t);
+	const put = db.prepare("INSERT INTO calls VALUES (?,?,?,'m',?,10,0,0,0,0,0,'standard',?,4,2)");
+	const local = (y, m, d, h = 0, min = 0, s = 0, ms = 0) => new Date(y, m - 1, d, h, min, s, ms).getTime();
+	const now = local(2026, 12, 27, 14, 30);
+
+	// Boundary calls around 2026-12-10 .. 2026-12-12
+	put.run('before', 'claude', local(2026, 12, 10) - 1, 's1', 100);
+	put.run('start', 'claude', local(2026, 12, 10, 0, 0, 0, 0), 's1', 1);
+	put.run('mid', 'codex', local(2026, 12, 11, 12, 0), 's2', 2);
+	put.run('end', 'claude', local(2026, 12, 13) - 1, 's1', 4);
+	put.run('after', 'claude', local(2026, 12, 13, 0, 0, 0, 0), 's1', 200);
+	// Inside 14d window ending Dec 27 (Dec 14 .. Dec 27)
+	put.run('recent', 'omp', local(2026, 12, 20, 9, 0), 's3', 8);
+
+	// 1-day range
+	const one = summarizeRange(db, '2026-12-11', '2026-12-11', now);
+	assert.equal(one.range.bars.length, 1);
+	assert.equal(one.range.from, 'Dec 11');
+	assert.equal(one.range.to, 'Dec 11');
+	assert.deepEqual(one.range.providers.map((p) => [p.id, p.usd]), [['codex', 2]]);
+
+	// Exact inclusive [fromDay, toDay+1) slice
+	const slice = summarizeRange(db, '2026-12-10', '2026-12-12', now);
+	assert.deepEqual(slice.range.bars, ['Dec 10', 'Dec 11', 'Dec 12']);
+	assert.equal(slice.range.providers.reduce((n, p) => n + p.usd, 0), 7);
+	assert.deepEqual(slice.range.providers.find((p) => p.id === 'claude').barUsd, [1, 0, 4]);
+
+	// 14-day range matches summarize().ranges['14d']
+	const preset14 = summarize(db, now).ranges['14d'];
+	const custom14 = summarizeRange(db, '2026-12-14', '2026-12-27', now);
+	assert.equal(custom14.range.bars.length, 14);
+	assert.deepEqual(custom14.range.bars, preset14.bars);
+	assert.equal(custom14.range.from, preset14.from);
+	assert.equal(custom14.range.to, preset14.to);
+	assert.deepEqual(custom14.range.providers.map((p) => [p.id, p.usd, p.barUsd]), preset14.providers.map((p) => [p.id, p.usd, p.barUsd]));
+
+	// >120d -> weekly bars
+	const weeks = rangeBars(parseDay('2026-08-01'), parseDay('2026-12-27'));
+	assert.ok(weeks.some((b) => b.label.includes('–')));
+	const long = summarizeRange(db, '2026-01-01', '2026-12-27', now);
+	assert.equal(long.range.from, 'Jan 1, 2026');
+	assert.equal(long.range.to, 'Dec 27, 2026');
+
+	// >740d -> monthly bars, and previous year label
+	const months = rangeBars(parseDay('2024-01-15'), parseDay('2026-12-27'));
+	assert.equal(months.at(-1).label, 'Dec 2026');
+	const prev = summarizeRange(db, '2025-12-01', '2025-12-05', now);
+	assert.equal(prev.range.from, 'Dec 1, 2025');
+	assert.equal(prev.range.to, 'Dec 5, 2025');
+
+	// Invalid inputs throw
+	assert.throws(() => summarizeRange(db, '2026-12-20', '2026-12-10', now), /after end date/);
+	assert.throws(() => summarizeRange(db, '2026-02-31', '2026-03-01', now), /invalid start date/);
+	assert.throws(() => summarizeRange(db, '2026-02-01', 'bad', now), /invalid end date/);
+});
+
+test('CLI --custom reads ledger.db read-only, writes custom.json and custom PNGs, and leaves summary.json untouched', (t) => {
+	const { d, db } = ledger(t);
+	const ts = new Date(2026, 11, 15, 10, 0).getTime();
+	db.prepare("INSERT INTO calls VALUES ('k1','claude',?,'m','s1',10,0,0,0,5,0,'standard',1.5,4,2)").run(ts);
+	db.close();
+
+	const summaryPath = path.join(d, 'summary.json');
+	fs.writeFileSync(summaryPath, '{"sentinel":true}');
+	const art = path.join(d, 'pictures');
+	fs.mkdirSync(art, { recursive: true });
+	const presetPng = path.join(art, '7d-all-usd.png');
+	const dotPng = path.join(art, 'dot-claude.png');
+	fs.writeFileSync(presetPng, 'keep-preset');
+	fs.writeFileSync(dotPng, 'keep-dot');
+
+	const script = path.join(import.meta.dirname, 'history.mjs');
+	const out = execFileSync(process.execPath, ['--no-warnings', script, d, '--custom', '2026-12-14', '2026-12-16'], { encoding: 'utf8' });
+	const meta = JSON.parse(out.trim());
+	assert.equal(meta.fromIso, '2026-12-14');
+	assert.equal(meta.toIso, '2026-12-16');
+
+	assert.equal(fs.readFileSync(summaryPath, 'utf8'), '{"sentinel":true}');
+	assert.equal(fs.readFileSync(presetPng, 'utf8'), 'keep-preset');
+	assert.equal(fs.readFileSync(dotPng, 'utf8'), 'keep-dot');
+
+	const custom = JSON.parse(fs.readFileSync(path.join(d, 'custom.json'), 'utf8'));
+	assert.equal(custom.version, 1);
+	assert.equal(custom.fromIso, '2026-12-14');
+	assert.equal(custom.toIso, '2026-12-16');
+	assert.equal(custom.range.providers[0].usd, 1.5);
+	assert.ok(fs.existsSync(path.join(art, 'custom-all-usd.png')));
+	assert.ok(fs.existsSync(path.join(art, 'custom-all-usd-share.png')));
+	assert.ok(fs.existsSync(path.join(art, 'custom-claude-usd.png')));
+	assert.deepEqual(fs.readdirSync(art).filter((f) => f.endsWith('.tmp')), []);
+
+	// Switching to an empty custom range cleans up stale custom-*.png while keeping presets/dots
+	execFileSync(process.execPath, ['--no-warnings', script, d, '--custom', '2026-12-01', '2026-12-03'], { encoding: 'utf8' });
+	assert.deepEqual(fs.readdirSync(art).filter((f) => f.startsWith('custom-')), []);
+	assert.equal(fs.readFileSync(presetPng, 'utf8'), 'keep-preset');
+	assert.equal(fs.readFileSync(dotPng, 'utf8'), 'keep-dot');
+
+	// Missing ledger fails cleanly
+	const empty = fs.mkdtempSync(path.join(os.tmpdir(), 'history-empty-'));
+	t.after(() => fs.rmSync(empty, { recursive: true, force: true }));
+	assert.throws(() => execFileSync(process.execPath, ['--no-warnings', script, empty, '--custom', '2026-12-14', '2026-12-16'], { stdio: 'pipe' }));
 });

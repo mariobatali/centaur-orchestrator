@@ -124,6 +124,92 @@ local function stopped()
 	check("armed", schedule.items["1"] and schedule.items["1"].at == at(23, 12, 40) + 90)
 end
 
+do
+	local token = "acp:chat:turn"
+	local function hidden(auto, windows)
+		start(auto, windows)
+		h.agent(1, "idle", "\n· 5m 07s\n· 09:19 AM\n")
+		h.agents[2] = table.clone(h.agents[1])
+		h.agents[2].pane = 2
+		h.route_reply = { ["1"] = { footer = "· 5m 07s · 09:19 AM", text = CLAUDE_5H, token = token, time = NOON } }
+		h.tick()
+		h.tick()
+	end
+
+	hidden(true, USED_5H)
+	check("hidden: exact pane armed", schedule.items["1"] and schedule.items["1"].msg == token)
+	check("hidden: no sibling in same cwd", not schedule.items["2"] and not h.kv.agents.list[2].limited)
+	check("hidden: token and stop only", h.kv.agents.list[1].stop_token == token and h.kv.agents.list[1].last == CLAUDE_5H)
+	h.now = at(23, 12, 42)
+	h.defer_proc = true
+	h.tick()
+	check("hidden: display lookup cannot authorize send", #h.asked == 0 and #h.pending_procs > 0)
+	h.flush_procs()
+	h.tick()
+	h.tick()
+	check("hidden: one verified resume", #h.asked == 1 and h.asked[1] == "1:continue")
+
+	for _, change in { "missing", "changed", "working", "different footer", "delivery", "auto off", "list failed" } do
+		hidden(true, USED_5H)
+		h.now = at(23, 12, 42)
+		h.defer_proc = true
+		if change == "missing" then h.route_reply = {} end
+		if change == "changed" then h.route_reply["1"].token = "acp:other:turn" end
+		h.tick()
+		h.flush_procs()
+		if change == "working" then h.agents[1].state = "working" end
+		if change == "different footer" then h.agents[1].last_message = "· 1s · 09:20 AM" end
+		if change == "delivery" then h.agents[1].delivery_error = "failed" end
+		if change == "auto off" then schedule.auto = false end
+		h.list_fails = change == "list failed"
+		h.tick()
+		check("hidden: no send after " .. change, #h.asked == 0)
+		h.list_fails = false
+	end
+
+	hidden(true, USED_5H)
+	h.now = at(23, 14, 0)
+	h.tick()
+	h.tick()
+	check("hidden: overdue after sleep", not schedule.items["1"] and #h.asked == 0)
+	hidden(true, USED_5H)
+	h.now = at(23, 12, 42)
+	h.defer_proc = true
+	h.tick()
+	h.now += 10
+	h.flush_procs()
+	h.route_reply = {}
+	h.tick()
+	h.flush_procs()
+	h.tick()
+	check("hidden: delayed proof cannot authorize send", #h.asked == 0 and not schedule.items["1"])
+	hidden(true, ROOM)
+	check("hidden: strict window required", not schedule.items["1"] and h.kv.agents.list[1].limited)
+	hidden(false, USED_5H)
+	h.request({ op = "now", pane = 1, stop_token = "acp:stale:turn" })
+	h.tick()
+	check("hidden: stale card rejected", not schedule.items["1"] and #h.asked == 0)
+	h.request({ op = "now", pane = 1, stop_token = token })
+	h.route_reply = {}
+	h.tick()
+	h.tick()
+	check("hidden: manual now rechecks final event", #h.asked == 0 and not schedule.items["1"])
+	hidden(false, USED_5H)
+	h.request({ op = "now", pane = 1, stop_token = token })
+	h.tick()
+	h.tick()
+	check("hidden: verified manual now", #h.asked == 1)
+	hidden(false, USED_5H)
+	h.request({ op = "arm", pane = 1, stop_token = token })
+	h.tick()
+	check("hidden: manual arm binds turn", schedule.items["1"] and schedule.items["1"].msg == token)
+	h.route_reply["1"].token = "acp:chat:next"
+	h.now = at(23, 12, 42)
+	h.tick()
+	h.tick()
+	check("hidden: manual schedule cannot follow new turn", not schedule.items["1"] and #h.asked == 0)
+end
+
 start(false, USED_5H)
 h.agent(1, "idle", CLAUDE_5H)
 h.run_until(at(23, 13, 0))

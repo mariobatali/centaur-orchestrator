@@ -445,6 +445,7 @@ local function refresh(state, snap)
 					state = st,
 					name = short_name(if type(a.tab_name) == "string" and a.tab_name ~= "" then a.tab_name else info.title, a.command, a.short_model or a.model),
 					last = a.last,
+					stop_token = a.stop_token,
 					routing_to = if type(a.routing_to) == "string" then a.routing_to else nil,
 					routing_status = if type(a.routing_status) == "string" and a.routing_status ~= "" then a.routing_status else nil,
 					model = a.short_model or a.model,
@@ -687,16 +688,18 @@ local function action_row(a, state)
 	end
 	local kids = {}
 	local show_routes_inline = false
+	-- Bind the click to the rendered turn, not whichever turn is current at delivery.
+	local stop = if a.stop_token then p .. ":" .. a.stop_token else p
 	if a.resume_at then
 		local est = if a.resume_estimated then "~" else ""
 		local eta = span(a.resume_at - os.time())
 		table.insert(kids, with(ui.text(ui.span("⏰ resumes " .. est .. when(a.resume_at) .. " (" .. eta .. ")", "accent")), { key = "when" }))
-		table.insert(kids, button("Resume now", "now=" .. p, "now", "play"))
-		table.insert(kids, button("Cancel", "cancel=" .. p, "cancel"))
+		table.insert(kids, button("Resume now", "now=" .. stop, "now", "play"))
+		table.insert(kids, button("Cancel", "cancel=" .. stop, "cancel"))
 		show_routes_inline = true
 	elseif a.state == "limited" then
-		table.insert(kids, button("Resume at reset", "arm=" .. p, "arm", "clock", false, false, true))
-		table.insert(kids, button("Resume now", "now=" .. p, "now", "play"))
+		table.insert(kids, button("Resume at reset", "arm=" .. stop, "arm", "clock", false, false, true))
+		table.insert(kids, button("Resume now", "now=" .. stop, "now", "play"))
 		show_routes_inline = true
 	elseif is_failed_delegate(a) then
 		show_routes_inline = true
@@ -1005,7 +1008,9 @@ tern.block.define("inbox", {
 				if not pane or not ROUTE_LABELS[target] then return end
 				key, req.pane, req.target = pane, pane, target
 			elseif op == "arm" or op == "now" or op == "cancel" or op == "arm30" then
-				key, req.pane = tostring(ev.value), tostring(ev.value)
+				local pane, token = tostring(ev.value):match("^(%d+):(acp:.+)$")
+				key = pane or tostring(ev.value)
+				req.pane, req.stop_token = key, token
 				if op == "arm30" then
 					op, req.op, req.seconds = "arm", "arm_in", 1800
 				end
@@ -1022,7 +1027,10 @@ tern.block.define("inbox", {
 			if state.pending[key] then return end
 			if req.pane then
 				for _, a in state.agents do
-					if tostring(a.pane) == key and (a.routing_to or a.state == "working") then return end
+					if tostring(a.pane) == key then
+						if a.routing_to or a.state == "working" then return end
+						if op ~= "route" and req.stop_token ~= a.stop_token then return end
+					end
 				end
 			end
 			if request(cx, req) then

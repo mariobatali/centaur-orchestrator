@@ -473,6 +473,7 @@ end
 
 -- Tells one reply from the next: its length and its end, where a stop's reset time is.
 local function said_last(a: any): string?
+	if a.stop_token then return a.stop_token end
 	local text = string.match(str(a.last_message) or "", "^%s*(.-)%s*$") or ""
 	if text == "" then
 		return nil
@@ -642,6 +643,61 @@ local function omp_stats(cx: any, pane: number, state: string, model: string?, c
 	return turns, chars
 end
 
+-- A footer alone proves nothing. Ask for the exact persisted ACP binding and
+-- final API error, in batches. Never let a display lookup authorize a send.
+local probes: { [string]: any } = {}
+local function check_footers(list: any, now: number)
+	local batch, live = {}, {}
+	local argv = { "node", PLUGIN_DIR .. "/claude_stops.mjs" }
+	for i, entry in list do
+		if type(entry) ~= "table" or not entry.pane or entry.state ~= "idle" or str(entry.delivery_error)
+			or provider_of(str(entry.model), str(entry.command)) ~= "claude" then continue end
+		local footer = (str(entry.last_message) or ""):gsub("%s+", " "):match("^%s*(.-)%s*$")
+		if not footer:match("^· %d[%d%.hms ]* · %d%d:%d%d [AP]M$") then continue end
+		local key = tostring(entry.pane)
+		live[key] = true
+		local p = probes[key]
+		if not p or p.footer ~= footer or p.cwd ~= entry.cwd then
+			p = { footer = footer, cwd = entry.cwd }
+			probes[key] = p
+		end
+		local a = table.clone(entry)
+		list[i] = a
+		local it = schedule.items[key]
+		local due = it and it.at <= now and (not it.tries_after or it.tries_after <= now)
+		local proof = due and p.checked == it and now >= p.at and now - p.at <= 3
+		if not p.busy and (not p.at or now - p.at >= 60 or (due and not proof)) then
+			p.busy = true
+			batch[key] = { probe = p, item = if due then it else nil }
+			table.insert(argv, key)
+		end
+		a.checking_stop = p.busy
+		local stop = p.stop
+		if stop then
+			a.stop_token, a.last_message = stop.token, stop.text
+			a.stop_checked = proof
+			a.stop_reset = limits.inline_reset(stop.text, stop.time)
+		end
+	end
+	for k in probes do if not live[k] then probes[k] = nil end end
+	if not next(batch) then return end
+	local function finish(res: any)
+		local ok, doc = pcall(tern.json.decode, if res then res.stdout else "")
+		for key, job in batch do
+			local p = job.probe
+			p.busy, p.at, p.checked, p.stop = false, now, job.item, nil
+			local s = ok and res and res.status == 0 and type(doc) == "table" and doc[key]
+			if type(s) == "table" and s.footer == p.footer and str(s.token) and s.token:match("^acp:")
+				and type(s.time) == "number" and limits.is_stop("claude", str(s.text)) then
+				p.stop = s
+			end
+		end
+	end
+	local started = pcall(tern.process.run, argv, { cwd = DATA, timeout_ms = 8000 }, finish)
+	if not started then finish(nil) end
+end
+
+
 local function publish(cx: any, force: boolean?)
 	list_fresh = false
 	if not cx or not cx.agents then
@@ -653,6 +709,8 @@ local function publish(cx: any, force: boolean?)
 	if not ok or type(list) ~= "table" then
 		return
 	end
+	list = table.clone(list)
+	check_footers(list, os.time())
 	last_list, list_fresh = list, true
 	local out = {}
 	local rename_status = if renaming_tabs then read_op_status(rename_status_path) else nil
@@ -698,11 +756,13 @@ local function publish(cx: any, force: boolean?)
 			if recent and (state == "working" or recent.msg ~= said) then
 				recent_resumes[key] = nil
 			end
-			if done and (state == "working" or (said and done.msg ~= said)) then
+			if done and not a.checking_stop and (state == "working" or (said and done.msg ~= said)) then
 				schedule.handled[key], done = nil, nil
 				save_schedule()
 			end
-			if it and it.auto and ((said and it.msg ~= said) or not auto_allowed(key, a)) then
+			if it and a.checking_stop and not a.stop_token and str(it.msg) and it.msg:match("^acp:") then
+				-- On startup wait for the first lookup before discarding a saved stop.
+			elseif it and it.auto and ((said and it.msg ~= said) or not auto_allowed(key, a)) then
 				-- The owner moved this chat on, or switched auto-continue off.
 				schedule.items[key], it = nil, nil
 				save_schedule()
@@ -719,7 +779,7 @@ local function publish(cx: any, force: boolean?)
 			end
 			if limited and not it and not done and auto_allowed(key, a) and limits.is_stop(provider, raw) then
 				local at = limits.auto_reset(provider, raw, windows, now)
-				if at then
+				if at and (not a.stop_token or (a.stop_reset and a.stop_reset > now)) then
 					arm(key, at + RESET_SLACK_S, said, false, true)
 				else
 					refresh_for_stop(key, said, now)
@@ -741,6 +801,7 @@ local function publish(cx: any, force: boolean?)
 				state = state,
 				tab_name = tab_name,
 				last = last,
+				stop_token = a.stop_token,
 				routing_to = if rp then rp.target else nil,
 				routing_status = routing_status,
 				model = model,
@@ -766,7 +827,7 @@ local function publish(cx: any, force: boolean?)
 				table.insert(sig, (item.delegate_id or "") .. ":" .. tostring(item.parent_pane) .. ":" .. (item.delegate_label or ""))
 			end
 			table.insert(sig, table.concat({
-				key, state, if limited then "L" else "n", if parked then "P" else "p",
+				key, state, a.stop_token or "", if limited then "L" else "n", if parked then "P" else "p",
 				tab_name or "", tostring(item.resume_at), tostring(reset), item.routing_to or "",
 				item.routing_status or "",
 			}, ":"))
@@ -1274,6 +1335,9 @@ local function handle_requests(cx: any)
 				publish(cx, true)
 			elseif routing_panes[key] and (req.op == "now" or req.op == "arm" or req.op == "arm_in" or req.op == "cancel") then
 				report(cx, id, "warning", "Already routing this session…", nil)
+			elseif (req.op == "now" or req.op == "arm" or req.op == "arm_in" or req.op == "cancel") and a
+				and (req.stop_token ~= a.stop_token or (a.stop_token and not list_fresh)) then
+				report(cx, id, "warning", "Session changed", "Refresh Sessions and try again.")
 			elseif req.op == "arm" and a then
 				if not is_agent_limited(a) then
 					report(cx, id, "warning", "Not quota-limited", "Only sessions stopped by quota can be scheduled.")
@@ -1310,7 +1374,11 @@ local function handle_requests(cx: any)
 				local recent = recent_resumes[key]
 				if recent and recent.msg == said_last(a) and os.time() - recent.at < RESUME_COOLDOWN_S then
 					report(cx, id, "info", "Already sent continue", nil)
-				elseif not is_agent_limited(a) and not schedule.items[key] then
+				elseif a.stop_token then
+					-- The scheduler rechecks this exact stop asynchronously before typing.
+					arm(key, os.time(), a.stop_token, false)
+					publish(cx, true)
+				elseif not is_agent_limited(a) and (not schedule.items[key] or a.checking_stop) then
 					report(cx, id, "warning", "Not quota-limited", "Open the tab directly to reply to a finished session.")
 				else
 					finish_stop(key, said_last(a))
@@ -1364,6 +1432,14 @@ local function run_schedule(cx: any)
 			schedule.items[key] = nil
 			changed = true
 		elseif type(it.at) == "number" and now >= it.at and (not it.tries_after or now >= it.tries_after) then
+			if a.stop_token and (it.msg ~= a.stop_token or now - it.at > GIVE_UP_S) then
+				finish_stop(key, a.stop_token)
+				changed = true
+				continue
+			end
+			if a.checking_stop or (a.stop_token and not a.stop_checked) then
+				continue
+			end
 			if str(a.state) == "working" or not is_agent_limited(a) or (it.msg and it.msg ~= said_last(a)) or (it.auto and not auto_allowed(key, a)) then
 				schedule.items[key] = nil
 				changed = true

@@ -1341,6 +1341,7 @@ do
 	end
 	local function restart()
 		table.clear(routing_panes)
+		table.clear(spent_status)
 		h.pending_procs = {}
 		routes_at = h.now
 		h.reload(schedule, load_schedule)
@@ -1366,6 +1367,19 @@ do
 					check("1 " .. op .. ", " .. how .. ": says why", told("moved to another chat"))
 				end
 			end
+		end },
+		{ "1 a late cancel doesn't give the turn back", function()
+			stopped()
+			route({ ok = true })
+			answer()
+			check("1 the card says it moved", h.kv.agents.list[1].moved == true)
+			ask("cancel")
+			ask("now")
+			h.run_until(at(23, 13, 0))
+			check("1 cancel, then now: nothing sent", #h.asked == 0 and told("moved to another chat"))
+			h.agent(1, "working", "Back here.")
+			h.tick()
+			check("1 a new turn is this chat's own", h.kv.agents.list[1].moved == nil)
 		end },
 		{ "1 a later turn can be resumed", function()
 			stopped()
@@ -1510,6 +1524,29 @@ do
 			check("6 says so", told("Route not started · still resumes 12:41 PM"))
 			h.run_until(at(23, 13, 0))
 			check("6 resumed once", #h.asked == 1)
+		end },
+		{ "6 the outcome can't be saved", function()
+			for _, how in { "landed, no record", "unclear launch" } do
+				for _, recovers in { false, true } do
+					stopped()
+					route(if how == "unclear launch" then { ok = false, error = "tern new did not answer within 30s" } else { ok = true })
+					local path = schedule.routes["1"].status
+					stage("launch")
+					local write = tern.fs.write
+					local saved = h.files[SCHEDULE_FILE]
+					tern.fs.write = function(p, v) if p == SCHEDULE_FILE then error("disk full") end write(p, v) end
+					answer()
+					check("6 " .. how .. ": evidence kept", h.files[path] ~= nil and h.files[SCHEDULE_FILE] == saved)
+					tern.fs.write = write
+					if recovers then
+						h.tick()
+						check("6 " .. how .. ": cleaned up once saved", h.files[path] == nil and h.files[SCHEDULE_FILE] ~= saved)
+					end
+					restart()
+					h.run_until(at(23, 14, 30))
+					check("6 " .. how .. (if recovers then ", saved later" else "") .. ": nothing sent", #h.asked == 0)
+				end
+			end
 		end },
 		{ "7 pane id reused", function()
 			for _, when in { "running", "unclear", "failed while gone" } do

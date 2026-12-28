@@ -267,8 +267,17 @@ local function load_schedule()
 	end
 end
 
+-- Status files of routes we have an answer for. Each is the evidence a restart would need, so it goes only
+-- once that answer is on disk.
+local spent_status: { string } = {}
+
 local function save_schedule(): boolean
-	return (pcall(function() tern.fs.write(SCHEDULE_FILE, tern.json.encode(schedule)) end))
+	local ok = (pcall(function() tern.fs.write(SCHEDULE_FILE, tern.json.encode(schedule)) end))
+	if ok then
+		for _, path in spent_status do pcall(tern.fs.remove, path) end
+		table.clear(spent_status)
+	end
+	return ok
 end
 
 load_schedule()
@@ -491,7 +500,7 @@ local superseded: { [string]: boolean } = {} -- archived old chats, not in the s
 local function drop_route(pane_key: string)
 	local r = schedule.routes[pane_key]
 	if r then
-		pcall(tern.fs.remove, r.status)
+		table.insert(spent_status, r.status)
 		schedule.routes[pane_key] = nil
 	end
 end
@@ -532,6 +541,10 @@ local function finish_stop(pane_key: string, msg: string?, moved: boolean?)
 		end
 	end
 	msg = msg or (if it then it.msg else nil)
+	local done = schedule.handled[pane_key]
+	if done and done.moved and (not msg or not done.msg or done.msg == msg) then
+		moved = true -- a late Cancel doesn't give the turn back
+	end
 	if msg or r then -- without a msg, the next proof of a hidden stop says which turn it was
 		schedule.handled[pane_key] = { msg = msg, at = os.time(), moved = moved, who = r and r.who }
 	end
@@ -547,6 +560,12 @@ local function said_last(a: any): string?
 	end
 	local tail = string.gsub(string.sub(text, -200), "^[\x80-\xBF]+", "")
 	return #text .. ":" .. tail
+end
+
+-- Whether another chat has the turn this one stopped in.
+local function turn_moved(key: string, a: any): boolean
+	local done = schedule.handled[key]
+	return done ~= nil and done.moved == true and (a.unverified_footer or not done.msg or done.msg == said_last(a))
 end
 
 local function identity(a: any): any
@@ -944,6 +963,7 @@ local function publish(cx: any, force: boolean?)
 				routing_to = if rp then rp.target elseif unclear then r.target else nil,
 				routing_status = routing_status,
 				route_held = if r and r.held then true else nil,
+				moved = if turn_moved(key, a) then true else nil,
 				model = model,
 				short_model = short_model(model, command),
 				command = command,
@@ -969,7 +989,7 @@ local function publish(cx: any, force: boolean?)
 			table.insert(sig, table.concat({
 				key, state, a.stop_token or "", if limited then "L" else "n", if parked then "P" else "p",
 				tab_name or "", tostring(item.resume_at), tostring(reset), item.routing_to or "",
-				item.routing_status or "", if item.route_held then "H" else "",
+				item.routing_status or "", if item.route_held then "H" elseif item.moved then "M" else "",
 			}, ":"))
 		end
 	end
@@ -1354,7 +1374,7 @@ local function settle_route(key: string, r: any, why: string?, id: string?): boo
 		return false
 	elseif fate == "maybe" then
 		r.held, r.before = true, nil
-		pcall(tern.fs.remove, r.status)
+		table.insert(spent_status, r.status)
 		save_schedule()
 		completed(id, if why then "error" else "warning", route .. (if why then " failed" else " unclear") .. hold(r),
 			if r.item then who .. "look for a new tab, then choose Resume, Route or Cancel here." .. (if why then " " .. why else "")
@@ -1364,7 +1384,8 @@ local function settle_route(key: string, r: any, why: string?, id: string?): boo
 		local tail = restore_alarm(key, r)
 		local now = schedule.routes[key]
 		if fate == "none" then
-			pcall(tern.fs.remove, r.status)
+			table.insert(spent_status, r.status)
+			save_schedule()
 		elseif not (now and now.held) then
 			r.over = true
 			schedule.routes[key] = r -- the alarm goes if it lands after all, and waits if it opens a tab
@@ -1381,6 +1402,9 @@ local function settle_routes()
 	-- In a longer gap the PC slept, and so did the backend. A minute of it counts, so the wait always ends.
 	local awake = math.clamp(now - routes_at, 0, 60)
 	routes_at = now
+	if #spent_status > 0 then
+		save_schedule() -- the last one failed
+	end
 	for key, r in schedule.routes do
 		if not r.over and not r.held then
 			local left = r.left - awake
@@ -1497,7 +1521,8 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 				completed(id, "error", "Route to " .. target_name .. " failed", why)
 			end
 		end
-		pcall(tern.fs.remove, status_path)
+		table.insert(spent_status, status_path)
+		save_schedule()
 	end)
 	if not ok then
 		if hints_file then pcall(tern.fs.remove, hints_file) end
@@ -1591,9 +1616,7 @@ end
 
 -- Whether another chat has this one's turn, or took over from it for good. The click is from an old view.
 local function moved_away(key: string, a: any): boolean
-	local done = schedule.handled[key]
-	return superseded[key] == true
-		or (done ~= nil and done.moved == true and (a.unverified_footer or not done.msg or done.msg == said_last(a)))
+	return superseded[key] == true or turn_moved(key, a)
 end
 
 local TURN_OPS = { now = true, arm = true, arm_in = true }

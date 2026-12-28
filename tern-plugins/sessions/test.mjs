@@ -175,9 +175,9 @@ tern.process.run = function(argv, opts, cb)
 end
 h.files[tern.plugin.dir .. "\\session_stats.mjs"] = true
 tern.pane = { list = function() pane_reads += 1; return h.panes end }
-do
+;(function() -- Luau allows 200 locals per function
 ${read("host.luau")}
-end
+end)()
 h.panes = {
 	{ pane = 1, state = "idle" },
 	{ pane = 2, is_delegate = true, parked = true, parent_pane = 1, state = "working", short_model = "opus", delegate_label = "review" },
@@ -503,6 +503,11 @@ card(nil)
 click(cancel.p.actions.click)
 assert(state.pending["4"].op == "cancel")
 h.panes[4].route_held = nil
+-- A card whose turn went to another chat has no buttons, because every one would be refused.
+h.panes[4].moved = true
+card("acp:chat:moved")
+assert(#view().r4.kids == 1 and view().r4.kids[1].kids:match("^↩ moved to another chat"))
+h.panes[4].moved = nil
 -- A click on a card that is gone, because its chat was handed off.
 local late = card("acp:chat:late")
 local gone = table.remove(h.panes, 4)

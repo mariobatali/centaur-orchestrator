@@ -460,6 +460,7 @@ local function refresh(state, snap)
 					resume_at = if type(a.resume_at) == "number" then a.resume_at else nil,
 					resume_estimated = a.resume_estimated == true,
 					route_held = a.route_held == true,
+					moved = a.moved == true,
 					omp_turns = a.omp_turns,
 					omp_chars = a.omp_chars,
 				})
@@ -690,6 +691,11 @@ local function action_row(a, state)
 	end
 	if a.state == "working" then
 		return nil
+	end
+	if a.moved then -- every button would be refused
+		return row("r" .. p, "session-actions", {
+			with(ui.text(ui.span("↩ moved to another chat · type in this tab to use it anyway", "muted")), { key = "moved" }),
+		}, "md")
 	end
 	local kids = {}
 	local show_routes_inline = false

@@ -48,6 +48,10 @@ Your own plugin's page can join them: write `plugin-data/inbox/pages/<id>.json` 
 - Detects usage/weekly/5h/rate-limit errors at the head **or** tail of an
   agent's last message (and in `delivery_error`), even when quota runs out
   mid-turn after partial output.
+  On Windows, if an idle Claude pane shows only a turn timer and clock, Sessions
+  checks the chat saved for that exact pane. It shows a quota stop only when the
+  final Claude event is a matching rate-limit error, and checks the same turn
+  again before resuming. This fallback needs Node with built-in zstd support.
 - **Manual arming by default:** Out-of-quota cards show **Resume at reset**
   (sends `continue` 90 s after the provider's future reset time) and **Resume
   now**. Choose **Cancel** to remove a scheduled resume.
@@ -68,7 +72,8 @@ Your own plugin's page can join them: write `plugin-data/inbox/pages/<id>.json` 
 - A file in `plugin-data/inbox/requests/` can ask for a new agent, but only in the folder
   that holds this repo's checkout.
 
-Tests: `node test.mjs` (needs the `luau` runner on PATH, or its path in `LUAU`).
+Tests: `node test.mjs` (needs the `luau` runner on PATH, or its path in `LUAU`)
+and `node --test claude_stops.test.mjs`.
 
 Install: `tern plugin link <this repo>\tern-plugins\sessions`
 Open: palette › **Session Manager: Open Sessions**, or run `open-inbox.ps1`.

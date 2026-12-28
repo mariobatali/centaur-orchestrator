@@ -466,6 +466,34 @@ assert(#tern.fs.list("data/requests") == requests + 1 and state.opening and not 
 snap.refresh_id = state.opening.id
 step(2)
 assert(not state.opening and state.timer.ms == 10000)
+-- A delayed click must not acquire the newer turn's authority after a refresh.
+local function card(token)
+	h.panes[4].stop_token = token
+	snap.at = h.now
+	state = h.host.init(cx)
+	return view().r4.kids[2].p.actions.click
+end
+local old = card("acp:chat:old")
+local current = card("acp:chat:current")
+local before_click = #tern.fs.list("data/requests")
+click(old)
+assert(not state.pending["4"] and #tern.fs.list("data/requests") == before_click)
+click(current)
+local req = h.files["data/requests/" .. state.pending["4"].id .. ".json"]
+assert(req.stop_token == "acp:chat:current" and req.pane == "4" and req.op == "now")
+-- Turn changes after the click but before the desktop consumes the request.
+h.reset(h.now)
+tern.process.run = run
+h.agent(4, "idle", "· 5m 07s · 09:19 AM")
+h.route_reply = { ["4"] = { footer = h.agents[1].last_message, text = CLAUDE_5H, time = NOON, token = "acp:chat:next" } }
+schedule.auto, schedule.items = false, {}
+local desktop = make_cx()
+publish(desktop, true)
+publish(desktop, true)
+assert(h.kv.agents.list[1].stop_token == "acp:chat:next")
+h.request(req)
+handle_requests(desktop)
+assert(not schedule.items["4"] and #h.asked == 0 and last_op.text == "Session changed")
 print("host passed")
 `;
 

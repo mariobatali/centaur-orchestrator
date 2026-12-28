@@ -34,7 +34,7 @@ This repo (`open_centaur`) is the single source of truth for **Centaur Orchestra
 - `profiles/example-windows/`: generic Windows Tern/T3 profile template (keep personal profiles in gitignored `profiles.local/` or `$CENTAUR_PROFILES_DIR`).
 - `profiles/linux-server/`: headless Linux + OMP (`oh-my-pi`) overlay.
 - `tern-orchestrator/`: optional stdio MCP server (`tern-orch`) + Delegate Tabs plugin (`plugin/window.luau`) with its own `pyproject.toml` (`mcp>=2.3.0`) so `open_centaur/` stays stdlib-only. Reads `core/routes.toml` through `panel.py` and keeps `.tern_worktrees` / `.tern_handoffs` beside this repo.
-- `tern-plugins/`: the `sessions`, `limits`, `history` and `updates` plugins for Tern (Luau, Node). Not part of the Python package or `bootstrap`. They must stay free of private paths and projects: a private plugin adds its own cards and pages through files (see their READMEs).
+- `tern-plugins/`: the `sessions`, `limits`, `history`, `downloads` and `updates` plugins for Tern (Luau, Node, Python). `showcase/` draws `docs/plugins/*.png` from made-up data: redraw after changing how a page looks, and never put a real screenshot there. Not part of the Python package or `bootstrap`. They must stay free of private paths and projects: a private plugin adds its own cards and pages through files (see their READMEs).
 - `docs/`: `ARCHITECTURE.md`, `PLAYBOOK.md`, `WIKI.md`, and the SVG figures (`overview.svg` is the README's: keep it readable on a phone). `social_preview.png` (1280x640) is the README banner and GitHub social card; it names the version, so redo it for each minor release.
 
 ## Project memory
@@ -57,5 +57,6 @@ uv run python -m unittest discover -s tests -v
 uv run --directory tern-orchestrator pytest
 node --test tern-plugins/history/history.test.mjs
 node tern-plugins/sessions/test.mjs   # needs luau on PATH or in LUAU
+uv run --directory tern-plugins/downloads --no-project python -m unittest send_file_test
 uv run centaur check
 ```

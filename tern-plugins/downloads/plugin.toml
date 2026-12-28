@@ -1,0 +1,13 @@
+schema = 1
+id = "saves"
+name = "Downloads"
+version = "0.1.0"
+description = "Files agents sent you, with a Save button that works on a phone."
+icon = "download"
+host = "host.luau"
+window = "window.luau"
+
+[[blocks]]
+id = "page"
+title = "Downloads"
+icon = "download"

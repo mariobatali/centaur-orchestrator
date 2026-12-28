@@ -8,3 +8,4 @@ profiles.local/
 tern-orchestrator/.state/
 
 
+tern-plugins/.send-queue/

@@ -7,11 +7,16 @@
 It ships as one cohesive repo:
 - **`centaur` CLI** (`open_centaur/`, pure Python 3.12+ stdlib only): syncs one rulebook and skill set into every CLI's home folder, routes tasks by live quota, builds a live git/agent board, shares typed `NOTES:` across apps, and hands chats off between models.
 - **[`tern-orchestrator/`](./tern-orchestrator)** (optional sub-package, `mcp>=2.3.0`): stdio MCP server + **Delegate Tabs** plugin that spawns helpers as parked Tern cards, checks quotas, shares notes (while keeping judges blind), wakes leads asynchronously, and moves running chats between leads.
-- **[`tern-plugins/`](./tern-plugins)**: four optional Tern workspace pages (**Sessions**, **Usage Limits**, **Usage History**, **Updates**) for desktop and phone.
+- **[`tern-plugins/`](./tern-plugins)**: five optional Tern workspace pages (**Sessions**, **Usage Limits**, **Usage History**, **Downloads**, **Updates**) for desktop and phone.
 
 ![You say what you want. A lead in Tern, OMP or T3 Code plans the work and calls agy, codex and claude through an MCP server: tern-orchestrator for Tern and OMP, which refuses work a quota can't cover, and t3-code for T3 Code. Any lead can take over another lead's chat, in any app. Builders work side by side, a model from another family judges without seeing their notes, and you have the last look. Every answer ends in notes, which reach the next lead and builders with no setup. Centaur also keeps one set of rules and skills, a live board and an optional wiki.](docs/overview.svg)
 
 *Day-to-day use is in [`docs/PLAYBOOK.md`](./docs/PLAYBOOK.md). The full engineering figure, with every gate and loop, is [`docs/system_architecture.svg`](./docs/system_architecture.svg); [`docs/ARCHITECTURE.md`](./docs/ARCHITECTURE.md) explains it.*
+
+## On your phone
+[![Five phones side by side, with made-up data: Sessions, Usage Limits, Usage History, Downloads and Updates.](docs/plugins/showcase.png)](./tern-plugins)
+
+*The five pages in [`tern-plugins/`](./tern-plugins), drawn by Tern at a phone's size with made-up data. Each page's README has bigger pictures.*
 
 ## How it's coordinated
 One lead agent plans and splits the work, builders execute in isolated git worktrees, and an independent model from another family judges the raw diff and tests at least one counterfactual. Nobody judges their own work, and delegates never see API keys (only your subscriptions).
@@ -50,6 +55,7 @@ What keeps every agent in step across apps:
    tern plugin link tern-plugins/limits
    tern plugin link tern-plugins/history
    tern plugin link tern-plugins/updates
+   tern plugin link tern-plugins/downloads   # needs Tailscale, see its README
    ```
 4. Open a new Tern chat and ask it to `call orchestrator_capabilities` — you're ready to orchestrate across Claude, Codex, and Gemini.
 
@@ -71,7 +77,7 @@ What keeps every agent in step across apps:
   - `ams-judge`: fresh cross-family diff/visual verification + mandatory counterfactual check (`PASS / REVISE / BACKTRACK`).
   - `playtest-round`: turns long feedback/playtest notes into a script-checked list (`centaur playtest`).
   - `socratic-tutor` (Jane Street), `avoid-ai-writing` (Conor Bronsdon), `extract-taste` (ibelick).
-- **Tern orchestrator & plugins:** [`tern-orchestrator/`](./tern-orchestrator) (MCP server + Delegate Tabs cards) and [`tern-plugins/`](./tern-plugins) (**Sessions**, **Usage Limits**, **Usage History**, **Updates**).
+- **Tern orchestrator & plugins:** [`tern-orchestrator/`](./tern-orchestrator) (MCP server + Delegate Tabs cards) and [`tern-plugins/`](./tern-plugins) (**Sessions**, **Usage Limits**, **Usage History**, **Downloads**, **Updates**).
 - **Machine profiles:** portable templates in `profiles/`; keep machine-specific paths, project lists, and private wiki pointers outside this repo in gitignored `profiles.local/<name>/` or `$CENTAUR_PROFILES_DIR/<name>/`.
 
 ## What `bootstrap` touches
@@ -112,7 +118,7 @@ uv run centaur sys1 --image shot.png --noul "Is the text legible?"
 - `core/`: portable `FLOW.md`, `routes.toml`, and `skills.json`
 - `skills/`: the three local skills (`ams-debate`, `ams-judge`, `playtest-round`)
 - [`tern-orchestrator/`](./tern-orchestrator): optional stdio MCP orchestrator (`mcp>=2.3.0`, own `pyproject.toml`) + Delegate Tabs plugin
-- [`tern-plugins/`](./tern-plugins): the Sessions, Usage Limits, Usage History, and Updates pages for Tern
+- [`tern-plugins/`](./tern-plugins): the Sessions, Usage Limits, Usage History, Downloads, and Updates pages for Tern
 - `profiles/`: `example-windows` and `linux-server` templates
 - `docs/`: [`ARCHITECTURE.md`](./docs/ARCHITECTURE.md), [`PLAYBOOK.md`](./docs/PLAYBOOK.md), [`WIKI.md`](./docs/WIKI.md), SVG figures, and the banner `social_preview.png`
 - `tests/`: unit tests

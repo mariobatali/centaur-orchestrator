@@ -3,6 +3,8 @@
 A page for Tern that shows which agent apps are behind and keeps them current. It draws what
 `centaur updates` finds, so install this repo's command first (`uv tool install -e .`).
 
+<img src="../../docs/plugins/updates.png" width="320" alt="The page on a phone, with made-up versions: Codex has an Update button, the phone app a Download button, the rest are up to date.">
+
 | App | What happens |
 |---|---|
 | Claude Code, Codex, Antigravity | Updated here with their own `update` command, every three hours or when you press the button. Codex and Antigravity only while none is running. **Automatic: off** stops it. |

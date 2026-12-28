@@ -5,6 +5,8 @@ cost by type and every model, for 24 hours, 7 days, 14 days, 30 days, 90 days, 1
 **Custom** date range. The Usage Limits page (`../limits`) stays the quick look at limits; its
 **History** button opens this page, and **Limits** goes back.
 
+<img src="../../docs/plugins/history.png" width="640" alt="Two phone screens with made-up numbers: 30 days of cost as stacked bars per app, and a custom date range with its day steppers.">
+
 Open it from the palette (**Usage History: Open**) or with `tern ctl plugins run plugin.history.open`.
 Link it once: `tern plugin link <this repo>\tern-plugins\history`
 

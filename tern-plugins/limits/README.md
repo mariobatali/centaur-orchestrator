@@ -3,6 +3,8 @@
 How much of each subscription is used right now: Claude, Codex, Antigravity and omp pass. It has a page and a
 small meter for each in the widget bar. The page also shows this PC's CPU, memory and GPU.
 
+<img src="../../docs/plugins/limits.png" width="320" alt="The page on a phone, with made-up numbers: machine meters, then Claude, Codex and Antigravity with 5-hour and 7-day bars and reset times.">
+
 Open it from the palette (**Usage Limits: Open**). **History** opens the Usage History plugin (`../history`).
 Link it once: `tern plugin link <this repo>\tern-plugins\limits`
 

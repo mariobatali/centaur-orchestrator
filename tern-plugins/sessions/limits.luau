@@ -165,6 +165,9 @@ local STOPS: { [string]: string } = {
 }
 
 local function is_tern_stat(seg: string): boolean
+	if string.match(seg, "^%d+ms$") then
+		return true
+	end
 	if string.match(seg, "^%d+%.?%d*[hms]$") or string.match(seg, "^%d+m%s+%d+%.?%d*s$") or string.match(seg, "^%d+h%s+%d+m$") then
 		return true
 	end

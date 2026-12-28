@@ -44,6 +44,10 @@ check("auto: spaces around it are fine", limits.auto_reset("claude", CLAUDE_5H .
 local CLAUDE_5H_ACP = CLAUDE_5H .. "\nRequest failed -32003\n" .. CLAUDE_5H .. " · 51m 27s · 08:27 PM"
 local CLAUDE_5H_ACP_SHORT = CLAUDE_5H .. " Request failed -32003 " .. CLAUDE_5H .. " · 2.7s · 08:56 PM"
 local CLAUDE_5H_ERR_ONLY = "Request failed -32003 " .. CLAUDE_5H .. " · 2.7s · 08:56 PM"
+local CLAUDE_5H_MS = CLAUDE_5H .. " · 14ms · 09:35 AM"
+check("card: Tern millisecond footer", limits.is_stop("claude", CLAUDE_5H_MS))
+check("auto: Tern millisecond footer", limits.auto_reset("claude", CLAUDE_5H_MS, USED_5H, NOON) == at(23, 12, 40))
+check("auto: reject prose after milliseconds", limits.auto_reset("claude", CLAUDE_5H .. " · 14ms later · 09:35 AM", USED_5H, NOON) == nil)
 check("auto: Tern ACP error + footer", limits.auto_reset("claude", CLAUDE_5H_ACP, USED_5H, NOON) == at(23, 12, 40))
 check("auto: Tern ACP short duration footer", limits.auto_reset("claude", CLAUDE_5H_ACP_SHORT, USED_5H, NOON) == at(23, 12, 40))
 check("auto: Tern ACP error-only + footer", limits.auto_reset("claude", CLAUDE_5H_ERR_ONLY, USED_5H, NOON) == at(23, 12, 40))

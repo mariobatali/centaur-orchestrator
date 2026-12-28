@@ -151,7 +151,7 @@ tern.ui = {
 	card = function(title, body, opts) return { title = title, kids = body, opts = opts } end,
 	node = function(kind, props, kids) return { kind = kind, p = props, kids = kids } end,
 	button = function(label, props)
-		assert(props.size == "md" and props.key and props.actions.click)
+		assert((props.size == "md" or props.size == "sm") and props.key and props.actions.click)
 		assert(type(props.on) == "boolean" and type(props.busy) == "boolean" and props.disabled == props.busy)
 		return { kind = "button", p = props, label = label }
 	end,
@@ -192,23 +192,38 @@ for _, a in h.panes do a.last = "hidden reply" end
 h.kv.agents = { at = h.now, list = h.panes, parked_cleanable = 2 }
 local cx = { pane = 100, render = function() renders += 1 end, toast = function(_, _, msg) h.toast = msg end }
 local state = h.host.init(cx)
-local rows = h.host.view(state).main.kids[1].kids
-local byKey = {}
-for i, row in rows do
-	assert(not byKey[row.p.key])
-	byKey[row.p.key] = row
-	if row.p.key == "a2" then
-		assert(rows[i-1].p.key == "a1" or rows[i-1].p.key == "r1")
+local function find_key(n, key)
+	if type(n) ~= "table" then return nil end
+	if n.p and n.p.key == key then return n end
+	if type(n.kids) == "table" then
+		for _, k in n.kids do
+			local hit = find_key(k, key)
+			if hit then return hit end
+		end
 	end
+	return nil
 end
 local function view()
+	local res = h.host.view(state)
 	local out = {}
-	for _, item in h.host.view(state).main.kids[1].kids do out[item.p.key] = item end
+	for _, item in res.main.kids do out[item.p.key] = item end
+	out._layer = res.layer
 	return out
 end
-local function click(action)
+local function click(action, extra)
 	local act, val = action:match("^([^=]+)=(.*)$")
-	h.host.event(state, { ev = "action", act = act, value = val }, cx)
+	if not act then act = action end
+	local ev = { ev = "action", act = act, value = val }
+	if extra then for k, v in extra do ev[k] = v end end
+	h.host.event(state, ev, cx)
+end
+local function menu_pick(menu_node, id_prefix)
+	for _, item in menu_node.p.items do
+		if type(item) == "table" and item.id and (item.id == id_prefix or item.id:sub(1, #id_prefix) == id_prefix) then
+			return item
+		end
+	end
+	error("menu item not found: " .. id_prefix)
 end
 local function sync()
 	local timer = state.timer
@@ -218,59 +233,88 @@ end
 local function busy(btn, label)
 	assert(btn.kind == "button" and btn.label == label and btn.p.busy and btn.p.disabled, label)
 end
-local function status()
-	return view()["manager-status"].kids
+local function notice()
+	local v = view()
+	for _, key in { "stale-note", "active-note", "feedback-note" } do
+		if v[key] then return v[key].p.label end
+	end
+	return nil
 end
+
+local byKey = view()
+local rows = h.host.view(state).main.kids
+local seen_keys = {}
+for _, r in rows do
+	assert(not seen_keys[r.p.key], "dup key " .. tostring(r.p.key))
+	seen_keys[r.p.key] = true
+	assert(r.p.key ~= "a2", "nested delegate must live inside its parent card")
+end
+-- Never leak hidden replies.
 for _, key in { "a1", "a3", "a4", "a5" } do
-	for _, item in byKey[key].kids do assert(item.kids ~= "hidden reply" and item.p.key ~= "l") end
+	local card = byKey[key]
+	assert(card and card.kind == "card", key)
+	assert(not (card.p.actions and card.p.actions.click), "outer card must not handle click directly: " .. key)
+	assert(find_key(card, "head").p.actions.click == "open=" .. key:sub(2))
+	assert(find_key(card, "info").p.actions.click == "open=" .. key:sub(2))
+	assert(not find_key(card, "l"))
 end
-assert(rows[2].p.role == "manager-status" and status()[1].kids[1].label == "Live · updated now")
-assert(status()[1].kids[2].label == "Auto-resume: OFF")
-assert(byKey.summary.kids[2].p.gap == "md" and byKey.r4.p.gap == "md" and byKey.footer.p.gap == "md")
-local dividers = 0
-for _, row in rows do
-	if row.p.role == "session-divider" then dividers += 1 end
-end
-assert(dividers == 4 and byKey["div-footer"] and not byKey["div-2"])
-local legend = rows[#rows]
-assert(legend.title == "Legend" and byKey.summary.kids[2].kids[3].p.on)
-for _, label in { "● running", "◌ starting", "✓ done", "✗ failed", "■ stopped", "? lost", "↩ moved lead" } do
-	assert(legend.kids[2].kids:find(label, 1, true))
-end
-local icons = legend.kids[4].kids
+-- Header: compact single row with 2 buttons + overflow menu; NO idle manager-status card!
+assert(rows[1].p.key == "header" and rows[2].p.key == "summary")
+assert(not byKey["stale-note"] and not byKey["active-note"] and not byKey["feedback-note"])
+local hdr_btns = find_key(byKey.header, "hdr-btns").kids
+assert(#hdr_btns == 3 and hdr_btns[1].label == "Refresh" and hdr_btns[2].label == "Usage" and hdr_btns[3].kind == "menu")
+local hdr_menu = hdr_btns[3]
+assert(menu_pick(hdr_menu, "auto").checked == false)
+assert(menu_pick(hdr_menu, "rename_tabs").label == "Rename tabs")
+assert(menu_pick(hdr_menu, "clean_parked").label == "Clean parked (2)")
+assert(menu_pick(hdr_menu, "legend").checked == false)
+-- Legend starts collapsed; toggles from overflow menu and Hide button.
+assert(not byKey.legend)
+click("legend", { checked = true })
+local legend = view().legend
+assert(legend and legend.p.role == "legend" and find_key(legend, "end").label == "Hide")
+assert(legend.kids[3].kids:find("● running", 1, true))
+assert(legend.kids[3].kids:find("↩ moved lead", 1, true))
+local icons = find_key(legend, "icons").kids
 for i, name in { "bell", "clock", "play", "check" } do
 	local pair = icons[i].kids
 	assert(pair[1].kind == "icon" and pair[1].p.name == name)
 	assert(pair[2].kids == ({ "Needs you", "Out of quota", "Working", "Done" })[i])
 end
 assert(icons[5].kids == "⏰ Scheduled resume")
-click(byKey.summary.kids[2].kids[3].p.actions.click)
-assert(not view().legend and not view().summary.kids[2].kids[3].p.on)
+click(find_key(legend, "end").p.actions.click)
+assert(not view().legend)
 click("legend=toggle")
 assert(view().legend)
-local rename = byKey.footer.kids[2]
-assert(rename.p.key == "rename-tabs" and rename.label == "Rename tabs" and rename.p.actions.click == "rename_tabs=all")
-local event = { ev = "action", act = "rename_tabs", value = "all" }
-h.host.event(state, event, cx)
+click("legend=toggle")
+assert(not view().legend)
+-- Idle/waiting lead card puts Route inside a compact card-head ⋯ menu (no floating action row).
+assert(find_key(byKey.a1, "end").kind == "menu" and not find_key(byKey.a1, "acts"))
+assert(menu_pick(find_key(byKey.a1, "end"), "route_toggle=").id == "route_toggle=1")
+-- Rename tabs via menu item (menu sends act without value).
+h.host.event(state, { ev = "action", act = "rename_tabs" }, cx)
 assert(h.toast == "Renaming agent tabs…" and h.files["data/requests/" .. h.now .. "-" .. 1 .. ".json"].op == "rename_tabs")
-busy(view().footer.kids[2], "Renaming tabs…")
-assert(status()[2].kids == "Renaming tabs…")
+assert(menu_pick(find_key(view().header, "more"), "rename_tabs").disabled == true)
+assert(notice() == "Renaming tabs…")
 h.kv.agents.renaming_tabs = true
 h.kv.agents.rename_status = "Renaming 3 tabs with gemini-helium…"
 sync()
 assert(state.renaming_tabs and state.timer.ms == 2000)
-assert(status()[2].kids == "Renaming 3 tabs with gemini-helium…")
-for _, row in h.host.view(state).main.kids[1].kids do
-	if row.p.key == "footer" then assert(row.kids[2].label == "Renaming 3 tabs with gemini-helium…") end
-end
-h.host.event(state, event, cx)
+assert(notice() == "Renaming 3 tabs with gemini-helium…")
+assert(menu_pick(find_key(view().header, "more"), "rename_tabs").label == "Renaming 3 tabs with gemini-helium…")
+h.host.event(state, { ev = "action", act = "rename_tabs" }, cx)
 assert(h.toast == "Already renaming tabs…" and #tern.fs.list("data/requests") == 1)
-assert(byKey.a1.kids[1].label == "Waiting on 1")
-local child = byKey.a2
-assert(child.p.role == "delegate-row" and child.kids[2].kids == "opus · review")
+-- Helper row lives INSIDE parent card a1.
+assert(find_key(byKey.a1, "del-count").kids == "Waiting on 1")
+local child = find_key(byKey.a1, "a2")
+assert(child and child.p.role == "delegate-row" and child.kids[2].kids == "opus · review")
 assert(byKey.a3.p.role == "card-working" and byKey.a5.p.role == "card-waiting_input")
-assert(byKey.a4.p.role == "card-limited" and byKey.r4.kids[1].p.actions.click == "arm=4")
-assert(string.match(byKey.r4.kids[3].p.actions.click, "^route=4:"))
+-- Out-of-quota card keeps actions INSIDE the card on ONE row: <= 2 buttons + ⋯ menu!
+local a4_acts = find_key(byKey.a4, "acts").kids
+assert(#a4_acts == 3 and a4_acts[1].p.actions.click == "arm=4" and a4_acts[2].p.actions.click == "route_toggle=4" and a4_acts[3].kind == "menu")
+assert(menu_pick(a4_acts[3], "now=").id == "now=4")
+assert(find_key(byKey.a4, "acts").p.wrap ~= true)
+-- Parked delegate card unparks into its own tab (falls back to focus if unpark fails).
 local act, value = string.match(child.p.actions.click, "^(%w+)=(%d+)$")
 h.host.event(state, { ev = "action", act = act, value = value, window = "phone" }, cx)
 assert(table.concat(h.ran[#h.ran], " ") == "tern unpark --window phone 2")
@@ -282,70 +326,79 @@ h.host.event(state, { ev = "action", act = act, value = value, window = "phone" 
 h.route_result = prev_result
 assert(table.concat(h.ran[#h.ran - 1], " ") == "tern unpark --window phone 2")
 assert(table.concat(h.ran[#h.ran], " ") == "tern focus --window phone 2")
+-- Done delegate stays nested inside a1.
 h.panes[2].state = "idle"
 h.panes[2].last = "review done: 0 ✗, 12 ✓"
 sync()
-local done = {}
-for _, row in h.host.view(state).main.kids[1].kids do
-	done[row.p.key] = row
-end
-assert(done.a1.kids[1].label == "1 delegate")
-assert(done.a2.p.role == "delegate-row")
+local done = view()
+assert(find_key(done.a1, "del-count").kids == "1 helper")
+assert(find_key(done.a1, "a2").p.role == "delegate-row")
+-- Failed delegate pops out as its own card with error line and single Route button.
 h.panes[2].last = "✗ failed: sandbox error"
 sync()
-local failed = {}
-for _, row in h.host.view(state).main.kids[1].kids do
-	failed[row.p.key] = row
-end
+local failed = view()
 assert(failed.a2.p.role == "card-idle")
-assert(failed.a2.kids[#failed.a2.kids].kids == "✗ failed: sandbox error")
-assert(string.match(failed.r2.kids[1].p.actions.click, "^route=2:"))
+assert(find_key(failed.a2, "l").kids == "✗ failed: sandbox error")
+assert(find_key(failed.a2, "acts").kids[1].p.actions.click == "route_toggle=2")
 assert(h.tones["✗ failed: sandbox error"] == "error")
+-- Menu actions: auto-resume toggle & clean parked.
 local snap = h.kv.agents
 snap.renaming_tabs = false
 snap.rename_status = nil
 sync()
-assert(not view().footer.kids[2].p.busy)
-click("auto=1")
-local auto = view().footer.kids[1]
-busy(auto, "Auto-resume: ON")
-assert(auto.p.on and auto.p.variant == "primary" and status()[1].kids[2].tone == "accent")
-sync()
-assert(view().footer.kids[1].p.busy)
+assert(not menu_pick(find_key(view().header, "more"), "rename_tabs").disabled)
+click("auto", { checked = true })
+assert(find_key(view().header, "auto").label == "Auto")
+assert(menu_pick(find_key(view().header, "more"), "auto").checked == true)
+assert(notice() == "Saving auto-resume…")
 snap.auto = true
 sync()
-assert(not view().footer.kids[1].p.busy)
-click("auto=0")
-busy(view().footer.kids[1], "Auto-resume: OFF")
+assert(not notice())
+click("auto", { checked = false })
 h.now += 10
 sync()
-assert(view().footer.kids[1].p.on and not view().footer.kids[1].p.busy)
-click("clean_parked=all")
-busy(view().footer.kids[3], "Cleaning…")
-assert(status()[2].kids == "Cleaning parked…")
+assert(find_key(view().header, "auto").label == "Auto")
+click("clean_parked")
+assert(notice() == "Cleaning parked…")
 snap.parked_cleanable = 0
 sync()
-assert(not view().footer.kids[3])
+local has_clean = false
+for _, it in find_key(view().header, "more").p.items do if type(it) == "table" and it.id == "clean_parked" then has_clean = true end end
+assert(not has_clean)
+-- Schedule / cancel / now lifecycle.
 click("arm=4")
-busy(view().r4.kids[1], "Scheduling…")
+busy(find_key(view().a4, "acts").kids[1], "Scheduling…")
 h.panes[4].resume_at = h.now + 100
 sync()
-assert(status()[1].kids[3].label == "⏰ 1 scheduled")
-click("cancel=4")
-busy(view().r4.kids[1], "Cancelling…")
+assert(find_key(view().summary, "s").kids[#find_key(view().summary, "s").kids]:find("⏰ 1", 1, true))
+local sched_acts = find_key(view().a4, "acts").kids
+assert(#sched_acts == 3 and sched_acts[1].label == "Resume now" and sched_acts[2].label == "Route" and sched_acts[3].kind == "menu")
+assert(menu_pick(sched_acts[3], "cancel=").id == "cancel=4")
+-- Menu emits full id as ev.act with nil value; host splits on "=".
+h.host.event(state, { ev = "action", act = "cancel=4" }, cx)
+busy(find_key(view().a4, "acts").kids[1], "Cancelling…")
 h.panes[4].resume_at = nil
 sync()
 click("now=4")
-busy(view().r4.kids[1], "Sending continue…")
+busy(find_key(view().a4, "acts").kids[1], "Sending continue…")
 h.now += 1
 snap.last_op = { id = state.pending["4"].id, text = "Couldn't resume yet", level = "warning", at = h.now }
 sync()
-assert(not view().r4.kids[1].p.busy and status()[2].kids == "⚠ Couldn't resume yet · now")
+assert(not find_key(view().a4, "acts").kids[1].p.busy and notice() == "Couldn't resume yet · now")
+-- Route sheet bottom overlay opens/closes and routes to eligible targets.
 click("route_toggle=1")
-assert(view().r1.kids[1].p.on and #view().r1.kids > 1)
+local sheet = find_key(view()._layer, "route-sheet")
+assert(sheet and sheet.kind == "overlay" and sheet.p.side == "bottom" and sheet.p.modal == true)
+assert(#find_key(sheet, "targets").kids >= 1)
+assert(h.host.key(state, { name = "escape" }, cx) == true)
+assert(not view()._layer)
+click("route_toggle=4")
+assert(find_key(view()._layer, "route-sheet"))
+click("route_close=1")
+assert(not view()._layer)
 click("route=4:codex")
-busy(view().r4.kids[1], "Handing off to Codex…")
-assert(string.find(status()[2].kids, "Handing off to Codex…", 1, true))
+busy(find_key(view().a4, "acts").kids[1], "Handing off to Codex…")
+assert(string.find(notice(), "Handing off to Codex…", 1, true))
 local n = #tern.fs.list("data/requests")
 click("now=4")
 click("route=4:agy")
@@ -355,35 +408,36 @@ h.panes[4].routing_status = "Handing off to Codex · summary by gemini-helium…
 h.now += 12
 snap.at = h.now - 4
 sync()
-assert(status()[1].kids[1].label == "Live · updated 4s ago")
 assert(not state.pending["4"] and state.timer.ms == 2000)
-busy(view().r4.kids[1], "Handing off to Codex · summary by gemini-helium…")
-assert(string.find(status()[2].kids, "Handing off to Codex · summary by gemini-helium…", 1, true))
+busy(find_key(view().a4, "acts").kids[1], "Handing off to Codex · summary by gemini-helium…")
+assert(string.find(notice(), "Handing off to Codex · summary by gemini-helium…", 1, true))
 click("arm=4")
 click("route=4:agy")
 assert(#tern.fs.list("data/requests") == n)
 -- The paused alarm can be cancelled while the route runs.
 h.panes[4].resume_at = h.now + 100
 sync()
-assert(#status()[1].kids == 2 and view().r4.kids[2].label == "Cancel resume")
-click(view().r4.kids[2].p.actions.click)
-assert(#tern.fs.list("data/requests") == n + 1 and #view().r4.kids == 1)
+local rt_acts = find_key(view().a4, "acts").kids
+assert(rt_acts[2].label == "Cancel resume")
+click(rt_acts[2].p.actions.click)
+assert(#tern.fs.list("data/requests") == n + 1 and #find_key(view().a4, "acts").kids == 1)
 state.pending["4"] = nil
 h.panes[4].resume_at = nil
 h.panes[4].routing_to = nil
 h.panes[4].routing_status = nil
 snap.last_op = { text = "Routed to Codex", level = "success", at = h.now }
 sync()
-assert(not view().r4.kids[1].p.busy and status()[2].kids == "✓ Routed to Codex · now")
+assert(not find_key(view().a4, "acts").kids[1].p.busy and notice() == "Routed to Codex · now")
 assert(state.timer.ms == 10000 and h.stats_timer.ms == 60000 and spawns == 1)
+-- Refresh lifecycle & shortcut.
 local idle = state.timer
 click("refresh=all")
 local pending = state.pending.refresh
 assert(idle.cancelled and state.timer.ms == 2000 and pending.wait_desktop)
 assert(h.files["data/requests/" .. pending.id .. ".json"].op == "refresh")
 assert(h.files["data/../quota/refresh-request"] == tostring(h.now))
-busy(view().summary.kids[2].kids[1], "Refreshing…")
-assert(status()[2].kids == "Refreshing…")
+busy(find_key(view().header, "ref"), "Refreshing…")
+assert(notice() == "Refreshing…")
 assert(h.host.key(state, { text = "r" }, cx))
 click("refresh=all")
 assert(state.pending.refresh == pending and spawns == 2)
@@ -392,7 +446,7 @@ sync()
 assert(state.pending.refresh and state.timer.ms == 2000)
 snap.refresh_id = pending.id
 sync()
-assert(not state.pending.refresh and state.timer.ms == 10000 and status()[2].kids == "ⓘ Sessions refreshed · now")
+assert(not state.pending.refresh and state.timer.ms == 10000 and notice() == "Sessions refreshed · now")
 
 local function step(seconds)
 	h.now += seconds
@@ -409,16 +463,16 @@ snap.status_rev = 2
 snap.last_op = { text = "Route to Codex failed", level = "error", body = "offline: login expired", at = h.now + 10 }
 h.files["data/../quota/kv.json"] = { codex = { reading = { windows = ROOM } } }
 step(10)
-assert(renders == before + 2 and status()[2].kids == "✗ Route to Codex failed: offline: login expired · now")
+assert(renders == before + 2 and notice() == "Route to Codex failed: offline: login expired · now")
 assert(view()["quota-strip"].kids[1].p.actions.click == "usage=open")
 snap.last_op = { text = "Gave up", level = "warning", body = "Input unavailable", at = h.now }
 snap.status_rev += 1
 step(10)
-assert(status()[2].kids == "⚠ Gave up: Input unavailable · 10s ago")
+assert(notice() == "Gave up: Input unavailable · 10s ago")
 
 h.stats_mode = "defer"
 assert(h.host.key(state, { text = "r" }, cx))
-busy(view().summary.kids[2].kids[1], "Refreshing…")
+busy(find_key(view().header, "ref"), "Refreshing…")
 assert(state.timer.ms == 2000 and state.pending.refresh.wait_desktop)
 -- CF3: an unrelated heartbeat (snap.at bump without matching refresh_id) must not confirm refresh.
 snap.at = h.now + 1
@@ -429,7 +483,7 @@ snap.refresh_id = state.pending.refresh.id
 step(2)
 assert(not state.pending.refresh and state.timer.ms == 10000)
 -- CF2: routine info refresh does not hide a recent warning/error last_op.
-assert(status()[2].kids == "⚠ Gave up: Input unavailable · 14s ago")
+assert(notice() == "Gave up: Input unavailable · 14s ago")
 snap.last_op = { text = "Routed to Codex", level = "success", at = h.now }
 for _, mode in { "exit", "invalid", "throw", "ok" } do
 	h.stats_mode = mode
@@ -437,7 +491,7 @@ for _, mode in { "exit", "invalid", "throw", "ok" } do
 	snap.refresh_id = state.pending.refresh.id
 	step(2)
 	assert(not state.pending.refresh)
-	assert(status()[2].kids == (if mode == "ok" then "ⓘ Sessions refreshed · now" else "⚠ Sessions refreshed (stats unavailable) · now"))
+	assert(notice() == (if mode == "ok" then "Sessions refreshed · now" else "Sessions refreshed (stats unavailable) · now"))
 end
 -- CF4: done_ids confirms an earlier pending request even when last_op moved on.
 click("now=4")
@@ -451,26 +505,26 @@ step(2)
 assert(not state.pending["4"] and not state.pending.auto)
 click("refresh=all")
 step(10)
-assert(not state.pending.refresh and status()[2].kids == "⚠ Desktop refresh not confirmed · now")
+assert(not state.pending.refresh and notice() == "Desktop refresh not confirmed · now")
 h.stats_mode = "defer"
 click("refresh=all")
 snap.refresh_id = state.pending.refresh.id
 step(10)
-assert(not state.pending.refresh and status()[2].kids == "⚠ Sessions refreshed (stats unavailable) · now")
+assert(not state.pending.refresh and notice() == "Sessions refreshed (stats unavailable) · now")
 h.stats_cb({ status = 0, stdout = {} })
 h.stats_mode = nil
 snap.at = h.now - 150
 step(0)
 assert(not state.stale)
 step(1)
-assert(state.stale and status()[1].kids[1].tone == "warning")
+assert(state.stale and find_key(view().header, "stale").tone == "warning")
 local requests = #tern.fs.list("data/requests")
 click("refresh=all")
 assert(not state.pending.refresh.wait_desktop and #tern.fs.list("data/requests") == requests)
 step(2)
 assert(not state.pending.refresh)
 step(121)
-assert(status()[1].kids[1].label == "Paused" and #status() == 2 and not view().r4)
+assert(notice() == "Paused · open Tern on PC to refresh" and not find_key(view().a4, "acts"))
 snap.at = h.now
 sync()
 assert(not state.stale)
@@ -488,7 +542,15 @@ local function card(token)
 	h.panes[4].stop_token = token
 	snap.at = h.now
 	state = h.host.init(cx)
-	return view().r4.kids[2].p.actions.click
+	local acts = find_key(view().a4, "acts")
+	if not acts then return nil end
+	local m = find_key(acts, "more")
+	if m then
+		for _, it in m.p.items do
+			if type(it) == "table" and it.id and it.id:match("^now=") then return it.id end
+		end
+	end
+	return acts.kids[1].p.actions.click
 end
 local old = card("acp:chat:old")
 local current = card("acp:chat:current")
@@ -501,15 +563,18 @@ assert(req.stop_token == "acp:chat:current" and req.pane == "4" and req.op == "n
 -- An alarm on hold after an unclear route says so, isn't counted as scheduled, and waits for the owner.
 h.panes[4].route_held, h.panes[4].resume_at = true, h.now + 100
 card("acp:chat:held")
-assert(#status()[1].kids == 2 and view().r4.kids[1].kids:match("^⚠ route unclear · resume .+ on hold$"))
-assert(view().r4.kids[2].label == "Resume now" and view().r4.kids[3].label == "Cancel" and #view().r4.kids > 3)
+assert(not find_key(view().summary, "s").kids[#find_key(view().summary, "s").kids]:find("⏰", 1, true))
+assert(find_key(view().a4, "held").kids:match("^⚠ Route unclear · resume .+ on hold$"))
+local held_acts = find_key(view().a4, "acts").kids
+assert(#held_acts == 3 and held_acts[1].label == "Resume now" and held_acts[2].label == "Cancel" and held_acts[3].kind == "menu")
 h.panes[4].route_held, h.panes[4].resume_at = nil, nil
 -- The hold can always be cancelled: with its proof gone, with no alarm, and when the proof changes under the click.
 h.panes[4].route_held = true
-local cancel = card("acp:chat:held") and view().r4.kids[2]
-assert(cancel.label == "Cancel")
+card("acp:chat:held")
+local cancel = menu_pick(find_key(view().a4, "more"), "cancel=")
+assert(cancel.label == "Cancel hold")
 card(nil)
-click(cancel.p.actions.click)
+click(cancel.id)
 assert(state.pending["4"].op == "cancel")
 h.panes[4].route_held = nil
 -- Also on a delegate that isn't out of quota.
@@ -519,8 +584,9 @@ assert(card("acp:chat:held") == "cancel=4:acp:chat:held")
 h.panes[4].route_held, h.panes[4].limited = nil, was
 -- A card whose turn went to another chat has no buttons, because every one would be refused.
 h.panes[4].moved = true
-pcall(card, "acp:chat:moved") -- it returns a button, and there is none
-assert(#view().r4.kids == 1 and view().r4.kids[1].kids:match("^↩ moved to another chat"))
+assert(card("acp:chat:moved") == nil)
+assert(find_key(view().a4, "moved").kids:match("^↩ Moved to another chat"))
+assert(not find_key(view().a4, "acts"))
 h.panes[4].moved = nil
 -- A click on a card that is gone, because its chat was handed off.
 local late = card("acp:chat:late")
@@ -530,7 +596,7 @@ state = h.host.init(cx)
 local queued = #tern.fs.list("data/requests")
 click(late)
 click("route=4:codex")
-assert(#tern.fs.list("data/requests") == queued and status()[2].kids == "⚠ That chat moved or closed · now")
+assert(#tern.fs.list("data/requests") == queued and notice() == "That chat moved or closed · now")
 table.insert(h.panes, 4, gone)
 -- Turn changes after the click but before the desktop consumes the request.
 h.reset(h.now)

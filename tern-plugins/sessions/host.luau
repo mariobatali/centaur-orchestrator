@@ -337,14 +337,6 @@ local function provider_worst(doc, id: string, now: number): (number?, string?, 
 	return worst_used, worst_label, worst_reset, worst_pill
 end
 
-local function row(key, role, kids, gap)
-	return ui.node("row", { key = key, role = role, wrap = true, gap = gap or "sm" }, kids)
-end
-
-local function session_divider(key)
-	return ui.node("row", { key = key, role = "session-divider" }, {})
-end
-
 local function quota_strip(doc)
 	if type(doc) ~= "table" then
 		return nil
@@ -352,27 +344,32 @@ local function quota_strip(doc)
 	local now = os.time()
 	local chips = {}
 	for _, spec in {
-		{ id = "stencil", name = "omp pass" },
-		{ id = "codex", name = "Codex" },
-		{ id = "claude", name = "Claude" },
-		{ id = "antigravity", name = "Gemini" },
-		{ id = "opencode", name = "OpenCode" },
+		{ id = "stencil", name = "omp", full = "omp pass" },
+		{ id = "codex", name = "Codex", full = "Codex" },
+		{ id = "claude", name = "Claude", full = "Claude" },
+		{ id = "antigravity", name = "Gemini", full = "Gemini" },
+		{ id = "opencode", name = "OpenCode", full = "OpenCode" },
 	} do
 		local worst_used, worst_label, worst_reset, worst_pill = provider_worst(doc, spec.id, now)
 		if worst_used ~= nil then
 			local pct_i = math.floor(worst_used * 100 + 0.5)
-			local txt = if worst_pill then (spec.name .. " " .. worst_pill) else (spec.name .. " " .. (worst_label or "") .. " " .. tostring(pct_i) .. "%")
-			if not worst_pill and pct_i >= 95 and worst_reset then
-				txt = txt .. " · " .. when(worst_reset)
+			local short_txt = if worst_pill then (spec.name .. " " .. worst_pill) else (spec.name .. " " .. tostring(pct_i) .. "%")
+			local tip = if worst_pill then (spec.full .. " " .. worst_pill) else (spec.full .. " " .. (worst_label or "") .. " " .. tostring(pct_i) .. "%")
+			if worst_reset then
+				tip = tip .. " · resets " .. when(worst_reset)
 			end
 			local tone = if pct_i >= 95 then "error" elseif pct_i >= 75 then "warning" else "neutral"
-			table.insert(chips, with(ui.badge(txt, tone), { key = "q-" .. spec.id, actions = { click = "usage=open" } }))
+			table.insert(chips, with(ui.badge(short_txt, tone), {
+				key = "q-" .. spec.id,
+				title = tip,
+				actions = { click = "usage=open" },
+			}))
 		end
 	end
 	if #chips == 0 then
 		return nil
 	end
-	return row("quota-strip", "quota-strip", chips)
+	return ui.node("row", { key = "quota-strip", role = "quota-strip", gap = "sm", wrap = true }, chips)
 end
 
 ---------------------------------------------------------------------------
@@ -512,7 +509,8 @@ local function refresh(state, snap)
 	end
 	for _, a in agents do
 		local lead = a.is_delegate and leads[a.parent_pane]
-		if lead and a.state ~= "limited" and a.state ~= "waiting_input" and not is_failed_delegate(a) then
+		if lead and a.state ~= "limited" and a.state ~= "waiting_input" and not is_failed_delegate(a)
+			and not a.route_held and not a.routing_to and not a.resume_at and not a.moved then
 			lead.children = lead.children or {}
 			table.insert(lead.children, a)
 			a.nested = true
@@ -662,21 +660,21 @@ local function counts(agents)
 	return c
 end
 
-local function button(label, action, key, icon, busy, on, primary)
+local function button(label, action, key, icon, busy, on, primary, size, variant, title)
 	return ui.button(label, {
-		key = key, size = "md", icon = icon, title = label,
-		variant = if on or primary then "primary" else "default",
+		key = key, size = size or "sm", icon = icon, title = title or (if label ~= "" then label else nil),
+		variant = variant or (if on or primary then "primary" else "default"),
 		on = on == true, busy = busy == true, disabled = busy == true,
 		actions = { click = action },
 	})
 end
 
 local ROUTE_TARGETS = {
-	{ id = "stencil", label = "Route to omp pass", quota_id = "stencil", provider = "stencil" },
-	{ id = "opencode", label = "Route to OpenCode", quota_id = "opencode", provider = "opencode" },
-	{ id = "claude", label = "Route to Claude Code", quota_id = "claude", provider = "claude" },
-	{ id = "codex", label = "Route to Codex", quota_id = "codex", provider = "codex" },
-	{ id = "agy", label = "Route to agy", quota_id = "antigravity", provider = "antigravity" },
+	{ id = "stencil", label = "omp pass", quota_id = "stencil", provider = "stencil", icon = "app-omp" },
+	{ id = "opencode", label = "OpenCode", quota_id = "opencode", provider = "opencode", icon = "terminal" },
+	{ id = "claude", label = "Claude Code", quota_id = "claude", provider = "claude", icon = "provider-anthropic" },
+	{ id = "codex", label = "Codex", quota_id = "codex", provider = "codex", icon = "provider-openai" },
+	{ id = "agy", label = "agy", quota_id = "antigravity", provider = "antigravity", icon = "provider-google" },
 }
 local ROUTE_LABELS = {
 	stencil = "omp pass",
@@ -686,106 +684,191 @@ local ROUTE_LABELS = {
 	agy = "agy",
 }
 
-local function route_buttons(a, quota_doc)
-	local p = tostring(a.pane)
+local function route_options(a, quota_doc)
 	local now = os.time()
 	local out = {}
 	for _, t in ROUTE_TARGETS do
 		if a.provider ~= t.provider then
-			local used = provider_worst(quota_doc, t.quota_id, now)
+			local used, _, reset_at = provider_worst(quota_doc, t.quota_id, now)
 			-- Skip targets currently at 100% exhausted; still allow routing if quota is unknown or <99.5%.
 			if used == nil or used < 0.995 then
-				local label = t.label .. (if used and used >= 0.95 then " · low quota" else "")
-				table.insert(out, button(label, "route=" .. p .. ":" .. t.id, "rt-" .. t.id))
+				local pct = if used ~= nil then math.floor(used * 100 + 0.5) else nil
+				local detail = if pct and pct >= 95 then ("Low quota (" .. tostring(pct) .. "%)" .. (if reset_at then " · resets " .. when(reset_at) else ""))
+					elseif pct then (tostring(pct) .. "% used")
+					else "Quota unknown"
+				table.insert(out, {
+					id = t.id,
+					label = t.label,
+					icon = t.icon,
+					detail = detail,
+					low = pct ~= nil and pct >= 95,
+				})
 			end
 		end
 	end
 	return out
 end
 
--- Action row underneath a session card (sibling so tapping buttons never jumps).
--- Working (in-flight) sessions are never eligible. Quota-limited sessions and failed delegates show
--- Route-to buttons immediately; idle/waiting lead chats show a compact "Route ›" expander.
+local function can_route(a): boolean
+	return not a.moved and not a.routing_to and a.state ~= "working"
+end
+
+local function more_menu(key, items, title)
+	return ui.node("menu", {
+		key = key,
+		size = "sm",
+		trigger = "quiet",
+		align = "end",
+		icon = "more",
+		title = title or "More actions",
+		items = items,
+	})
+end
+
 local BUSY = {
 	arm = "Scheduling…", now = "Sending continue…", cancel = "Cancelling…",
 	refresh = "Refreshing…", clean_parked = "Cleaning parked…", rename_tabs = "Renaming tabs…",
 }
 
-local function action_row(a, state)
+local function status_spans(a, stale)
+	local status_txt = if stale then ("Last seen " .. LABEL[a.state]) else LABEL[a.state]
+	local status_tone = if stale then "muted" else (TONE[a.state] .. (if a.state == "waiting_input" or a.state == "limited" or a.state == "working" then " strong" else ""))
+	local spans = { ui.span(status_txt, status_tone) }
+	if not stale then
+		if a.state == "limited" then
+			local pname = PROVIDER_NAME[a.provider] or "Quota"
+			local reset_txt = if a.reset then (when(a.reset) .. " · in " .. span(a.reset - os.time())) else "unknown"
+			table.insert(spans, ui.span(" · " .. pname .. " resets " .. reset_txt, "muted"))
+		else
+			local elapsed = ago(a.since)
+			if elapsed ~= "" then
+				table.insert(spans, ui.span(" · " .. elapsed, "muted"))
+			end
+		end
+	end
+	return spans
+end
+
+local function action_controls(a, state)
 	local p = tostring(a.pane)
 	local pending = state.pending[p]
 	local target = a.routing_to or (pending and pending.target)
+	local stop = if a.stop_token then p .. ":" .. a.stop_token else p
+	local kids = {}
+	local notes = {}
+
 	if target or pending then
 		local label = if target then (a.routing_status or ("Handing off to " .. (ROUTE_LABELS[target] or target) .. "…")) else BUSY[pending.op]
 		local action = if target then "route=" .. p .. ":" .. target else pending.op .. "=" .. p
-		local kids = { button(label, action, "busy", nil, true) }
+		table.insert(kids, button(label, action, "busy", nil, true))
 		if a.routing_to and a.resume_at and not pending then -- the alarm that comes back if the route fails
-			table.insert(kids, button("Cancel resume", "cancel=" .. (if a.stop_token then p .. ":" .. a.stop_token else p), "cancel"))
+			table.insert(kids, button("Cancel resume", "cancel=" .. stop, "cancel"))
 		end
-		return row("r" .. p, "session-actions", kids, "md")
+		return notes, ui.node("row", { key = "acts", role = "session-actions", gap = "sm", align = "center" }, kids)
 	end
 	if a.state == "working" then
-		return nil
+		return notes, nil
 	end
 	if a.moved then -- every button would be refused
-		return row("r" .. p, "session-actions", {
-			with(ui.text(ui.span("↩ moved to another chat · type in this tab to use it anyway", "muted")), { key = "moved" }),
-		}, "md")
+		table.insert(notes, with(ui.text(ui.span("↩ Moved to another chat · type in tab to use it anyway", "muted")), { key = "moved" }))
+		return notes, nil
 	end
-	local kids = {}
-	local show_routes_inline = false
-	-- Bind the click to the rendered turn, not whichever turn is current at delivery.
-	local stop = if a.stop_token then p .. ":" .. a.stop_token else p
 	if a.route_held then
 		local held = if a.resume_at then " · resume " .. when(a.resume_at) .. " on hold" else ""
-		table.insert(kids, with(ui.text(ui.span("⚠ route unclear" .. held, "warning")), { key = "held" }))
-	end
-	if a.route_held and not a.resume_at then
-		table.insert(kids, button("Cancel", "cancel=" .. stop, "cancel"))
+		table.insert(notes, with(ui.text(ui.span("⚠ Route unclear" .. held, "warning")), { key = "held" }))
 	end
 	if a.resume_at then
-		local est = if a.resume_estimated then "~" else ""
-		local eta = span(a.resume_at - os.time())
 		if not a.route_held then
-			table.insert(kids, with(ui.text(ui.span("⏰ resumes " .. est .. when(a.resume_at) .. " (" .. eta .. ")", "accent")), { key = "when" }))
+			local est = if a.resume_estimated then "~" else ""
+			local eta = span(a.resume_at - os.time())
+			table.insert(notes, with(ui.text(ui.span("⏰ Resumes " .. est .. when(a.resume_at) .. " · in " .. eta, "accent")), { key = "when" }))
 		end
 		table.insert(kids, button("Resume now", "now=" .. stop, "now", "play"))
-		table.insert(kids, button("Cancel", "cancel=" .. stop, "cancel"))
-		show_routes_inline = true
+		if a.route_held then
+			table.insert(kids, button("Cancel", "cancel=" .. stop, "cancel", "x"))
+			table.insert(kids, more_menu("more", {
+				{ id = "route_toggle=" .. p, label = "Route to…", icon = "swap" },
+			}, "More actions"))
+		else
+			table.insert(kids, button("Route", "route_toggle=" .. p, "rt-toggle", "swap"))
+			table.insert(kids, more_menu("more", {
+				{ id = "cancel=" .. stop, label = "Cancel resume", icon = "x", danger = true },
+			}, "More actions"))
+		end
 	elseif a.state == "limited" then
 		table.insert(kids, button("Resume at reset", "arm=" .. stop, "arm", "clock", false, false, true))
-		table.insert(kids, button("Resume now", "now=" .. stop, "now", "play"))
-		show_routes_inline = true
-	elseif is_failed_delegate(a) then
-		show_routes_inline = true
-	elseif not a.is_delegate and (a.state == "waiting_input" or a.state == "idle") then
-		local open = state.route_open and state.route_open[p] == true
-		table.insert(kids, button(if open then "Route ▾" else "Route ›", "route_toggle=" .. p, "rt-toggle", nil, false, open))
-		show_routes_inline = open
-	end
-	if show_routes_inline then
-		for _, c in route_buttons(a, state.quota) do
-			table.insert(kids, c)
+		table.insert(kids, button("Route", "route_toggle=" .. p, "rt-toggle", "swap"))
+		local menu_items = {
+			{ id = "now=" .. stop, label = "Resume now", icon = "play" },
+		}
+		if a.route_held then
+			table.insert(menu_items, "-")
+			table.insert(menu_items, { id = "cancel=" .. stop, label = "Cancel hold", icon = "x", danger = true })
 		end
+		table.insert(kids, more_menu("more", menu_items, "More actions"))
+	elseif a.route_held then
+		table.insert(kids, button("Cancel", "cancel=" .. stop, "cancel", "x"))
+		if is_failed_delegate(a) then
+			table.insert(kids, button("Route", "route_toggle=" .. p, "rt-toggle", "swap"))
+		end
+	elseif is_failed_delegate(a) then
+		table.insert(kids, button("Route", "route_toggle=" .. p, "rt-toggle", "swap"))
 	end
 	if #kids == 0 then
-		return nil
+		return notes, nil
 	end
-	return row("r" .. p, "session-actions", kids, "md")
+	return notes, ui.node("row", { key = "acts", role = "session-actions", gap = "sm", align = "center" }, kids)
 end
 
-local function card_for(a, stale)
+local function delegate_row(child, stale)
+	local label = (child.model or child.provider or "Agent") .. " · " .. (child.delegate_label or child.name)
+	return ui.node("row", {
+		key = "a" .. tostring(child.pane),
+		role = "delegate-row",
+		gap = "sm",
+		align = "center",
+		actions = { click = "open=" .. tostring(child.pane) },
+	}, {
+		with(ui.badge(LABEL[child.state], if stale then "muted" else TONE[child.state]), { key = "status" }),
+		with(ui.text(ui.span(label)), { key = "label", grow = 1 }),
+	})
+end
+
+local function card_for(a, state)
 	if a.nested then
-		local label = (a.model or a.provider or "Agent") .. " · " .. (a.delegate_label or a.name)
-		return with(ui.row({
-			with(ui.badge(LABEL[a.state], if stale then "muted" else TONE[a.state]), { key = "status" }),
-			with(ui.text(ui.span(label)), { key = "label" }),
-		}), {
-			key = "a" .. tostring(a.pane),
-			actions = { click = "open=" .. tostring(a.pane) },
-			role = "delegate-row",
-		})
+		return nil
 	end
+	local p = tostring(a.pane)
+	local stale = state.stale
+	local card_id = "main.a" .. p
+	local open_action = { click = "open=" .. p }
+
+	local body = {}
+	-- Clickable head node (outside action buttons so tapping buttons never jumps).
+	table.insert(body, ui.node("row", {
+		key = "head",
+		role = "card-head-link",
+		gap = "sm",
+		align = "center",
+		actions = open_action,
+	}, {
+		with(ui.text(ui.span(a.name, "strong")), { key = "title", grow = 1 }),
+	}))
+
+	local end_node_id: string? = nil
+	-- Lead waiting/idle cards keep their Route entry inside a compact card-head ⋯ menu (zero extra row!).
+	if not stale and not a.is_delegate and not a.moved and not a.route_held and not a.resume_at
+		and not a.routing_to and not state.pending[p] and (a.state == "waiting_input" or a.state == "idle") then
+		table.insert(body, more_menu("end", {
+			{ id = "route_toggle=" .. p, label = "Route to…", icon = "swap" },
+		}, "Session actions"))
+		end_node_id = card_id .. ".end"
+	end
+
+	-- Dedicated status + meta clickable block so status words NEVER clip behind titles.
+	local info_kids = {
+		with(ui.text(status_spans(a, stale)), { key = "status" }),
+	}
 	local meta_parts = {}
 	if type(a.model) == "string" and a.model ~= "" then
 		table.insert(meta_parts, a.model)
@@ -797,56 +880,78 @@ local function card_for(a, stale)
 	if a.parked then
 		table.insert(meta_parts, "parked")
 	end
-	if stale then
-		table.insert(meta_parts, "last seen " .. LABEL[a.state])
-	elseif a.state == "limited" then
-		local pname = PROVIDER_NAME[a.provider] or "Quota"
-		local reset_txt = if a.reset then (when(a.reset) .. " · in " .. span(a.reset - os.time())) else "unknown"
-		table.insert(meta_parts, pname .. " resets " .. reset_txt)
-	else
-		table.insert(meta_parts, LABEL[a.state] .. " · " .. ago(a.since))
-	end
-
-	local body = {}
-	if a.children then
-		local n = #a.children
-		local label = if a.working and not stale then "Waiting on " .. a.working
-			else tostring(n) .. (if n == 1 then " delegate" else " delegates")
-		table.insert(body, with(ui.badge(label, "accent"), { key = "delegates" }))
-	end
 	local mline = metrics_line(a)
 	if mline then
-		table.insert(body, with(ui.text(ui.span(mline, "dim")), { key = "m" }))
+		table.insert(meta_parts, mline)
+	end
+	if #meta_parts > 0 then
+		table.insert(info_kids, with(ui.text(ui.span(table.concat(meta_parts, " · "), "muted")), { key = "m" }))
 	end
 	if is_failed_delegate(a) then
-		table.insert(body, with(ui.text(ui.span(clip(a.last, MAX_LINE), "error")), { key = "l" }))
+		table.insert(info_kids, with(ui.text(ui.span(clip(a.last, MAX_LINE), "error")), { key = "l" }))
 	end
-	local card = ui.card({ ui.span(a.name, "strong") }, body, {
-		icon = ICON[a.state],
-		meta = { ui.span(table.concat(meta_parts, " · "), "muted") },
-	})
-	return with(card, {
-		key = "a" .. tostring(a.pane),
-		tone = TONE[a.state],
-		actions = { click = "open=" .. tostring(a.pane) },
+	table.insert(body, ui.node("col", {
+		key = "info",
+		role = "card-info",
+		gap = "xs",
+		actions = open_action,
+	}, info_kids))
+
+	-- Action notes & single non-wrapping button row inside the card (no bubbling to open).
+	if not stale then
+		local notes, act_row = action_controls(a, state)
+		for _, n in notes do
+			table.insert(body, n)
+		end
+		if act_row then
+			table.insert(body, act_row)
+		end
+	end
+
+	-- Nested helpers live inside their parent card.
+	if a.children and #a.children > 0 then
+		local n = #a.children
+		local count_label = if a.working and not stale then ("Waiting on " .. a.working)
+			else (tostring(n) .. (if n == 1 then " helper" else " helpers"))
+		table.insert(body, ui.node("rule", { key = "del-rule" }))
+		table.insert(body, with(ui.text(ui.span(count_label, if a.working and not stale then "accent strong" else "muted")), { key = "del-count" }))
+		local del_kids = {}
+		for _, child in a.children do
+			table.insert(del_kids, delegate_row(child, stale))
+		end
+		table.insert(body, ui.node("col", { key = "delegates", role = "delegate-list", gap = "xs" }, del_kids))
+	end
+
+	return ui.node("card", {
+		key = "a" .. p,
 		role = "card-" .. a.state,
-	})
+		icon = ICON[a.state],
+		tone = TONE[a.state],
+		head = card_id .. ".head",
+		["end"] = end_node_id,
+	}, body)
 end
 
 local function legend()
 	local icons = {}
 	for _, st in { "waiting_input", "limited", "working", "idle" } do
-		table.insert(icons, ui.node("row", { key = st, gap = "xs" }, {
+		table.insert(icons, ui.node("row", { key = st, gap = "xs", align = "center" }, {
 			ui.node("icon", { name = ICON[st] }), ui.text(ui.span(LABEL[st])),
 		}))
 	end
 	table.insert(icons, ui.text(ui.span("⏰ Scheduled resume")))
-	return with(ui.card("Legend", {
+	return ui.node("card", {
+		key = "legend",
+		role = "legend",
+		head = "Legend",
+		["end"] = "main.legend.end",
+	}, {
+		button("Hide", "legend=toggle", "end", nil, false, false, false, "sm", "quiet"),
 		ui.text(ui.span("Tab marks", "strong")),
 		ui.text(ui.span("● running · ◌ starting · ✓ done · ✗ failed · ■ stopped · ? lost · ↩ moved lead")),
 		ui.text(ui.span("Session icons", "strong")),
-		row("icons", "legend-icons", icons),
-	}), { key = "legend", role = "legend" })
+		ui.node("row", { key = "icons", role = "legend-icons", gap = "sm", wrap = true }, icons),
+	})
 end
 
 local function age(at)
@@ -855,38 +960,42 @@ local function age(at)
 	return (if seconds < 60 then seconds .. "s" else ago(at)) .. " ago"
 end
 
-local MARK = { success = "✓", warning = "⚠", error = "✗", info = "ⓘ" }
-local function manager_status(state, armed, auto_label, auto, renaming)
-	local sync = if state.stale then "Paused" else "Live · updated " .. age(state.at)
-	local badges = {
-		ui.badge(sync, if state.stale then "warning" else "success"),
-		ui.badge(auto_label, if auto then "accent" else "neutral"),
-	}
-	if armed > 0 then
-		table.insert(badges, ui.badge("⏰ " .. armed .. " scheduled", "accent"))
-	end
-	local body = { row("sync", "manager-badges", badges) }
-	local active = {}
+local NOTE_ICON = { success = "check", warning = "warn", error = "x-circle", info = "info" }
+local function status_notice(state, renaming)
 	if state.stale then
-		table.insert(body, ui.text(ui.span("Open Tern on PC to refresh", "warning")))
-	else
-		if renaming then table.insert(active, state.rename_status or BUSY.rename_tabs) end
-		for _, a in state.agents do
-			local pending = state.pending[tostring(a.pane)]
-			if a.routing_to or (pending and pending.target) then
-				local target = a.routing_to or (pending and pending.target)
-				local detail = a.routing_status or ("Handing off to " .. (ROUTE_LABELS[target] or target) .. "…")
-				table.insert(active, detail .. " (" .. clip(a.name, 26) .. ")")
-			elseif pending then
-				table.insert(active, BUSY[pending.op])
-			end
-		end
-		if state.pending.clean_parked then table.insert(active, BUSY.clean_parked) end
-		if state.pending.auto then table.insert(active, "Saving auto-resume…") end
+		return ui.node("rule", {
+			key = "stale-note",
+			role = "manager-status",
+			variant = "note",
+			tone = "warning",
+			icon = "warn",
+			label = "Paused · open Tern on PC to refresh",
+		})
 	end
-	if state.pending.refresh then table.insert(active, BUSY.refresh) end
-	if #active > 0 then
-		table.insert(body, ui.text(ui.span(table.concat(active, " · "), "accent")))
+	local active_msgs = {}
+	if renaming then table.insert(active_msgs, state.rename_status or BUSY.rename_tabs) end
+	for _, a in state.agents do
+		local pending = state.pending[tostring(a.pane)]
+		if a.routing_to or (pending and pending.target) then
+			local target = a.routing_to or (pending and pending.target)
+			local detail = a.routing_status or ("Handing off to " .. (ROUTE_LABELS[target] or target) .. "…")
+			table.insert(active_msgs, detail .. " (" .. clip(a.name, 26) .. ")")
+		elseif pending then
+			table.insert(active_msgs, BUSY[pending.op])
+		end
+	end
+	if state.pending.clean_parked then table.insert(active_msgs, BUSY.clean_parked) end
+	if state.pending.auto then table.insert(active_msgs, "Saving auto-resume…") end
+	if state.pending.refresh then table.insert(active_msgs, BUSY.refresh) end
+	if #active_msgs > 0 then
+		return ui.node("rule", {
+			key = "active-note",
+			role = "manager-status",
+			variant = "note",
+			tone = "accent",
+			icon = "clock",
+			label = table.concat(active_msgs, " · "),
+		})
 	end
 	local op = state.last_op
 	if not op or type(op.at) ~= "number" or type(op.text) ~= "string" or os.time() - op.at > FEEDBACK_S then op = nil end
@@ -899,86 +1008,177 @@ local function manager_status(state, armed, auto_label, auto, renaming)
 		end
 	end
 	if op then
-		local tone = if op.level == "info" then "muted" else op.level
-		local detail = if (op.level == "error" or op.level == "warning") and type(op.body) == "string" and op.body ~= ""
+		local lvl = op.level or "info"
+		local tone = if lvl == "info" then "muted" else lvl
+		local detail = if (lvl == "error" or lvl == "warning") and type(op.body) == "string" and op.body ~= ""
 			then ": " .. clip(op.body, MAX_LINE) else ""
-		table.insert(body, ui.text(ui.span((MARK[op.level] or "ⓘ") .. " " .. op.text .. detail .. " · " .. age(op.at), tone)))
+		return ui.node("rule", {
+			key = "feedback-note",
+			role = "manager-status",
+			variant = "note",
+			tone = tone,
+			icon = NOTE_ICON[lvl] or "info",
+			label = op.text .. detail .. " · " .. age(op.at),
+		})
 	end
-	return with(ui.card(nil, body), { key = "manager-status", role = "manager-status" })
+	return nil
+end
+
+local function route_sheet(state)
+	local rp = state.route_pane
+	if not rp or state.stale then
+		return nil
+	end
+	local target_agent = nil
+	for _, a in state.agents do
+		if tostring(a.pane) == rp then
+			target_agent = a
+			break
+		end
+	end
+	if not target_agent or not can_route(target_agent) then
+		return nil
+	end
+	local opts = route_options(target_agent, state.quota)
+	local body = {}
+	if #opts == 0 then
+		table.insert(body, ui.node("empty", {
+			key = "none",
+			icon = "slash-circle",
+			title = "No eligible targets",
+			detail = "All other providers are currently at 100% quota.",
+		}))
+	else
+		local items = {}
+		for _, opt in opts do
+			table.insert(items, ui.node("item", {
+				key = opt.id,
+				label = opt.label,
+				detail = opt.detail,
+				icon = opt.icon,
+				tone = if opt.low then "warning" else nil,
+				actions = { click = "route=" .. rp .. ":" .. opt.id },
+			}))
+		end
+		table.insert(body, ui.node("list", { key = "targets" }, items))
+	end
+	table.insert(body, button("", "route_close=1", "end", "x", false, false, false, "sm", "quiet", "Close"))
+	return ui.node("overlay", {
+		key = "route-sheet",
+		role = "route-sheet",
+		side = "bottom",
+		variant = "inset",
+		size = "sm",
+		modal = true,
+		head = "Route " .. clip(target_agent.name, 28),
+		icon = "swap",
+		meta = if target_agent.provider then ("from " .. (PROVIDER_NAME[target_agent.provider] or target_agent.provider)) else nil,
+		["end"] = "layer.route-sheet.end",
+		actions = { outside = "route_close=1" },
+	}, body)
 end
 
 local function view(state)
 	local kids = {}
 	local c = counts(state.agents)
+	local pending = state.pending
+	local refreshing = pending.refresh ~= nil
+	local auto = if pending.auto then pending.auto.on else state.auto
+	local renaming = state.renaming_tabs or pending.rename_tabs ~= nil
+
+	-- Compact single-row header: title (+ subtle notable badges) and strictly 2 buttons + ⋯ menu.
+	local head_left = { with(ui.text(ui.span("Sessions", "title")), { key = "title" }) }
+	if state.stale then
+		table.insert(head_left, with(ui.badge("Paused", "warning"), { key = "stale" }))
+	elseif auto then
+		table.insert(head_left, with(ui.badge("Auto", "accent"), { key = "auto" }))
+	end
+	local menu_items = {
+		{ id = "auto", label = "Auto-resume", checked = auto, icon = "clock", detail = "Resume quota-limited chats at reset" },
+		{ id = "rename_tabs", label = if renaming then (state.rename_status or BUSY.rename_tabs) else "Rename tabs", icon = "tag", disabled = renaming },
+	}
+	if state.parked_cleanable > 0 then
+		local cleaning = pending.clean_parked ~= nil
+		table.insert(menu_items, {
+			id = "clean_parked",
+			label = if cleaning then "Cleaning…" else ("Clean parked (" .. state.parked_cleanable .. ")"),
+			icon = "trash",
+			disabled = cleaning,
+		})
+	end
+	table.insert(menu_items, "-")
+	table.insert(menu_items, { id = "legend", label = "Show legend", checked = state.show_legend, icon = "info" })
+
+	table.insert(kids, ui.node("row", { key = "header", role = "inbox-header", gap = "sm", align = "center", justify = "between" }, {
+		ui.node("row", { key = "left", gap = "sm", align = "center", grow = 1 }, head_left),
+		ui.node("row", { key = "hdr-btns", role = "header-actions", gap = "xs", align = "center", shrink = 0 }, {
+			button(if refreshing then BUSY.refresh else "Refresh", "refresh=all", "ref", "repeat", refreshing),
+			button("Usage", "usage=open", "go", "gauge", false, false, false, "sm", "quiet"),
+			more_menu("more", menu_items, "Session manager actions"),
+		}),
+	}))
+
+	-- Crisp one-line live summary strip (no wrapper box).
 	local summary = {}
 	if c.waiting_input > 0 then
 		table.insert(summary, ui.span(c.waiting_input .. " need you", "warning strong"))
 	end
 	if c.limited > 0 then
-		table.insert(summary, ui.span((if #summary > 0 then "  ·  " else "") .. c.limited .. " out of quota", "error strong"))
+		table.insert(summary, ui.span((if #summary > 0 then " · " else "") .. c.limited .. " out of quota", "error strong"))
 	end
 	if c.working > 0 then
-		table.insert(summary, ui.span((if #summary > 0 then "  ·  " else "") .. c.working .. " working", "accent"))
+		table.insert(summary, ui.span((if #summary > 0 then " · " else "") .. c.working .. " working", "accent"))
 	end
 	if c.idle > 0 then
-		table.insert(summary, ui.span((if #summary > 0 then "  ·  " else "") .. c.idle .. " done", "muted"))
+		table.insert(summary, ui.span((if #summary > 0 then " · " else "") .. c.idle .. " done", "muted"))
 	end
 	if #summary == 0 then
 		table.insert(summary, ui.span("No agents running", "muted"))
 	end
-
-	local pending = state.pending
-	local refreshing = pending.refresh ~= nil
-	table.insert(kids, row("summary", "inbox-summary", {
-		with(ui.text(summary), { key = "s" }),
-		row("hdr-btns", "header-actions", {
-			button(if refreshing then BUSY.refresh else "Refresh", "refresh=all", "ref", "repeat", refreshing),
-			button("Usage ›", "usage=open", "go", "gauge"),
-			button("Legend", "legend=toggle", "legend-toggle", nil, false, state.show_legend),
-		}, "md"),
+	if c.armed > 0 then
+		table.insert(summary, ui.span(" · ⏰ " .. c.armed, "accent"))
+	end
+	table.insert(kids, ui.node("row", { key = "summary", role = "inbox-summary", gap = "sm", align = "center", justify = "between" }, {
+		with(ui.text(summary), { key = "s", grow = 1 }),
 	}))
+
+	-- Compact quota strip (one row on 412px phone).
 	local qstrip = quota_strip(state.quota)
 	if qstrip then table.insert(kids, qstrip) end
 
-	local auto = if pending.auto then pending.auto.on else state.auto
-	local auto_label = if auto then "Auto-resume: ON" else "Auto-resume: OFF"
-	local renaming = state.renaming_tabs or pending.rename_tabs ~= nil
-	table.insert(kids, manager_status(state, c.armed, auto_label, auto, renaming))
+	-- Notice banner only when stale, actively busy, or reporting recent feedback/error.
+	local notice = status_notice(state, renaming)
+	if notice then table.insert(kids, notice) end
 
-	local top_sessions = 0
+	-- Sessions come right at the top (above the fold on phone!).
+	local shown_cards = 0
 	for _, a in state.agents do
 		if not a.nested then
-			if top_sessions > 0 then
-				table.insert(kids, session_divider("div-" .. tostring(a.pane)))
-			end
-			top_sessions += 1
-		end
-		table.insert(kids, card_for(a, state.stale))
-		if not state.stale then
-			local actions = action_row(a, state)
-			if actions then
-				table.insert(kids, actions)
+			local card = card_for(a, state)
+			if card then
+				table.insert(kids, card)
+				shown_cards += 1
 			end
 		end
+	end
+	if shown_cards == 0 then
+		table.insert(kids, ui.node("empty", {
+			key = "empty",
+			icon = "inbox",
+			title = "No active sessions",
+			detail = if state.stale then "Open Tern on PC to refresh." else "Agents running in Tern appear here.",
+		}))
 	end
 
-	if not state.stale then
-		if top_sessions > 0 then
-			table.insert(kids, session_divider("div-footer"))
-		end
-		local footer = {
-			button(auto_label, if auto then "auto=0" else "auto=1", "auto", "clock", pending.auto ~= nil, auto),
-			button(if renaming then (state.rename_status or BUSY.rename_tabs) else "Rename tabs", "rename_tabs=all", "rename-tabs", "tag", renaming),
-		}
-		if state.parked_cleanable > 0 then
-			local cleaning = pending.clean_parked ~= nil
-			table.insert(footer, button(if cleaning then "Cleaning…" else "Clean parked (" .. state.parked_cleanable .. ")",
-				"clean_parked=all", "clean-parked", "trash", cleaning))
-		end
-		table.insert(kids, row("footer", "inbox-footer", footer, "md"))
+	if state.show_legend then
+		table.insert(kids, legend())
 	end
-	if state.show_legend then table.insert(kids, legend()) end
-	return ui.col(kids)
+
+	local layer = route_sheet(state)
+	return {
+		main = ui.node("col", { gap = "sm" }, kids),
+		layer = if layer then ui.col({ layer }) else nil,
+	}
 end
 
 tern.block.define("inbox", {
@@ -989,8 +1189,8 @@ tern.block.define("inbox", {
 			previous.timer:cancel()
 		end
 		local state = {
-			cx = cx, agents = {}, since = {}, pending = {}, show_legend = true,
-			route_open = {}, quota = read_quota(), stale = false, auto = false, timer = nil,
+			cx = cx, agents = {}, since = {}, pending = {}, show_legend = false,
+			route_pane = nil, quota = read_quota(), stale = false, auto = false, timer = nil,
 		}
 		running[cx.pane] = state
 		refresh(state, snapshot())
@@ -1014,7 +1214,7 @@ tern.block.define("inbox", {
 	end,
 
 	view = function(state, _cx)
-		return { main = ui.col({ view(state) }) }
+		return view(state)
 	end,
 
 	key = function(state, key, cx)
@@ -1022,6 +1222,10 @@ tern.block.define("inbox", {
 			return false
 		end
 		local k = key.text or key.name
+		if state.route_pane and (key.name == "escape" or k == "escape") then
+			state.route_pane = nil
+			return true
+		end
 		if k == "r" then
 			trigger_refresh(state, cx)
 			return true
@@ -1035,40 +1239,55 @@ tern.block.define("inbox", {
 	end,
 
 	event = function(state, ev, cx)
-		if ev.ev ~= "action" or not ev.value then
+		if ev.ev ~= "action" then
 			return
 		end
-		if ev.act == "open" then
-			jump(state, ev.value, cx, ev.window)
-		elseif ev.act == "usage" then
+		local act, val = ev.act, ev.value
+		-- Menu items pass their full id as ev.act (e.g. "cancel=4:acp:x") without splitting on "=".
+		if type(act) == "string" and val == nil then
+			local a, v = string.match(act, "^([^=]+)=(.*)$")
+			if a then
+				act, val = a, v
+			end
+		end
+		if act == "open" and val then
+			jump(state, val, cx, ev.window)
+		elseif act == "usage" then
 			open_usage(state, cx, ev.window)
-		elseif ev.act == "legend" then
-			state.show_legend = not state.show_legend
+		elseif act == "legend" then
+			if ev.checked ~= nil then
+				state.show_legend = ev.checked == true
+			else
+				state.show_legend = not state.show_legend
+			end
 			cx:render()
-		elseif ev.act == "refresh" then
+		elseif act == "refresh" then
 			trigger_refresh(state, cx)
+		elseif act == "route_close" then
+			state.route_pane = nil
+			cx:render()
 		elseif state.stale then
 			return
-		elseif ev.act == "route_toggle" then
-			state.route_open[ev.value] = not state.route_open[ev.value]
+		elseif act == "route_toggle" and val then
+			state.route_pane = if state.route_pane == val then nil else val
 			cx:render()
 		else
-			local op = ev.act
+			local op = act
 			local key = op
 			local req = { op = op }
-			if op == "route" then
-				local pane, target = string.match(ev.value, "^(%d+):([%w_%-]+)$")
+			if op == "route" and val then
+				local pane, target = string.match(val, "^(%d+):([%w_%-]+)$")
 				if not pane or not ROUTE_LABELS[target] then return end
 				key, req.pane, req.target = pane, pane, target
-			elseif op == "arm" or op == "now" or op == "cancel" or op == "arm30" then
-				local pane, token = tostring(ev.value):match("^(%d+):(acp:.+)$")
-				key = pane or tostring(ev.value)
+			elseif (op == "arm" or op == "now" or op == "cancel" or op == "arm30") and val then
+				local pane, token = tostring(val):match("^(%d+):(acp:.+)$")
+				key = pane or tostring(val)
 				req.pane, req.stop_token = key, token
 				if op == "arm30" then
 					op, req.op, req.seconds = "arm", "arm_in", 1800
 				end
 			elseif op == "auto" then
-				req.on = ev.value == "1"
+				req.on = if ev.checked ~= nil then (ev.checked == true) else (val == "1")
 			elseif op == "rename_tabs" then
 				if state.renaming_tabs or state.pending[key] then
 					cx:toast("info", "Already renaming tabs…")
@@ -1099,7 +1318,7 @@ tern.block.define("inbox", {
 					op = op, at = os.time(), id = req.id, on = req.on, target = req.target, count = state.parked_cleanable,
 				}
 				poll(state)
-				if req.target then state.route_open[key] = nil end
+				if req.target then state.route_pane = nil end
 				if op == "rename_tabs" then cx:toast("info", "Renaming agent tabs…") end
 			else
 				state.feedback = { at = os.time(), level = "error", text = "Couldn't reach the desktop half" }

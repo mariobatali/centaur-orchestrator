@@ -19,7 +19,7 @@ local MAX_LINE = 160
 local RANK = { waiting_input = 1, limited = 2, working = 3, idle = 4, unknown = 5 }
 local LABEL = { waiting_input = "Needs you", limited = "Out of quota", working = "Working", idle = "Done", unknown = "Agent" }
 local TONE = { waiting_input = "warning", limited = "error", working = "accent", idle = "muted", unknown = "muted" }
-local ICON = { waiting_input = "bell", limited = "clock", working = "play", idle = "check", unknown = "bot" }
+local ICON = { waiting_input = "bell", limited = "clock", working = "play", idle = "check", unknown = "terminal" }
 local PROVIDER_NAME = { codex = "Codex", claude = "Claude", antigravity = "Gemini", stencil = "omp pass", omp = "OMP", opencode = "OpenCode" }
 
 local REQUESTS = tern.plugin.data .. "/requests"
@@ -528,6 +528,20 @@ local function refresh(state, snap)
 			end
 		end
 	end
+	if state.route_pane then
+		local keep = false
+		if not state.stale then
+			for _, a in state.agents do
+				if tostring(a.pane) == state.route_pane and not a.moved and not a.routing_to and a.state ~= "working" then
+					keep = true
+					break
+				end
+			end
+		end
+		if not keep then
+			state.route_pane = nil
+		end
+	end
 end
 
 local function active(state)
@@ -662,7 +676,7 @@ end
 
 local function button(label, action, key, icon, busy, on, primary, size, variant, title)
 	return ui.button(label, {
-		key = key, size = size or "sm", icon = icon, title = title or (if label ~= "" then label else nil),
+		key = key, size = size or "md", icon = icon, title = title or (if label ~= "" then label else nil),
 		variant = variant or (if on or primary then "primary" else "default"),
 		on = on == true, busy = busy == true, disabled = busy == true,
 		actions = { click = action },
@@ -713,10 +727,10 @@ local function can_route(a): boolean
 	return not a.moved and not a.routing_to and a.state ~= "working"
 end
 
-local function more_menu(key, items, title)
+local function more_menu(key, items, title, size)
 	return ui.node("menu", {
 		key = key,
-		size = "sm",
+		size = size or "md",
 		trigger = "quiet",
 		align = "end",
 		icon = "more",
@@ -861,7 +875,7 @@ local function card_for(a, state)
 		and not a.routing_to and not state.pending[p] and (a.state == "waiting_input" or a.state == "idle") then
 		table.insert(body, more_menu("end", {
 			{ id = "route_toggle=" .. p, label = "Route to…", icon = "swap" },
-		}, "Session actions"))
+		}, "Session actions", "sm"))
 		end_node_id = card_id .. ".end"
 	end
 
@@ -1046,7 +1060,7 @@ local function route_sheet(state)
 			key = "none",
 			icon = "slash-circle",
 			title = "No eligible targets",
-			detail = "All other providers are currently at 100% quota.",
+			text = "All other providers are currently at 100% quota.",
 		}))
 	else
 		local items = {}
@@ -1093,9 +1107,10 @@ local function view(state)
 	elseif auto then
 		table.insert(head_left, with(ui.badge("Auto", "accent"), { key = "auto" }))
 	end
+	local stale_reason = if state.stale then "Paused — open Tern on PC" else nil
 	local menu_items = {
-		{ id = "auto", label = "Auto-resume", checked = auto, icon = "clock", detail = "Resume quota-limited chats at reset" },
-		{ id = "rename_tabs", label = if renaming then (state.rename_status or BUSY.rename_tabs) else "Rename tabs", icon = "tag", disabled = renaming },
+		{ id = "auto", label = "Auto-resume", checked = auto, icon = "clock", detail = "Resume quota-limited chats at reset", disabled = stale_reason },
+		{ id = "rename_tabs", label = if renaming then (state.rename_status or BUSY.rename_tabs) else "Rename tabs", icon = "tag", disabled = stale_reason or renaming },
 	}
 	if state.parked_cleanable > 0 then
 		local cleaning = pending.clean_parked ~= nil
@@ -1103,7 +1118,7 @@ local function view(state)
 			id = "clean_parked",
 			label = if cleaning then "Cleaning…" else ("Clean parked (" .. state.parked_cleanable .. ")"),
 			icon = "trash",
-			disabled = cleaning,
+			disabled = stale_reason or cleaning,
 		})
 	end
 	table.insert(menu_items, "-")
@@ -1113,7 +1128,7 @@ local function view(state)
 		ui.node("row", { key = "left", gap = "sm", align = "center", grow = 1 }, head_left),
 		ui.node("row", { key = "hdr-btns", role = "header-actions", gap = "xs", align = "center", shrink = 0 }, {
 			button(if refreshing then BUSY.refresh else "Refresh", "refresh=all", "ref", "repeat", refreshing),
-			button("Usage", "usage=open", "go", "gauge", false, false, false, "sm", "quiet"),
+			button("Usage", "usage=open", "go", "gauge", false, false, false, "md", "quiet"),
 			more_menu("more", menu_items, "Session manager actions"),
 		}),
 	}))
@@ -1166,7 +1181,7 @@ local function view(state)
 			key = "empty",
 			icon = "inbox",
 			title = "No active sessions",
-			detail = if state.stale then "Open Tern on PC to refresh." else "Agents running in Tern appear here.",
+			text = if state.stale then "Open Tern on PC to refresh." else "Agents running in Tern appear here.",
 		}))
 	end
 
@@ -1177,7 +1192,7 @@ local function view(state)
 	local layer = route_sheet(state)
 	return {
 		main = ui.node("col", { gap = "sm" }, kids),
-		layer = if layer then ui.col({ layer }) else nil,
+		layer = ui.col(if layer then { layer } else {}),
 	}
 end
 
@@ -1244,7 +1259,7 @@ tern.block.define("inbox", {
 		end
 		local act, val = ev.act, ev.value
 		-- Menu items pass their full id as ev.act (e.g. "cancel=4:acp:x") without splitting on "=".
-		if type(act) == "string" and val == nil then
+		if type(act) == "string" and (val == nil or val == "") then
 			local a, v = string.match(act, "^([^=]+)=(.*)$")
 			if a then
 				act, val = a, v

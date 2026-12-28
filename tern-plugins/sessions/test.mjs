@@ -207,7 +207,7 @@ local function view()
 	local res = h.host.view(state)
 	local out = {}
 	for _, item in res.main.kids do out[item.p.key] = item end
-	out._layer = res.layer
+	out._layer = if res.layer and #res.layer.kids > 0 then res.layer else nil
 	return out
 end
 local function click(action, extra)
@@ -518,6 +518,9 @@ step(0)
 assert(not state.stale)
 step(1)
 assert(state.stale and find_key(view().header, "stale").tone == "warning")
+local stale_menu = find_key(view().header, "more")
+assert(menu_pick(stale_menu, "auto").disabled ~= nil and menu_pick(stale_menu, "rename_tabs").disabled ~= nil)
+assert(menu_pick(stale_menu, "legend").disabled == nil)
 local requests = #tern.fs.list("data/requests")
 click("refresh=all")
 assert(not state.pending.refresh.wait_desktop and #tern.fs.list("data/requests") == requests)
@@ -598,6 +601,29 @@ click(late)
 click("route=4:codex")
 assert(#tern.fs.list("data/requests") == queued and notice() == "That chat moved or closed · now")
 table.insert(h.panes, 4, gone)
+-- Empty state uses text (not detail) so Tern renders the subtitle, and stale route_pane clears on refresh.
+snap.at = h.now
+snap.status_rev += 1
+sync()
+click("route_toggle=1")
+assert(state.route_pane == "1" and #h.host.view(state).layer.kids == 1)
+h.panes[1].state = "working"
+snap.status_rev += 1
+sync()
+assert(state.route_pane == nil and #h.host.view(state).layer.kids == 0)
+assert(h.host.key(state, { name = "escape" }, cx) == false)
+h.panes[1].state = "idle"
+local saved_panes = h.panes
+h.panes = { { pane = 100 } }
+snap.list = {}
+snap.status_rev += 1
+sync()
+local empty_node = view().empty
+assert(empty_node and empty_node.p.title == "No active sessions" and type(empty_node.p.text) == "string" and empty_node.p.detail == nil)
+h.panes = saved_panes
+snap.list = h.panes
+snap.status_rev += 1
+sync()
 -- Turn changes after the click but before the desktop consumes the request.
 h.reset(h.now)
 tern.process.run = run

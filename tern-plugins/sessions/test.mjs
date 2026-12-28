@@ -505,7 +505,7 @@ assert(state.pending["4"].op == "cancel")
 h.panes[4].route_held = nil
 -- A card whose turn went to another chat has no buttons, because every one would be refused.
 h.panes[4].moved = true
-card("acp:chat:moved")
+pcall(card, "acp:chat:moved") -- it returns a button, and there is none
 assert(#view().r4.kids == 1 and view().r4.kids[1].kids:match("^↩ moved to another chat"))
 h.panes[4].moved = nil
 -- A click on a card that is gone, because its chat was handed off.

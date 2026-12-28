@@ -598,8 +598,28 @@ def test_per_minute_wording_and_short_waits_beat_the_quota_wording(provider, std
     assert why(provider, stdout) == "throttled"
 
 
+def codex_failed(**error):
+    return json.dumps({"type": "turn.failed", "error": {"message": "You've hit your usage limit.", **error}})
+
+
+@pytest.mark.parametrize("provider, stdout, kind", [
+    ("codex", codex_failed(), "exhausted"),
+    ("codex", codex_failed(code="rate_limit_exceeded"), "throttled"),
+    ("codex", codex_failed(code="overloaded_error"), "throttled"),
+    ("codex", codex_failed(code="context_length_exceeded"), "unclear"),
+    ("codex", codex_failed(code="usage_limit_reached", resets_in_seconds=60), "throttled"),
+    ("codex", codex_failed(code="usage_limit_reached", resets_in_seconds=14400), "exhausted"),
+    ("codex", codex_end("You've hit your usage limit for this minute."), "throttled"),
+    ("claude", claude_end(result="You've hit your turn limit \u00b7 resets in 4h", api_error=None, api_error_type=None, api_error_status=None), "unclear"),
+    ("omp", json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 429,
+        "errorMessage": "You've hit your usage limit.", "error": {"retry_after": 30}}}), "throttled"),
+])
+def test_the_providers_own_fields_beat_its_wording(provider, stdout, kind):
+    assert why(provider, stdout) == kind
+
+
 @pytest.mark.parametrize("text, seconds", [
-    ("Retry-After: 15", 15), ("retry-after-ms=15000", 15), ("retry-after-ms=506386000", 506386), ('"retryDelay": "34.5s"', 34.5),
+    ('"resets_in_seconds": 60', 60), ('"retry_after_seconds": 7200', 7200), ("Retry-After: 15", 15), ("retry-after-ms=15000", 15), ("retry-after-ms=506386000", 506386), ('"retryDelay": "34.5s"', 34.5),
     ("Please retry in 34s", 34), ("try again in 5 minutes", 300), ("Resets in 4h24m58s.", 15898), ("reset after 2 hours", 7200),
     ("Retry in 3600 seconds", 3600), ("wait 20 seconds", 20), ("retry in 90s, resets in 4h", 90),
     ("resets 9pm", None), ("try again at 11:14 AM", None), ("retry after 11:14 AM", None), ("reset after 3pm", None), ("no wait here", None),

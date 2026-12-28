@@ -21,6 +21,10 @@ local RESET_SLACK_S = 90 -- wait past the reset before sending "continue"
 local UNKNOWN_RETRY_S = 30 * 60 -- retry interval if reset time is unknown
 local RETRY_S = 30 -- input not ready: retry this often...
 local GIVE_UP_S = 30 * 60 -- ...for at most this long past due time
+local ROUTE_TIMEOUT_MS = 180000
+-- How long a route we lost sight of may still open a new chat. `tern-orch reroute` can take about 30 min
+-- when every step runs into its own time limit: 16 for the note, 14 around it.
+local ROUTE_GRACE_S = 40 * 60
 
 local DATA = tern.plugin.data
 local REQUESTS = DATA .. "/requests"
@@ -84,6 +88,10 @@ local function follow_moved_pane(pane: number): number
 	return cur
 end
 
+local function moved_mark(doc: any): string
+	return if type(doc) == "table" then tostring(doc.to) .. ":" .. tostring(doc.at) else ""
+end
+
 -- True when this lead pane was handed off to another pane that is still live.
 local function is_moved_pane(pane: number, live_panes: { [number]: boolean }): boolean
 	local doc = read_moved_doc(tostring(pane))
@@ -130,7 +138,11 @@ local last_quota_refresh_req = 0
 -- handled: { [pane_key] = { msg = string, at = number } }, the stop auto-continue is finished with,
 -- because it was resumed or cancelled. Forgotten once the chat has moved on.
 local HANDLED_KEEP_S = 8 * 24 * 3600 -- longer than the longest quota window
-local schedule = { auto = false, items = {}, handled = {} }
+-- routes: { [pane_key] = { target, at, wait = number, msg = string?, item = the paused alarm?, ... } }, a chat being
+-- moved to another lead. Its alarm waits in `item`, where nothing can send it, until we know which chat has the
+-- turn. Without an entry in `routing_panes` its process is out of sight: it was killed, or Tern restarted.
+--   held: can't be decided, so the owner has to. over: it didn't land and the alarm is back, but it still might.
+local schedule = { auto = false, items = {}, handled = {}, routes = {} }
 
 local function str(v: any): string?
 	if type(v) == "string" and v ~= "" then
@@ -240,6 +252,12 @@ local function load_schedule()
 		for key, done in if type(doc.handled) == "table" then doc.handled else {} do
 			if type(done) == "table" and os.time() - (tonumber(done.at) or 0) < HANDLED_KEEP_S then
 				schedule.handled[key] = done
+			end
+		end
+		for key, r in if type(doc.routes) == "table" then doc.routes else {} do
+			if type(r) == "table" and type(r.target) == "string" and type(r.wait) == "number"
+				and os.time() - (tonumber(r.at) or 0) < HANDLED_KEEP_S then
+				schedule.routes[key] = r
 			end
 		end
 	end
@@ -445,11 +463,43 @@ end
 -- Snapshot for the host block (and other clients)
 ---------------------------------------------------------------------------
 
+local ROUTE_TARGETS = {
+	claude = "Claude Code",
+	codex = "Codex",
+	agy = "agy",
+	stencil = "omp pass",
+	opencode = "OpenCode",
+}
+
+-- "11:21 AM", with the date when it isn't soon.
+local function clock(t: number): string
+	local s = os.date(if t - os.time() < 20 * 3600 then "%I:%M %p" else "%b %d, %I:%M %p", t)
+	return (string.gsub(string.gsub(s, "^0", ""), " 0", " "))
+end
+
 local last_list = {}
 local list_fresh = false -- whether last_list is from this tick
 local transcript_cache: { [string]: { at: number, turns: number?, chars: number? } } = {}
 
+local function drop_route(pane_key: string)
+	local r = schedule.routes[pane_key]
+	if r then
+		pcall(tern.fs.remove, r.status)
+		schedule.routes[pane_key] = nil
+	end
+end
+
+-- Whether a route may still take this chat's turn, so nothing else may start on it.
+local function route_busy(pane_key: string): boolean
+	local r = schedule.routes[pane_key]
+	return routing_panes[pane_key] ~= nil or (r ~= nil and not r.over and not r.held)
+end
+
 local function arm(pane_key: string, at: number, msg: string?, estimated: boolean?, auto: boolean?)
+	local r = schedule.routes[pane_key]
+	if r and r.held then
+		drop_route(pane_key) -- the owner decided
+	end
 	schedule.items[pane_key] = {
 		at = at,
 		armed = os.time(),
@@ -462,8 +512,15 @@ end
 
 -- This stop is dealt with: auto-continue must not touch the chat again until it has moved on.
 local function finish_stop(pane_key: string, msg: string?)
-	local it = schedule.items[pane_key]
+	local r = schedule.routes[pane_key]
+	local it = schedule.items[pane_key] or (r and r.item)
 	schedule.items[pane_key] = nil
+	if r then
+		r.item = nil
+		if r.held then
+			drop_route(pane_key)
+		end
+	end
 	msg = msg or (if it then it.msg else nil)
 	if msg then
 		schedule.handled[pane_key] = { msg = msg, at = os.time() }
@@ -502,8 +559,10 @@ end
 -- Whether auto-continue may type into this chat at all right now. Checked when a resume is armed and
 -- again at the moment it is sent, because hours pass in between.
 local function auto_allowed(key: string, a: any): boolean
+	local r = schedule.routes[key]
 	return schedule.auto
-		and not routing_panes[key]
+		and not route_busy(key)
+		and not (r and r.held)
 		and str(a.state) == "idle"
 		and not str(a.delivery_error)
 		and not is_delegate_pane(key)
@@ -741,9 +800,11 @@ local function publish(cx: any, force: boolean?)
 			local state = str(a.state) or "unknown"
 			local is_delegate = is_delegate_pane(key)
 			local parked = parked_map[a.pane] == true
+			local r = schedule.routes[key]
 			if is_superseded(a.pane, state, is_delegate, parked, live_panes) then
-				if schedule.items[key] ~= nil then
+				if schedule.items[key] ~= nil or (r and r.item) then
 					schedule.items[key] = nil
+					if r then r.item = nil end
 					save_schedule()
 				end
 				continue
@@ -766,6 +827,25 @@ local function publish(cx: any, force: boolean?)
 			end
 			if done and not a.unverified_footer and (state == "working" or (said and done.msg ~= said)) then
 				schedule.handled[key], done = nil, nil
+				save_schedule()
+			end
+			if r and not a.unverified_footer then
+				r.msg = r.msg or said
+				if state == "working" or (said and r.msg ~= said) then
+					-- The chat moved on, so its old turn has nothing left to resume.
+					local running = routing_panes[key] ~= nil
+					if r.item or not running then
+						r.item = nil
+						if not running then
+							drop_route(key)
+							r = nil
+						end
+						save_schedule()
+					end
+				end
+			end
+			if r and r.item and r.item.auto and not schedule.auto then
+				r.item = nil
 				save_schedule()
 			end
 			if it and a.unverified_footer and str(it.msg) and it.msg:match("^acp:")
@@ -795,8 +875,12 @@ local function publish(cx: any, force: boolean?)
 				end
 			end
 
-			if state == "exited" and routing_panes[key] then
+			if state == "exited" and (routing_panes[key] or r) then
 				routing_panes[key] = nil
+				if r then
+					schedule.routes[key], r = nil, nil -- its callback still removes the status file
+					save_schedule()
+				end
 			end
 			local turns, chars = omp_stats(cx, a.pane, state, model, command)
 			local tab_name = tab_names[a.pane]
@@ -804,15 +888,20 @@ local function publish(cx: any, force: boolean?)
 			local parent = rec and tonumber(rec.parent_pane)
 			local rp = routing_panes[key]
 			local routing_status = if rp then read_op_status(rp.status_file) else nil
-			it = schedule.items[key]
+			local unclear = not rp and r and route_busy(key)
+			if unclear then
+				routing_status = "Route to " .. (ROUTE_TARGETS[r.target] or r.target) .. " unclear · checking until " .. clock(r.wait)
+			end
+			it = schedule.items[key] or (r and r.item)
 			local item = {
 				pane = a.pane,
 				state = state,
 				tab_name = tab_name,
 				last = last,
 				stop_token = a.stop_token,
-				routing_to = if rp then rp.target else nil,
+				routing_to = if rp then rp.target elseif unclear then r.target else nil,
 				routing_status = routing_status,
+				route_held = if r and r.held then true else nil,
 				model = model,
 				short_model = short_model(model, command),
 				command = command,
@@ -838,7 +927,7 @@ local function publish(cx: any, force: boolean?)
 			table.insert(sig, table.concat({
 				key, state, a.stop_token or "", if limited then "L" else "n", if parked then "P" else "p",
 				tab_name or "", tostring(item.resume_at), tostring(reset), item.routing_to or "",
-				item.routing_status or "",
+				item.routing_status or "", if item.route_held then "H" else "",
 			}, ":"))
 		end
 	end
@@ -916,13 +1005,6 @@ local function resume_now(cx: any, pane_key: string): boolean
 	return ok
 end
 
-local ALLOWED_ROUTE_TARGETS = {
-	claude = "Claude Code",
-	codex = "Codex",
-	agy = "agy",
-	stencil = "omp pass",
-	opencode = "OpenCode",
-}
 local pending_toasts: { { level: string, title: string, body: string? } } = {}
 local pending_publish = false
 
@@ -1104,8 +1186,126 @@ local function route_hints(cx: any, a: any): {string}
 	return hints
 end
 
+-- What the move leaves behind, as late as it can: a delegate's next turn, or a chat's moved record.
+local function route_landed(key: string, r: any): boolean
+	if r.turn then
+		return tern.fs.exists(DELEGATE_JOBS .. r.delegate_id .. "/turn-" .. (r.turn + 1) .. "/spec.json")
+	end
+	local doc = read_moved_doc(key)
+	return type(doc) == "table" and type(doc.to) == "number" and doc.to ~= tonumber(key)
+		and moved_mark(doc) ~= r.moved and (tonumber(doc.at) or r.at) >= r.at
+end
+
+-- A chat's new tab opens up to 2 minutes before its moved record is written. Whatever stops the backend in
+-- between leaves "launch" as its last stage, unless its error says that Tern opened no tab.
+local NO_TAB = { "^tern new failed", "^tern new could not be started", "^the tern command is not", "^Tern can't start" }
+local function maybe_opened(key: string, r: any, why: string?): boolean
+	for _, said in NO_TAB do
+		if why and string.match(why, said) then
+			return false
+		end
+	end
+	if r.turn then
+		return route_landed(key, r)
+	end
+	if not tern.fs.exists(r.status) then
+		return false
+	end
+	local ok, doc = pcall(function() return tern.json.decode(tern.fs.read(r.status, 4096)) end)
+	return not ok or type(doc) ~= "table" or doc.stage == "launch"
+end
+
+local function pause_for_route(key: string, a: any, target: string, status_path: string, name: string?): any
+	local now, before = os.time(), schedule.routes[key]
+	local rec = read_state_doc(key, { DELEGATE_PANES }, 16384)
+	local r = {
+		target = target,
+		at = now,
+		wait = now + ROUTE_GRACE_S,
+		msg = if a.unverified_footer then nil else said_last(a),
+		item = schedule.items[key] or (before and before.item),
+		moved = moved_mark(read_moved_doc(key)),
+		delegate_id = rec and str(rec.delegate_id),
+		turn = if rec and str(rec.delegate_id) then tonumber(rec.turn) else nil,
+		status = status_path,
+		name = name,
+	}
+	schedule.items[key], schedule.routes[key] = nil, r
+	save_schedule()
+	return r
+end
+
+-- The route opened no chat, so the old one gets its alarm back. Returns what to add to the outcome.
+local function restore_alarm(key: string, r: any): string
+	if schedule.routes[key] ~= r then
+		return ""
+	end
+	local it, now, tail = r.item, os.time(), ""
+	r.item = nil
+	drop_route(key)
+	if it and (schedule.auto or not it.auto) then
+		if it.at < now and now - math.max(it.at, r.wait) <= GIVE_UP_S then
+			it.at = now -- the time spent routing doesn't count as giving up
+		end
+		schedule.items[key] = it
+		tail = " · still resumes " .. (if it.at <= now then "now" else (if it.estimated then "~" else "") .. clock(it.at))
+	end
+	save_schedule()
+	return tail
+end
+
+-- Decides which chat has the turn once the route's process is gone. `why` is its error if it ended by itself.
+-- False while it may still land.
+local function settle_route(key: string, r: any, why: string?, id: string?): boolean
+	local route = "Route to " .. (ROUTE_TARGETS[r.target] or r.target)
+	local who = if r.name then r.name .. ": " else ""
+	local opened = maybe_opened(key, r, why)
+	if (opened or not why) and route_landed(key, r) then
+		drop_route(key)
+		finish_stop(key, r.msg)
+		completed(id, "success", "Routed to " .. (ROUTE_TARGETS[r.target] or r.target), who .. "the new chat has it, the old one won't resume.")
+	elseif r.over or r.held then
+		return true
+	elseif not why and os.time() < r.wait then
+		return false
+	elseif opened then
+		r.held = true
+		pcall(tern.fs.remove, r.status)
+		save_schedule()
+		completed(id, "warning", route .. " unclear" .. (if r.item then " · resume " .. clock(r.item.at) .. " on hold" else ""),
+			who .. "look for a new tab, then choose Resume, Route or Cancel here." .. (if why then " " .. why else ""))
+	else
+		local paused = r.item ~= nil
+		local tail = restore_alarm(key, r)
+		if not why then
+			r.over = true
+			schedule.routes[key] = r -- if it lands after all, the alarm goes
+			save_schedule()
+		end
+		completed(id, if why then "error" else "warning", route .. (if why then " failed" else " didn't land") .. tail,
+			if why then (if paused then who else "") .. why else r.name)
+	end
+	return true
+end
+
+local routes_at = os.time()
+local function settle_routes()
+	local now = os.time()
+	local slept = now - routes_at > 60 -- the PC slept, and so did the backend
+	routes_at = now
+	for key, r in schedule.routes do
+		if slept and not r.over and not r.held then
+			r.wait = now + ROUTE_GRACE_S
+			save_schedule()
+		end
+		if not routing_panes[key] then
+			settle_route(key, r, nil, nil)
+		end
+	end
+end
+
 local function route_session(cx: any, key: string, a: any, target: string, id: string?)
-	local target_name = ALLOWED_ROUTE_TARGETS[target]
+	local target_name = ROUTE_TARGETS[target]
 	if not target_name then
 		report(cx, id, "warning", "Unknown route target", nil)
 		return
@@ -1114,15 +1314,20 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 		report(cx, id, "warning", "Session is in flight", "Wait until it finishes before routing.")
 		return
 	end
-	if routing_panes[key] then
+	if route_busy(key) then
 		cx:toast("info", "Already routing this session…")
+		return
+	end
+	local recent = recent_resumes[key]
+	if recent and recent.msg == said_last(a) and os.time() - recent.at < RESUME_COOLDOWN_S then
+		report(cx, id, "info", "Already sent continue", "Wait for its reply before routing.")
 		return
 	end
 	route_seq += 1
 	local token = route_seq
 	local status_path = DATA .. "/op-route-" .. key .. "-" .. os.time() .. "-" .. token .. ".json"
 	routing_panes[key] = { target = target, token = token, status_file = status_path }
-	finish_stop(key, said_last(a))
+	local r = pause_for_route(key, a, target, status_path, live_tab_names(cx)[a.pane])
 	publish(cx, true)
 	local argv = { tern_orch_exe(), "reroute", "--pane", key, "--to", target, "--status-file", status_path, "--json" }
 	local cwd, model, cmd = str(a.cwd), str(a.model), str(a.command)
@@ -1156,9 +1361,8 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 	end
 	-- Never close over tick()'s scoped WindowCx inside an async process callback: Tern destructs it
 	-- once the hook returns. Queue UI feedback + forced publish for the next tick(cx).
-	local ok, err = pcall(tern.process.run, argv, { cwd = REPO_ROOT, timeout_ms = 180000 }, function(res)
+	local ok, err = pcall(tern.process.run, argv, { cwd = REPO_ROOT, timeout_ms = ROUTE_TIMEOUT_MS }, function(res)
 		if hints_file then pcall(tern.fs.remove, hints_file) end
-		pcall(tern.fs.remove, status_path)
 		if routing_panes[key] and routing_panes[key].token == token then
 			routing_panes[key] = nil
 		end
@@ -1171,6 +1375,10 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 		end
 		if res.status == 0 and doc and doc.ok then
 			watch_reroute(doc)
+			if schedule.routes[key] == r then
+				drop_route(key)
+				finish_stop(key, r.msg)
+			end
 			local title = "Routed to " .. target_name
 			local model = str(doc.model)
 			if model then
@@ -1181,18 +1389,28 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 				title = title .. " · summary by " .. w
 			end
 			completed(id, "success", title, str(doc.summary) or target_name)
+		elseif schedule.routes[key] == r and (res.timed_out or res.status == -1) then
+			-- Tern killed it, but what it had started may still finish.
+			if not settle_route(key, r, nil, id) then
+				completed(id, "warning", "Route to " .. target_name .. " unclear · checking until " .. clock(r.wait), "Nothing is sent until then.")
+			end
+			return -- the status file says how far it got
 		else
 			local why = (doc and str(doc.error)) or one_line(str(res.stderr)) or "reroute failed"
-			completed(id, "error", "Route to " .. target_name .. " failed", why)
+			if schedule.routes[key] == r then
+				settle_route(key, r, why, id)
+			else
+				completed(id, "error", "Route to " .. target_name .. " failed", why)
+			end
 		end
+		pcall(tern.fs.remove, status_path)
 	end)
 	if not ok then
 		if hints_file then pcall(tern.fs.remove, hints_file) end
-		pcall(tern.fs.remove, status_path)
 		if routing_panes[key] and routing_panes[key].token == token then
 			routing_panes[key] = nil
 		end
-		report(cx, id, "error", "Couldn't run tern-orch reroute", one_line(tostring(err)))
+		report(cx, id, "error", "Couldn't run tern-orch reroute" .. restore_alarm(key, r), one_line(tostring(err)))
 	end
 end
 
@@ -1210,7 +1428,7 @@ local function clean_parked(cx: any, id: string?): (number, number)
 	local closed, skipped_working, failed = 0, 0, 0
 	local sched_changed = false
 	for pid in parked_panes(cx) do
-		if working[pid] or routing_panes[tostring(pid)] then
+		if working[pid] or route_busy(tostring(pid)) then
 			skipped_working += 1
 		else
 			local ok = pcall(function()
@@ -1219,8 +1437,9 @@ local function clean_parked(cx: any, id: string?): (number, number)
 			if ok then
 				closed += 1
 				local key = tostring(pid)
-				if schedule.items[key] ~= nil then
+				if schedule.items[key] ~= nil or schedule.routes[key] then
 					schedule.items[key] = nil
+					drop_route(key)
 					sched_changed = true
 				end
 			else
@@ -1294,7 +1513,8 @@ local function handle_requests(cx: any)
 			local a = find_agent(key)
 			local id = str(req.id)
 			if req.op == "ask" or req.op == "interrupt" or req.op == "stop" then
-				local it = schedule.items[key]
+				local r = schedule.routes[key]
+				local it = schedule.items[key] or (r and r.item)
 				if it and it.auto then -- the owner is busy with this chat, even if it is missing right now
 					finish_stop(key, if a then said_last(a) else nil)
 				end
@@ -1342,7 +1562,7 @@ local function handle_requests(cx: any)
 				save_schedule()
 				record("success", if schedule.auto then "Auto-resume: ON" else "Auto-resume: OFF", id)
 				publish(cx, true)
-			elseif routing_panes[key] and (req.op == "now" or req.op == "arm" or req.op == "arm_in" or req.op == "cancel") then
+			elseif route_busy(key) and (req.op == "now" or req.op == "arm" or req.op == "arm_in") then
 				report(cx, id, "warning", "Already routing this session…", nil)
 			elseif (req.op == "now" or req.op == "arm" or req.op == "arm_in" or req.op == "cancel") and a
 				and (a.unverified_footer or req.stop_token ~= a.stop_token or (a.stop_token and not list_fresh)) then
@@ -1661,6 +1881,7 @@ local function tick(cx: any)
 	pending_publish = false
 	pcall(flush_pending, cx)
 	pcall(pin_pages, cx)
+	pcall(settle_routes)
 	pcall(publish, cx, force_pub)
 	pcall(handle_requests, cx)
 	pcall(run_schedule, cx)

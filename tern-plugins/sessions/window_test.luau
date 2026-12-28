@@ -108,7 +108,8 @@ end
 local function start(auto: boolean, windows: any)
 	h.reset(NOON)
 	last_quota_refresh_req, quota_cache.mtime_check, quota_cache.doc = 0, 0, nil
-	schedule.auto, schedule.items, schedule.handled = false, {}, {}
+	schedule.auto, schedule.items, schedule.handled, schedule.routes = false, {}, {}, {}
+	table.clear(routing_panes)
 	table.clear(recent_resumes)
 	table.clear(asked)
 	read_usage(windows)
@@ -961,6 +962,31 @@ do
 	h.request({ op = "auto", on = true, id = "req-b" })
 	h.tick()
 	check("done_ids tracks concurrent receipts", h.kv.agents.done_ids["req-a"] ~= nil and h.kv.agents.done_ids["req-b"] ~= nil)
+end
+
+-- A route that doesn't land must not cost the chat its scheduled resume --------------------------
+
+do
+	local DUE = at(23, 12, 40) + 90
+	-- Armed for 12:41:30, then Route is clicked. The backend answers when the test flushes it.
+	local function routing(reply: any)
+		stopped()
+		h.defer_proc = true
+		h.route_reply = reply
+		h.request({ op = "route", pane = "1", target = "codex", id = "rt" })
+		h.tick()
+	end
+	local function answer()
+		h.flush_procs()
+		h.tick()
+	end
+
+	routing({ ok = false, error = "offline" })
+	answer()
+	check("route failed: the alarm is back", schedule.items["1"] and schedule.items["1"].at == DUE
+		and schedule.items["1"].auto and schedule.handled["1"] == nil)
+	h.run_until(at(23, 13, 30))
+	check("route failed: resumed once at its time", #h.asked == 1 and h.asked[1] == "1:continue")
 end
 
 if failures > 0 then

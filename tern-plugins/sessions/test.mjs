@@ -97,7 +97,7 @@ local tern = {
 		run = function(argv, _opts, cb)
 			table.insert(h.ran, copy(argv))
 			if cb then
-				local res = { status = 0, stdout = h.route_reply or { ok = true, summary = "routed" }, stderr = "" }
+				local res = h.route_result or { status = 0, stdout = h.route_reply or { ok = true, summary = "routed" }, stderr = "" }
 				if h.defer_proc then
 					table.insert(h.pending_procs, function() cb(res) end)
 				else
@@ -131,10 +131,10 @@ function h.run_until(t)
 	end
 end
 function h.reload(schedule, load)
-	schedule.auto, schedule.items, schedule.handled = false, {}, {}
+	schedule.auto, schedule.items, schedule.handled, schedule.routes = false, {}, {}, {}
 	load()
 end
-function h.reset(now) h.now = now; h.files = {}; h.asked = {}; h.ran = {}; h.closed = {}; h.toasts = {}; h.pending_procs = {}; h.defer_proc = false; h.panes = {}; h.route_reply = nil; h.agents = {} end
+function h.reset(now) h.now = now; h.files = {}; h.asked = {}; h.ran = {}; h.closed = {}; h.toasts = {}; h.pending_procs = {}; h.defer_proc = false; h.panes = {}; h.route_reply = nil; h.route_result = nil; h.agents = {} end
 `;
 
 // December 2026 in this machine's time zone, from node rather than Luau.

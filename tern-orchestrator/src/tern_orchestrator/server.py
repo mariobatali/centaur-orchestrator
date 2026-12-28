@@ -749,6 +749,10 @@ def _view(state: dict[str, Any], compact: bool) -> dict[str, Any]:
     for field in ("error", "rescued", "rerouted", "text"):
         if value := clip(state.get(field)):
             out[field] = value
+    if moves := state.get("transfers"):
+        out["transfers"] = [{**m, "evidence": clip(m["evidence"])} if "evidence" in m else m for m in moves]
+    if isinstance(stop := state.get("quota_stop"), dict):
+        out["quota_stop"] = clip(f"{stop.get('kind')}: {stop.get('note')}")
     if state.get("status") in ("failed", "lost") and (hint := clip(state.get("stderr"))):
         out["stderr_hint"] = hint
     if denied := state.get("denied"):

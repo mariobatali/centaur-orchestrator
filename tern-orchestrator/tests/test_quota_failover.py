@@ -410,3 +410,121 @@ def test_run_omp_writer_sets_no_tools_system_prompt(monkeypatch):
     assert "--system-prompt" in seen["argv"] and "--no-tools" in seen["argv"]
     sp = seen["argv"][seen["argv"].index("--system-prompt") + 1]
     assert "no tools" in sp.lower()
+
+
+CODEX_OUT = "You\u2019ve hit your usage limit. Visit https://chatgpt.com/settings/usage or try again at 11:14 AM."
+CLAUDE_OUT = {
+    "type": "result", "subtype": "success", "is_error": True, "api_error_status": 429, "session_id": "s-1",
+    "api_error": "usage_limit_reached", "result": "You've hit your 5-hour limit \u00b7 resets 9pm (America/Los_Angeles)",
+}
+OMP_OUT = "429 Your omp pass usage limit has been reached until the current window resets. (type=plan_limit)"
+
+
+def omp_message(reply, error=None, status=None):
+    stop = {"stopReason": "error", "errorMessage": error, "errorStatus": status} if error else {"stopReason": "stop"}
+    return {"type": "message_end", "message": {"role": "assistant", "content": [{"type": "text", "text": reply}], **stop}}
+
+
+def codex_failure(message, reply="on it"):
+    return [{"type": "item.completed", "item": {"type": "agent_message", "text": reply}},
+            {"type": "turn.failed", "error": {"message": message}}]
+
+
+def agy_failure(message, reply=""):
+    return [{"event": "result", "result": {"conversation_id": "c-1", "status": "ERROR", "response": reply, "error": message}}]
+
+
+@pytest.fixture
+def failing_turn(monkeypatch, tmp_path, repo):
+    """Runs one turn whose CLI prints `events` and fails; whatever it is moved to answers. Returns (result, job)."""
+
+    def go(provider, model, events, *, stderr="", subs=None):
+        (tmp_path / "first.json").write_text(json.dumps([events, stderr]), encoding="utf-8")
+        script = tmp_path / "cli.py"
+        script.write_text(
+            "import json, sys\nfrom pathlib import Path\n"
+            "here = Path(__file__).parent\nfirst = here / 'first.json'\n"
+            "if first.exists():\n"
+            "    events, err = json.loads(first.read_text('utf-8'))\n    first.unlink()\n"
+            "    print('\\n'.join(map(json.dumps, events)))\n    print(err, file=sys.stderr)\n    sys.exit(1)\n"
+            f"print({json.dumps(omp_message('finished elsewhere'))!r})\n",
+            encoding="utf-8",
+        )
+        monkeypatch.setattr(providers, "find_exe", lambda p: [sys.executable, str(script)])
+        monkeypatch.setattr(worker, "_validate_argv", lambda provider, argv: None)
+        known = {"stencil": {"available": True}, "opencode": {"available": True}} if subs is None else subs
+        monkeypatch.setattr(handoff_writer, "omp_subscriptions", lambda exe=None: known)
+        monkeypatch.setattr(handoff_writer, "write_handoff", lambda ctx, **kw: ("## Goal\nGo on", "deterministic"))
+        job_dir = tmp_path / "state" / "jobs" / f"{provider}-abc123"
+        turn = job_dir / "turn-1"
+        turn.mkdir(parents=True)
+        job = {"id": f"{provider}-abc123", "provider": provider, "model": model, "effort": "medium", "access": "write",
+               "label": "fix", "cwd": str(repo), "worktree": None, "git": None, "parent_pane": None}
+        (job_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
+        argv, stdin = providers.build_command(provider, [sys.executable, str(script)], "go", str(repo), model=model)
+        spec = {"argv": argv, "exe": 2, "stdin": stdin, "session_id": None}
+        (turn / "spec.json").write_text(json.dumps(spec), encoding="utf-8")
+        return worker.run(turn, 1, None, None), json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+
+    return go
+
+
+@pytest.mark.parametrize("provider, model, events, old", [
+    ("claude", "claude-opus-5-6", [CLAUDE_OUT], "claude"),
+    ("codex", "gpt-6.3-astra", codex_failure(CODEX_OUT), "codex"),
+    ("agy", "gemini-4-neon", agy_failure("Individual quota reached. Resets in 4h24m58s."), "agy"),
+    ("omp", "stencil/openai/gpt-6.3-astra", [omp_message("", OMP_OUT, 429)], "stencil"),
+])
+def test_a_real_stop_moves_the_job_and_says_why(failing_turn, provider, model, events, old):
+    result, job = failing_turn(provider, model, events)
+    assert result["status"] == "completed" and result["text"] == "finished elsewhere"
+    (move,) = result["transfers"]
+    paid = old == "stencil"  # its only other home is OpenCode
+    assert (move["from"], move["to"], move["costs_money"]) == (old, "opencode" if paid else "stencil", paid)
+    assert move["reason"] == "exhausted" and "limit" in move["evidence"] or "quota" in move["evidence"]
+    assert ("costs money" in result["rerouted"]) is paid
+    assert job["provider"] == "omp" and "quota_stop" not in result
+
+
+@pytest.mark.parametrize("provider, model, events, kind", [
+    ("codex", "gpt-6.3-astra", codex_failure("connection reset", "added rate limit middleware"), "unclear"),
+    ("agy", "gemini-4-neon", agy_failure("connection lost", "added rate limit middleware"), "unclear"),
+    ("claude", "claude-opus-5-6", [{**CLAUDE_OUT, "api_error": None, "api_error_status": None, "result": "I added rate limit middleware"}], "unclear"),
+    ("omp", "stencil/openai/gpt-6.3-astra", [omp_message("added rate limit middleware", "fetch failed")], "unclear"),
+    ("codex", "gpt-6.3-astra", codex_failure("exceeded retry limit, last status: 429 Too Many Requests"), "throttled"),
+    ("omp", "stencil/openai/gpt-6.3-astra", [omp_message("", "HTTP 429 rate limit exceeded", 429)], "throttled"),
+])
+def test_anything_else_stays_where_it_is_with_a_note(failing_turn, provider, model, events, kind):
+    result, job = failing_turn(provider, model, events, stderr="WARN usage limit reached, too many requests")
+    assert result["status"] == "failed" and "transfers" not in result and "rerouted" not in result
+    assert result["quota_stop"]["kind"] == kind and result["quota_stop"]["evidence"]
+    assert "not moved" in result["quota_stop"]["note"]
+    assert job["provider"] == provider
+
+
+def test_an_unreadable_quota_probe_moves_nothing(failing_turn, monkeypatch):
+    result, job = failing_turn("codex", "gpt-6.3-astra", codex_failure("connection reset"), subs={})
+    assert result["status"] == "failed" and "quota_stop" not in result and job["provider"] == "codex"
+
+
+def test_a_real_stop_with_nowhere_to_go_is_reported(failing_turn):
+    result, job = failing_turn("codex", "gpt-6.3-astra", codex_failure(CODEX_OUT), subs={})
+    assert result["status"] == "failed" and result["quota_stop"]["kind"] == "exhausted" and job["provider"] == "codex"
+
+
+def test_leads_see_the_move_and_the_note():
+    state = {"status": "failed", "rerouted": "codex -> opencode (m; costs money)", "quota_stop": {"kind": "unclear", "note": "n"},
+             "transfers": [{"from": "codex", "to": "opencode", "costs_money": True}]}
+    short = server._view(state, True)
+    assert "costs money" in short["rerouted"] and "unclear" in short["quota_stop"]
+    assert short["transfers"] == state["transfers"]
+
+
+def test_spawn_does_not_move_a_job_when_the_probe_fails(monkeypatch):
+    started = []
+    monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
+    monkeypatch.setattr(jobs, "spawn", lambda *a, **kw: started.append((a, kw)) or "codex-123456")
+    monkeypatch.setattr(server, "_started", lambda jid, compact: {"delegate_id": jid, "status": "starting"})
+    monkeypatch.setattr(server, "_describe", lambda p: {"available": False, "quota_exhausted": False, "reason": "probe_failed"})
+    (is_err, body), = call(("delegate_spawn", {"provider": "codex", "prompt": "hi", "cwd": "C:/x"}))
+    assert not is_err and started[0][0][0] == "codex" and not started[0][1]

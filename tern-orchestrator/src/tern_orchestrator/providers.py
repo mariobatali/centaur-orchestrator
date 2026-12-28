@@ -142,40 +142,116 @@ CODEX_WINDOWS_NOTE = (
 _SAFE_VALUE = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:/\[\]-]*")
 _MAX_COMMAND_LINE = 32_000  # Windows allows 32,767 UTF-16 units; an emoji is two
 
-# Patterns indicating a provider stopped due to subscription quota / usage limit / prepaid budget.
-_QUOTA_ERROR_RE = re.compile(
-    r"(?:"
-    r"usage\s+limit"
-    r"|hit\s+your\s+(?:\w+\s+)?limit"
-    r"|weekly\s+limit"
-    r"|5[-\s]?hour\s+limit"
-    r"|session\s+limit"
-    r"|quota\s+(?:exceeded|exhausted|reached|limit|max)"
-    r"|out\s+of\s+(?:quota|credits|extra\s+usage)"
-    r"|insufficient[_\s]quota"
-    r"|resource[_\s]exhausted"
-    r"|rate[_\s-]?limit(?:ed|s|\s+exceeded|\s+reached)?"
-    r"|too\s+many\s+requests"
-    r"|\bhttp\s*429\b|\bstatus\s*429\b|\berror\s*429\b"
-    r"|credit\s+balance\s+is\s+too\s+low"
-    r"|budget\s+(?:exhausted|exceeded|limit)"
-    r"|spending\s+limit"
-    r")",
+# Codes a CLI gives in its own JSON for a used-up window or a spent budget. Seen in real stops:
+# usage_limit_reached (claude), plan_limit (omp pass). The others are in the vendors' API docs or CLIs.
+_EXHAUSTED_CODES = {
+    "usage_limit_reached",
+    "usage_limit_exceeded",
+    "plan_limit",
+    "insufficient_quota",
+    "billing_error",
+}
+_THROTTLE_CODES = {"429", "503", "529", "rate_limit_error", "rate_limit_exceeded", "rate_limited", "overloaded_error", "overloaded"}
+
+# What may stand before the CLI's own words: "API Error: 429 ", "RESOURCE_EXHAUSTED (code 429): ".
+_ERROR_PREFIX_RE = re.compile(
+    r"(?:(?:api )?error:?\s+)?(?:[a-z_]+ \(code \d+\):\s*)?(?:(?:http )?\d{3}:?\s+)?", re.IGNORECASE
+)
+_CLAUDE_STOP = (
+    r"(?:you've hit your (?!rate)(?:[\w-]+ ){0,3}limit"
+    r"|(?:claude (?:ai )?)?(?:usage|session|weekly|opus weekly|5[- ]hour) limit reached"
+    r"|you're out of (?:extra )?usage"
+    r"|credit balance is too low)"
+    # Its error is the turn's result text, so the whole of it must be the notice, not a sentence about one.
+    r"(?:\s*[·∙•|]\s*(?:resets? [\w ,:]+(?:\([\w/+-]+\))?|\d+))?\.?$"
+)
+_CODEX_STOP = (
+    r"(?:you've hit your usage limit|usage limit reached|quota exceeded\. check your plan"
+    r"|(?:your workspace is|you're) out of credits|you hit your spend cap)"
+)
+_AGY_STOP = (
+    r"(?:(?:individual |daily |weekly |your )?quota (?:reached|exhausted|exceeded)"
+    r"|you have exhausted your (?:capacity|quota)"
+    r"|you exceeded your current quota)"
+)
+_OMP_STOP = (
+    r"(?:your omp pass usage limit has been reached|monthly usage limit reached"
+    r"|insufficient (?:credits|(?:account )?balance)|budget (?:exhausted|exceeded))"
+)
+# Only ever matched at the start of the turn's terminal error. omp passes on what any vendor said.
+_STOP_RES = {
+    "claude": re.compile(_CLAUDE_STOP, re.IGNORECASE),
+    "codex": re.compile(_CODEX_STOP, re.IGNORECASE),
+    "agy": re.compile(_AGY_STOP, re.IGNORECASE),
+    "omp": re.compile("|".join((_OMP_STOP, _CLAUDE_STOP, _CODEX_STOP, _AGY_STOP)), re.IGNORECASE),
+}
+_THROTTLE_RE = re.compile(
+    r"too many requests|rate[_\s-]?limit|overloaded|at capacity|capacity (?:exhausted|unavailable)|retry[-_ ]after"
+    r"|(?:http|status:?|error:?|code) (?:429|503|529)\b",
     re.IGNORECASE,
 )
+# "Retry in 34s" is a per-minute limit, whatever the sentence before it calls it.
+_SHORT_WAIT_RE = re.compile(r"(?:retry|try again) in \d+(?:\.\d+)?\s*(?:ms|s|sec|seconds?)\b", re.IGNORECASE)
+_LIMIT_TALK_RE = re.compile(
+    r"(?:usage|weekly|session|spending|5[-\s]?hour|hit your(?: \w+)?) limit|quota|rate[_\s-]?limit|too many requests"
+    r"|resource[_\s]exhausted|out of credits|credit balance|budget (?:exhausted|exceeded)|\b429\b",
+    re.IGNORECASE,
+)
+_STOP_NOTES = {
+    "exhausted": "this subscription has run out, and the job was not moved: no other one could take it",
+    "throttled": "a brief limit, not a used-up window, so the job was not moved: send it again shortly",
+    "unclear": "limits are mentioned, but not in a quota stop from the provider, so the job was not moved",
+}
 
 
-def is_quota_error(provider: str, parsed: dict[str, Any], stderr: str = "") -> bool:
-    """Whether a failed turn ended because the subscription hit its quota, rate, or spend limit."""
+def quota_stop(provider: str, parsed: dict[str, Any], stderr: str = "") -> dict[str, str] | None:
+    """What a failed turn says about limits: {"kind", "source", "evidence", "note"}, or None for nothing.
+
+    `exhausted`: a used-up window or spent budget, by a code in the CLI's own events or by its own
+    wording as the turn's terminal error. Only this may move a job to another subscription.
+    `throttled`: a brief limit. `unclear`: just talk of limits, in the reply, stderr or another error.
+    """
     if parsed.get("ok"):
-        return False
-    chunks = [
-        _text(parsed.get("error")),
-        stderr or "",
-        _text(parsed.get("text"))[:2000],
-    ]
-    haystack = "\n".join(c for c in chunks if c)
-    return bool(_QUOTA_ERROR_RE.search(haystack))
+        return None
+    error = _text(parsed.get("error")).replace("\u2019", "'").strip()
+    codes = [str(c).lower() for c in parsed.get("error_codes") or ()]
+    server_fault = any(re.fullmatch(r"5\d\d", c) for c in codes)
+
+    def found(kind: str, source: str, evidence: str) -> dict[str, str]:
+        seen = " ".join(evidence.split())
+        return {"kind": kind, "source": source, "evidence": seen[:300], "note": _STOP_NOTES[kind]}
+
+    if spent := next((c for c in codes if c in _EXHAUSTED_CODES), None):
+        return found("exhausted", "provider code", f"{spent}: {error}")
+    said = error[_ERROR_PREFIX_RE.match(error).end() :]
+    if not server_fault and not _SHORT_WAIT_RE.search(error) and _STOP_RES[provider].match(said):
+        return found("exhausted", "terminal error", error)
+    if brief := next((c for c in codes if c in _THROTTLE_CODES), None):
+        return found("throttled", "provider code", f"{brief}: {error}")
+    # Claude's error can be the reply itself, which may be about anything: only its codes or its "API Error" count.
+    own_words = provider != "claude" or error.lower().startswith("api error")
+    if own_words and (_THROTTLE_RE.search(error) or (_SHORT_WAIT_RE.search(error) and _LIMIT_TALK_RE.search(error))):
+        return found("throttled", "terminal error", error)
+    for source, text in (("terminal error", error), ("reply", _text(parsed.get("text"))), ("stderr", stderr or "")):
+        if hit := _LIMIT_TALK_RE.search(text):
+            return found("unclear", source, text[max(0, hit.start() - 100) : hit.end() + 100])
+    return None
+
+
+def is_quota_error(provider: str, parsed: dict[str, Any]) -> bool:
+    """Whether a failed turn ended because the subscription's window or budget is used up."""
+    stop = quota_stop(provider, parsed)
+    return stop is not None and stop["kind"] == "exhausted"
+
+
+def _codes(*values: Any) -> list[str]:
+    """Error codes, types and HTTP statuses from a CLI's own error event."""
+    return [str(v) for v in values if isinstance(v, (str, int)) and not isinstance(v, bool) and v != ""]
+
+
+def _codes_in(message: Any) -> list[str]:
+    """Codes inside an error message that wraps the vendor's own: `(type=plan_limit)`, `{"code": "..."}`."""
+    return re.findall(r"""["(](?:type|code)["']?\s*[=:]\s*["']?(\w+)""", _text(message))
 
 
 def get(name: str) -> Provider:
@@ -329,14 +405,14 @@ def _records(value: Any) -> list[dict[str, Any]]:
 
 
 def parse_output(provider: str, stdout: str, exit_code: int) -> dict[str, Any]:
-    """One shape for all providers: ok, session_id, text, error, usage, denied."""
+    """One shape for all providers: ok, session_id, text, error, error_codes, usage, denied."""
     parse = {
         "claude": _parse_claude,
         "codex": _parse_codex,
         "agy": _parse_agy,
         "omp": _parse_omp,
     }[provider]
-    out = {"ok": False, "session_id": None, "text": "", "error": None, "usage": None, "denied": []}
+    out = {"ok": False, "session_id": None, "text": "", "error": None, "error_codes": [], "usage": None, "denied": []}
     out.update(parse(stdout))
     out["text"] = _text(out["text"])
     out["error"] = _text(out["error"]) or None
@@ -388,6 +464,9 @@ def _parse_claude(stdout: str) -> dict[str, Any]:
         "session_id": r.get("session_id"),
         "text": text,
         "error": None if ok else (errors or text or r.get("subtype")),
+        "error_codes": []
+        if ok
+        else _codes(r.get("api_error"), r.get("api_error_type"), r.get("api_error_status")),
         "usage": r.get("usage"),
         "denied": [_text(d.get("tool_name")) or "?" for d in _records(r.get("permission_denials"))],
     }
@@ -404,14 +483,16 @@ def _parse_codex(stdout: str) -> dict[str, Any]:
             if isinstance(item, dict) and item.get("type") == "agent_message":
                 out["text"] = item.get("text")  # the last message is the answer
         elif kind == "turn.completed":
-            out.update(ok=True, error=None, usage=event.get("usage"))
+            out.update(ok=True, error=None, error_codes=[], usage=event.get("usage"))
         elif kind == "turn.failed":
-            error = event.get("error")
+            error, codes = event.get("error"), []
             if isinstance(error, dict):
+                codes = _codes(error.get("code"), error.get("type"), error.get("status"))
                 error = error.get("message") or error
-            out.update(ok=False, error=error or "turn failed")
+            out.update(ok=False, error=error or "turn failed", error_codes=codes + _codes_in(error))
         elif kind == "error":
-            out.setdefault("error", event.get("message"))
+            if "ok" not in out:  # it also reports each reconnect here, so the last one counts
+                out["error"] = event.get("message")
     return out
 
 
@@ -457,9 +538,10 @@ def _parse_omp(stdout: str) -> dict[str, Any]:
     seen_assistant = False
     last_stop_reason: str | None = None
     last_error: str | None = None
+    error_codes: list[str] = []
 
     def absorb_assistant(msg: dict[str, Any], *, add_usage: bool) -> None:
-        nonlocal seen_assistant, last_stop_reason, last_error
+        nonlocal seen_assistant, last_stop_reason, last_error, error_codes
         seen_assistant = True
         text = _omp_message_text(msg)
         if text:
@@ -469,8 +551,11 @@ def _parse_omp(stdout: str) -> dict[str, Any]:
             last_stop_reason = stop
         if stop in ("error", "aborted"):
             last_error = _text(msg.get("errorMessage") or msg.get("error")) or f"ended as {stop}"
+            error_codes = _codes_in(last_error) + _codes(msg.get("errorStatus"))
         elif msg.get("errorMessage"):
-            last_error = _text(msg.get("errorMessage"))
+            last_error, error_codes = _text(msg.get("errorMessage")), []
+        elif isinstance(stop, str):
+            last_error, error_codes = None, []  # omp retried by itself and went on
         if add_usage and isinstance(usage := msg.get("usage"), dict):
             for key in ("input", "output", "cacheRead", "cacheWrite", "totalTokens"):
                 val = usage.get(key)
@@ -493,11 +578,12 @@ def _parse_omp(stdout: str) -> dict[str, Any]:
                         absorb_assistant(msg, add_usage=not totals)
         elif kind == "error":
             last_error = _text(event.get("message") or event.get("error")) or "omp error"
+            error_codes = _codes_in(last_error)
 
     if totals:
         out["usage"] = totals
     if last_error or last_stop_reason in ("error", "aborted"):
-        out.update(ok=False, error=last_error or f"ended as {last_stop_reason}")
+        out.update(ok=False, error=last_error or f"ended as {last_stop_reason}", error_codes=error_codes)
     elif seen_assistant:
         out.update(ok=True, error=None)
     return out

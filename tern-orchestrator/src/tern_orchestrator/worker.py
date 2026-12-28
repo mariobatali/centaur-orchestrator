@@ -372,10 +372,11 @@ def run(
             parsed["session_id"] = parsed["session_id"] or first["session_id"]
             parsed["usage"] = _add(first["usage"], parsed["usage"])
             errors += "\n" + read("stderr-2.log")
-    # Mid-job quota failover: if the active subscription hit its quota/spend limit,
-    # write a handoff (`[handoff]` order in routes.toml, else deterministic) and
+    # Mid-job quota failover: only when the provider itself says that the active subscription's window
+    # or budget is used up (`providers.quota_stop`), write a handoff (`[handoff]` order in routes.toml, else deterministic) and
     # continue in-place in the same worktree on the next available subscription.
     rerouted: str | None = None
+    transfers: list[dict[str, Any]] = []
     handoff_file: str | None = None
     active_provider, active_model = provider, model
     tried_subs: set[str] = {panel.subscription_for(active_provider, active_model).lower()}
@@ -386,7 +387,8 @@ def run(
         and not attempt.hung
         and not parsed["ok"]
         and not overdue()
-        and providers.is_quota_error(active_provider, parsed, errors)
+        and (stop := providers.quota_stop(active_provider, parsed))
+        and stop["kind"] == "exhausted"
     ):
         candidates = panel.fallbacks_for(active_provider, active_model, tried=tried_subs)
         if not candidates:
@@ -455,7 +457,20 @@ def run(
             attempt.code = prev_code
             break
         active_provider, active_model = next_provider, next_model
-        rerouted = f"{old_sub} -> {next_sub} ({next_model}; handoff: {writer_used})"
+        paid = next_sub.lower() in panel.OVERFLOW["confirm_spend"]
+        cost = "; costs money" if paid else ""
+        rerouted = f"{old_sub} -> {next_sub} ({next_model}; handoff: {writer_used}{cost})"
+        transfers.append(
+            {
+                "from": old_sub,
+                "to": next_sub,
+                "model": next_model,
+                "costs_money": paid,
+                "reason": stop["kind"],
+                "source": stop["source"],
+                "evidence": stop["evidence"],
+            }
+        )
         rescued = note if not rescued else f"{rescued}; {note}"
         parsed = providers.parse_output(active_provider, read(f"stdout{suffix}.log"), attempt.code)
         parsed["denied"] = list(dict.fromkeys([*prev_parsed["denied"], *parsed["denied"]]))
@@ -476,7 +491,9 @@ def run(
     stderr = "\n".join(
         line for line in errors.splitlines() if "Reading prompt from stdin" not in line
     ).strip()
+    limits = None if attempt.stopped or attempt.hung else providers.quota_stop(active_provider, parsed, stderr)
     ok = parsed.pop("ok") and not attempt.hung
+    parsed.pop("error_codes", None)
     thread_usage = parsed["usage"] if active_provider == "codex" else None
     if thread_usage:  # Codex counts from the start of the thread, the others per turn
         parsed["usage"] = _since(thread_usage, _codex_usage_before(turn))
@@ -489,7 +506,8 @@ def run(
         "exit_code": attempt.code,
         **parsed,
         **({"rescued": rescued} if rescued else {}),
-        **({"rerouted": rerouted} if rerouted else {}),
+        **({"rerouted": rerouted, "transfers": transfers} if rerouted else {}),
+        **({"quota_stop": limits} if limits else {}),
         **({"handoff_file": handoff_file} if handoff_file else {}),
         **({"thread_usage": thread_usage} if thread_usage else {}),
         "session_id": parsed["session_id"] or spec["session_id"],

@@ -230,6 +230,14 @@ def test_strong_evidence_is_never_discarded_even_with_one_candidate(pair):
     pair.panes[1]["cwd"] = "/repo/sub"
     # --resume A still finds A even when cwd moved to subfolder containing only B.
     assert handover.find_chat_for_pane(1, command=f'--resume "{old["key"]}"') == old
+    # Tern ACP wraps resumed sessions as '--resume' '<provider>:<uuid>' in pane args.
+    pair.panes[1]["args"] = ["-c", f"& 'tern.com' 'acp' '--resume' 'claude:{old['key']}'"]
+    assert handover.find_chat_for_pane(1) == old
+    pair.panes[1]["args"] = []
+    # Bare --resume at the end of args must not swallow the next command string as a session ID.
+    pair.panes[1]["args"] = ["claude", "--resume"]
+    assert handover.find_chat_for_pane(1, command="claude", title=new["title"]) == new
+    pair.panes[1]["args"] = []
     # Missing --resume ID refuses instead of silently picking the only other chat.
     with pytest.raises(DelegateError, match="not found in saved chats"):
         handover.find_chat_for_pane(1, command='--resume "deadbeef-dead-beef-dead-beefdeadbeef"')

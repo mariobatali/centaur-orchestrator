@@ -235,14 +235,18 @@ def _guess_app(command: str, model: str) -> str | None:
 
 
 _SESSION = re.compile(
-    r"""(?:^|[\s'"])(?:--resume|-r|--session-id|--conversation-id|codex(?:\.exe)?['"]?\s+['"]?resume)"""
-    r"""['"]?(?:\s+|=)['"]?([a-z0-9][a-z0-9_.-]*)""", re.I,
+    r"""(?:^|[\s'"])(?:--resume|-r|--session-id|--conversation-id|codex(?:\.exe)?['"]?[ \t]+['"]?resume)"""
+    r"""['"]?(?:[ \t]+|=)['"]?([a-z0-9][a-z0-9_.:-]*)""", re.I,
 )
 _HANDOFF = re.compile(r"handoff-[a-z0-9]+-[0-9a-f]{8}-[0-9a-f]{8}\.md", re.I)
 _LIMIT = re.compile(r"out of extra usage|hit your .*limit|usage limit|resets|rate[- ]limit|quota", re.I)
 
 
 def _session_matches(chat: dict[str, Any], token: str) -> bool:
+    if ":" in token:
+        token = token.split(":", 1)[1]
+    if not token:
+        return False
     key = (chat.get("key") or "").lower()
     if token in (key, chat["id"].lower()):
         return True
@@ -263,7 +267,7 @@ def find_chat_for_pane(
     """Identify the saved chat for a live pane using positive evidence. Never guess by recency."""
     live = tern.pane_info(pane) or {}
     cwd = live.get("cwd") or cwd
-    command = " ".join(filter(None, (live.get("command"), " ".join(live.get("args") or []), command)))
+    command = "\n".join(filter(None, (live.get("command"), " ".join(live.get("args") or []), command)))
     saved = live.get("omp_session_file")
     if not saved:
         try:

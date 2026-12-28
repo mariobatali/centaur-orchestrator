@@ -35,6 +35,7 @@ local function make_cx()
 			transcript = function(_, pane, opts)
 				check_alive()
 				h.last_count = opts.last
+				if h.on_transcript then h.on_transcript(pane, opts) end
 				return h.messages or {}
 			end,
 			list = function() check_alive(); if h.list_fails then error("busy") end return h.agents end,
@@ -97,7 +98,7 @@ local tern = {
 		run = function(argv, _opts, cb)
 			table.insert(h.ran, copy(argv))
 			if cb then
-				local res = { status = 0, stdout = h.route_reply or { ok = true, summary = "routed" }, stderr = "" }
+				local res = h.route_result or { status = 0, stdout = h.route_reply or { ok = true, summary = "routed" }, stderr = "" }
 				if h.defer_proc then
 					table.insert(h.pending_procs, function() cb(res) end)
 				else
@@ -131,10 +132,10 @@ function h.run_until(t)
 	end
 end
 function h.reload(schedule, load)
-	schedule.auto, schedule.items, schedule.handled = false, {}, {}
+	schedule.auto, schedule.items, schedule.handled, schedule.routes = false, {}, {}, {}
 	load()
 end
-function h.reset(now) h.now = now; h.files = {}; h.asked = {}; h.ran = {}; h.closed = {}; h.toasts = {}; h.pending_procs = {}; h.defer_proc = false; h.panes = {}; h.route_reply = nil; h.agents = {} end
+function h.reset(now) h.now = now; h.files = {}; h.asked = {}; h.ran = {}; h.closed = {}; h.toasts = {}; h.pending_procs = {}; h.defer_proc = false; h.panes = {}; h.route_reply = nil; h.route_result = nil; h.agents = {}; h.messages = nil; h.on_transcript = nil end
 `;
 
 // December 2026 in this machine's time zone, from node rather than Luau.
@@ -175,9 +176,9 @@ tern.process.run = function(argv, opts, cb)
 end
 h.files[tern.plugin.dir .. "\\session_stats.mjs"] = true
 tern.pane = { list = function() pane_reads += 1; return h.panes end }
-do
+;(function() -- Luau allows 200 locals per function
 ${read("host.luau")}
-end
+end)()
 h.panes = {
 	{ pane = 1, state = "idle" },
 	{ pane = 2, is_delegate = true, parked = true, parent_pane = 1, state = "working", short_model = "opus", delegate_label = "review" },
@@ -353,6 +354,14 @@ assert(string.find(status()[2].kids, "Handing off to Codex · summary by gemini-
 click("arm=4")
 click("route=4:agy")
 assert(#tern.fs.list("data/requests") == n)
+-- The paused alarm can be cancelled while the route runs.
+h.panes[4].resume_at = h.now + 100
+sync()
+assert(#status()[1].kids == 2 and view().r4.kids[2].label == "Cancel resume")
+click(view().r4.kids[2].p.actions.click)
+assert(#tern.fs.list("data/requests") == n + 1 and #view().r4.kids == 1)
+state.pending["4"] = nil
+h.panes[4].resume_at = nil
 h.panes[4].routing_to = nil
 h.panes[4].routing_status = nil
 snap.last_op = { text = "Routed to Codex", level = "success", at = h.now }
@@ -481,6 +490,40 @@ assert(not state.pending["4"] and #tern.fs.list("data/requests") == before_click
 click(current)
 local req = h.files["data/requests/" .. state.pending["4"].id .. ".json"]
 assert(req.stop_token == "acp:chat:current" and req.pane == "4" and req.op == "now")
+-- An alarm on hold after an unclear route says so, isn't counted as scheduled, and waits for the owner.
+h.panes[4].route_held, h.panes[4].resume_at = true, h.now + 100
+card("acp:chat:held")
+assert(#status()[1].kids == 2 and view().r4.kids[1].kids:match("^⚠ route unclear · resume .+ on hold$"))
+assert(view().r4.kids[2].label == "Resume now" and view().r4.kids[3].label == "Cancel" and #view().r4.kids > 3)
+h.panes[4].route_held, h.panes[4].resume_at = nil, nil
+-- The hold can always be cancelled: with its proof gone, with no alarm, and when the proof changes under the click.
+h.panes[4].route_held = true
+local cancel = card("acp:chat:held") and view().r4.kids[2]
+assert(cancel.label == "Cancel")
+card(nil)
+click(cancel.p.actions.click)
+assert(state.pending["4"].op == "cancel")
+h.panes[4].route_held = nil
+-- Also on a delegate that isn't out of quota.
+local was = h.panes[4].limited
+h.panes[4].route_held, h.panes[4].limited = true, false
+assert(card("acp:chat:held") == "cancel=4:acp:chat:held")
+h.panes[4].route_held, h.panes[4].limited = nil, was
+-- A card whose turn went to another chat has no buttons, because every one would be refused.
+h.panes[4].moved = true
+pcall(card, "acp:chat:moved") -- it returns a button, and there is none
+assert(#view().r4.kids == 1 and view().r4.kids[1].kids:match("^↩ moved to another chat"))
+h.panes[4].moved = nil
+-- A click on a card that is gone, because its chat was handed off.
+local late = card("acp:chat:late")
+local gone = table.remove(h.panes, 4)
+snap.at = h.now
+state = h.host.init(cx)
+local queued = #tern.fs.list("data/requests")
+click(late)
+click("route=4:codex")
+assert(#tern.fs.list("data/requests") == queued and status()[2].kids == "⚠ That chat moved or closed · now")
+table.insert(h.panes, 4, gone)
 -- Turn changes after the click but before the desktop consumes the request.
 h.reset(h.now)
 tern.process.run = run

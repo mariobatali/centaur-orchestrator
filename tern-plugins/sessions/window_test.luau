@@ -969,10 +969,10 @@ end
 do
 	local DUE = at(23, 12, 40) + 90
 	-- Armed for 12:41:30, then Route is clicked. The backend answers when the test flushes it.
-	local function routing(reply: any)
+	local function routing(reply: any, result: any)
 		stopped()
 		h.defer_proc = true
-		h.route_reply = reply
+		h.route_reply, h.route_result = reply, result
 		h.request({ op = "route", pane = "1", target = "codex", id = "rt" })
 		h.tick()
 	end
@@ -981,12 +981,302 @@ do
 		h.tick()
 	end
 
+	-- What the owner reads last, and how often the old chat was sent "continue" well after the
+	-- deadline, the wait for the backend and the last retry.
+	local function told(text: string): boolean
+		return string.find(h.kv.agents.last_op.text, text, 1, true) ~= nil
+	end
+	local function sent(name: string, n: number)
+		h.run_until(at(23, 15, 0))
+		check("route " .. name .. ": continue sent " .. n .. "x", #h.asked == n and (n == 0 or h.asked[1] == "1:continue"))
+		check("route " .. name .. ": one move", #h.ran == 1)
+	end
+	local TIMEOUT = { status = -1, stdout = "", stderr = "", timed_out = true }
+	local function stage(name: string)
+		h.files[schedule.routes["1"].status] = { text = "x", stage = name }
+	end
+	local function timed_out(last_stage: string?)
+		routing(nil, TIMEOUT)
+		if last_stage then stage(last_stage) end
+		h.run_until(h.now + 180)
+		answer()
+	end
+
 	routing({ ok = false, error = "offline" })
+	check("route: the alarm is paused, not armed", schedule.items["1"] == nil and schedule.routes["1"].item.at == DUE
+		and h.kv.agents.list[1].resume_at == DUE and h.kv.agents.list[1].routing_to == "codex")
 	answer()
 	check("route failed: the alarm is back", schedule.items["1"] and schedule.items["1"].at == DUE
-		and schedule.items["1"].auto and schedule.handled["1"] == nil)
-	h.run_until(at(23, 13, 30))
-	check("route failed: resumed once at its time", #h.asked == 1 and h.asked[1] == "1:continue")
+		and schedule.items["1"].auto and schedule.handled["1"] == nil and schedule.routes["1"] == nil)
+	check("route failed: says when it resumes", told("Route to Codex failed · still resumes 12:41 PM")
+		and h.kv.agents.last_op.body == "offline" and h.kv.agents.last_op.id == "rt")
+	h.run_until(DUE - 1)
+	check("route failed: not before its time", #h.asked == 0)
+	sent("failed", 1)
+
+	routing({ ok = false, error = "offline" })
+	h.run_until(DUE + 60)
+	check("route: nothing sent while it runs past the deadline", #h.asked == 0)
+	h.flush_procs()
+	check("route failed late: says it resumes now", last_op.text == "Route to Codex failed · still resumes now")
+	sent("failed late", 1)
+
+	routing({ ok = false, error = "offline" })
+	h.run_until(DUE + 60)
+	h.agent(1, "idle", "You've hit your 5-hour limit · resets 5:40pm (America/Los_Angeles)")
+	h.flush_procs()
+	sent("failed late on another stop", 0)
+
+	routing({ ok = true, model = "gpt" })
+	answer()
+	check("route landed: retired", schedule.items["1"] == nil and schedule.routes["1"] == nil and schedule.handled["1"] ~= nil)
+	sent("landed", 0)
+
+	-- The process can't start.
+	stopped()
+	do
+		local run = tern.process.run
+		tern.process.run = function() error("spawn failed") end
+		h.request({ op = "route", pane = "1", target = "codex" })
+		h.tick()
+		tern.process.run = run
+	end
+	check("route can't start: says when it resumes", told("Couldn't run tern-orch reroute · still resumes 12:41 PM"))
+	h.run_until(at(23, 15, 0))
+	check("route can't start: resumed once", #h.asked == 1 and #h.ran == 0)
+
+	-- What the owner or the chat does meanwhile wins, also over a late failure.
+	for name, meanwhile in {
+		["cancelled"] = function() h.request({ op = "cancel", pane = "1" }) end,
+		["auto switched off"] = function() h.request({ op = "auto", on = false }) end,
+		["owner asked something"] = function() h.request({ op = "interrupt", pane = "1" }) end,
+		["chat moved on"] = function() h.agent(1, "idle", "Done with your new request.") end,
+		["chat worked, then hit the same limit"] = function()
+			h.agent(1, "working", "On it.")
+			h.tick()
+			read_usage(ROOM)
+			h.agent(1, "idle", CLAUDE_5H)
+		end,
+		["chat exited"] = function() h.agent(1, "exited", CLAUDE_5H) end,
+	} do
+		routing({ ok = false, error = "offline" })
+		meanwhile()
+		h.tick()
+		h.tick()
+		check("route, " .. name .. ": nothing left to restore", not schedule.routes["1"] or schedule.routes["1"].item == nil)
+		answer()
+		check("route, " .. name .. ": promises no resume", told("Route to Codex failed") and not told("still resumes"))
+		sent(name, 0)
+	end
+
+	-- Killed at the time limit: the backend may still finish.
+	timed_out("summary")
+	check("route timeout: says it is checking", told("Route to Codex unclear · checking until 12:40 PM")
+		and h.kv.agents.list[1].routing_to == "codex" and h.kv.agents.list[1].resume_at == DUE)
+	h.request({ op = "route", pane = "1", target = "agy" })
+	h.request({ op = "now", pane = "1" })
+	h.tick()
+	check("route timeout: blocks another move and a resume", #h.asked == 0 and #h.ran == 1)
+	h.files[DELEGATE_MOVED .. "1.json"] = { pane = 1, to = 2, at = h.now }
+	h.tick()
+	check("route timeout, landed: retired", schedule.routes["1"] == nil and schedule.handled["1"] ~= nil and told("Routed to Codex"))
+	sent("timeout, landed", 0)
+
+	-- An older move of this pane proves nothing.
+	routing(nil, TIMEOUT)
+	h.files[DELEGATE_MOVED .. "1.json"] = { pane = 1, to = 2, at = NOON - 500 }
+	answer()
+	check("route timeout: an older moved record doesn't count", schedule.routes["1"] and schedule.routes["1"].item ~= nil)
+
+	for _, last in { "none", "summary" } do
+		timed_out(if last == "none" then nil else last)
+		local wait = schedule.routes["1"].wait
+		h.run_until(wait - 1)
+		check("route timeout: waits for the backend's longest run, " .. last, #h.asked == 0 and schedule.items["1"] == nil)
+		h.run_until(wait)
+		check("route timeout, no move: alarm back, " .. last, schedule.items["1"] and told("Route to Codex didn't land · still resumes 12:41 PM"))
+		sent("timeout, no move, " .. last, 1)
+	end
+
+	-- Longer than that after all: the restored alarm goes when the move turns up.
+	timed_out("summary")
+	h.run_until(schedule.routes["1"].wait)
+	check("route timeout: alarm back", schedule.items["1"] ~= nil)
+	h.files[DELEGATE_MOVED .. "1.json"] = { pane = 1, to = 2, at = h.now }
+	h.tick()
+	check("route landed late: retired", schedule.items["1"] == nil and schedule.routes["1"] == nil and schedule.handled["1"] ~= nil)
+	sent("landed late", 0)
+
+	-- Asleep with the PC, the backend gets its time again.
+	timed_out("summary")
+	h.now += 3 * 3600
+	h.tick()
+	check("route timeout: sleep doesn't count", schedule.items["1"] == nil and #h.asked == 0)
+
+	-- It got as far as opening the tab, and there is no record of it.
+	timed_out("launch")
+	h.run_until(schedule.routes["1"].wait)
+	check("route undecidable: on hold and visible", schedule.routes["1"].held and h.kv.agents.list[1].route_held
+		and h.kv.agents.list[1].resume_at == DUE and h.kv.agents.list[1].routing_to == nil
+		and told("Route to Codex unclear · resume 12:41 PM on hold"))
+	sent("undecidable", 0)
+	h.reload(schedule, load_schedule)
+	h.run_until(at(23, 16, 0))
+	check("route undecidable: still on hold after a restart", #h.asked == 0 and h.kv.agents.list[1].route_held)
+	h.request({ op = "now", pane = "1" })
+	h.tick()
+	check("route undecidable: the owner decides", #h.asked == 1 and schedule.routes["1"] == nil)
+
+	for op, asked_n in { cancel = 0, arm_in = 1 } do
+		timed_out("launch")
+		h.run_until(schedule.routes["1"].wait)
+		h.request({ op = op, pane = "1" })
+		h.tick()
+		check("route undecidable: " .. op .. " settles it", schedule.routes["1"] == nil)
+		sent("undecidable, " .. op, asked_n)
+	end
+
+	-- A failed reply after the tab may have opened is no proof either, unless Tern refused to open it.
+	for err, asked_n in {
+		["tern new did not answer within 30s"] = 0,
+		["centaur chats failed: timed out"] = 0,
+		["tern new failed: no window"] = 1,
+	} do
+		routing({ ok = false, error = err })
+		stage("launch")
+		answer()
+		check("route failed at launch: " .. err, (schedule.items["1"] ~= nil) == (asked_n == 1))
+		sent(err, asked_n)
+	end
+
+	-- Tern or the plugin restarts: the callback is gone, the file isn't.
+	for name, landed in { ["landed"] = true, ["no move"] = false } do
+		routing(nil)
+		stage("summary")
+		h.pending_procs = {}
+		table.clear(routing_panes)
+		h.reload(schedule, load_schedule)
+		h.tick()
+		check("route, restart: still paused", #h.asked == 0 and schedule.items["1"] == nil and schedule.routes["1"].item.at == DUE)
+		if landed then h.files[DELEGATE_MOVED .. "1.json"] = { pane = 1, to = 2, at = h.now } end
+		h.run_until(at(23, 12, 39))
+		check("route, restart: nothing sent while unclear", #h.asked == 0)
+		sent("restart, " .. name, if landed then 0 else 1)
+	end
+
+	-- Missing from the list for a moment: its process still answers for it.
+	routing({ ok = false, error = "offline" })
+	h.agents = {}
+	h.tick()
+	h.agent(1, "idle", CLAUDE_5H)
+	h.tick()
+	h.request({ op = "route", pane = "1", target = "agy" })
+	h.tick()
+	check("route, list glitch: still one move, nothing sent", #h.ran == 1 and #h.asked == 0)
+	answer()
+	check("route, list glitch: alarm back", schedule.items["1"] and told("still resumes 12:41 PM"))
+	sent("list glitch", 1)
+
+	-- A schedule file from before there were routes.
+	stopped()
+	h.files[SCHEDULE_FILE].routes = nil
+	h.reload(schedule, load_schedule)
+	h.run_until(at(23, 13, 0))
+	check("route: an older schedule file still loads", #h.asked == 1 and next(schedule.routes) == nil)
+
+	-- Two clicks in one tick, and one after another.
+	stopped()
+	h.defer_proc = true
+	h.route_reply = { ok = false, error = "offline" }
+	h.request({ op = "route", pane = "1", target = "codex" })
+	h.request({ op = "route", pane = "1", target = "agy" })
+	h.tick()
+	h.request({ op = "route", pane = "1", target = "codex" })
+	h.tick()
+	answer()
+	sent("clicked twice", 1)
+
+	-- "continue" just went out, and the chat doesn't show as working yet.
+	stopped()
+	h.run_until(DUE)
+	h.request({ op = "route", pane = "1", target = "codex" })
+	h.tick()
+	check("route during a resume: not moved too", #h.asked == 1 and #h.ran == 0 and told("Already sent continue"))
+
+	-- No alarm beforehand: a failure makes none, and leaves the turn as it was.
+	for _, cancelled in { false, true } do
+		for _, reply in { { ok = false, error = "offline" }, TIMEOUT } do
+			start(cancelled, USED_5H)
+			h.agent(1, "idle", CLAUDE_5H)
+			h.tick()
+			if cancelled then h.request({ op = "cancel", pane = "1" }) end
+			h.tick()
+			h.defer_proc = true
+			h.route_reply = reply
+			h.route_result = if reply == TIMEOUT then TIMEOUT else nil
+			h.request({ op = "route", pane = "1", target = "codex" })
+			h.tick()
+			answer()
+			local name = (if cancelled then "after a cancel" else "with auto off") .. (if reply == TIMEOUT then ", timeout" else "")
+			if reply == TIMEOUT then h.run_until(schedule.routes["1"].wait) end
+			check("route failed " .. name .. ": no alarm made", schedule.items["1"] == nil and not told("still resumes"))
+			check("route failed " .. name .. ": turn left as it was", (schedule.handled["1"] ~= nil) == cancelled)
+			sent("failed " .. name, 0)
+		end
+	end
+
+	-- A manual, estimated alarm keeps its flags.
+	start(false, nil)
+	h.agents = { { pane = 1, state = "idle", last_message = "Individual quota reached", command = "agy", model = "helium", cwd = "x" } }
+	arm("1", NOON + 1800, said_last(h.agents[1]), true, false)
+	h.defer_proc = true
+	h.route_reply = { ok = false, error = "offline" }
+	h.request({ op = "route", pane = "1", target = "codex" })
+	h.tick()
+	h.flush_procs()
+	check("route failed: manual and estimated kept", schedule.items["1"].estimated and not schedule.items["1"].auto
+		and schedule.items["1"].at == NOON + 1800 and last_op.text == "Route to Codex failed · still resumes ~12:30 PM")
+
+	-- A stop only the saved chat shows: the restored alarm still needs fresh proof of the same turn.
+	for _, same in { true, false } do
+		start(true, USED_5H)
+		h.agent(1, "idle", "\n· 5m 07s\n· 09:19 AM\n")
+		local proof = { ["1"] = { footer = "· 5m 07s · 09:19 AM", text = CLAUDE_5H, token = "acp:chat:turn", time = NOON } }
+		h.route_reply = proof
+		h.tick()
+		h.tick()
+		h.defer_proc = true
+		h.route_reply = { ok = false, error = "offline" }
+		h.request({ op = "route", pane = "1", target = "codex" })
+		h.tick()
+		h.route_reply = proof
+		h.defer_proc = false
+		h.run_until(DUE + 60)
+		check("route, hidden stop: nothing sent meanwhile", #h.asked == 0 and schedule.routes["1"].item.msg == "acp:chat:turn")
+		if not same then proof["1"].token = "acp:chat:next" end
+		h.flush_procs()
+		for _ = 1, 5 do h.tick() end
+		check("route, hidden stop: " .. (if same then "resumed once" else "another turn is left alone"), #h.asked == (if same then 1 else 0))
+	end
+
+	-- A delegate leaves a next turn instead of a moved record.
+	for _, landed in { true, false } do
+		start(false, USED_5H)
+		h.files[DELEGATE_PANES .. "1.json"] = { delegate_id = "d-1", parent_pane = 9, turn = 1 }
+		h.agent(1, "idle", CLAUDE_5H)
+		h.tick()
+		h.request({ op = "arm", pane = "1" })
+		h.tick()
+		h.defer_proc = true
+		h.route_result = TIMEOUT
+		h.request({ op = "route", pane = "1", target = "codex" })
+		h.tick()
+		stage("launch")
+		answer()
+		if landed then h.files[DELEGATE_JOBS .. "d-1/turn-2/spec.json"] = {} end
+		h.run_until(at(23, 14, 0))
+		check("route, delegate: " .. (if landed then "landed" else "no move"), #h.asked == (if landed then 0 else 1))
+	end
 end
 
 if failures > 0 then

@@ -459,6 +459,7 @@ local function refresh(state, snap)
 					reset = if type(a.reset) == "number" then a.reset else nil,
 					resume_at = if type(a.resume_at) == "number" then a.resume_at else nil,
 					resume_estimated = a.resume_estimated == true,
+					route_held = a.route_held == true,
 					omp_turns = a.omp_turns,
 					omp_chars = a.omp_chars,
 				})
@@ -618,7 +619,7 @@ local function counts(agents)
 	local c = { waiting_input = 0, limited = 0, working = 0, idle = 0, unknown = 0, armed = 0 }
 	for _, a in agents do
 		c[a.state] = (c[a.state] or 0) + 1
-		if a.resume_at then
+		if a.resume_at and not a.routing_to and not a.route_held then
 			c.armed += 1
 		end
 	end
@@ -681,7 +682,11 @@ local function action_row(a, state)
 	if target or pending then
 		local label = if target then (a.routing_status or ("Handing off to " .. (ROUTE_LABELS[target] or target) .. "…")) else BUSY[pending.op]
 		local action = if target then "route=" .. p .. ":" .. target else pending.op .. "=" .. p
-		return row("r" .. p, "session-actions", { button(label, action, "busy", nil, true) }, "md")
+		local kids = { button(label, action, "busy", nil, true) }
+		if a.routing_to and a.resume_at and not pending then -- the alarm that comes back if the route fails
+			table.insert(kids, button("Cancel resume", "cancel=" .. (if a.stop_token then p .. ":" .. a.stop_token else p), "cancel"))
+		end
+		return row("r" .. p, "session-actions", kids, "md")
 	end
 	if a.state == "working" then
 		return nil
@@ -690,10 +695,16 @@ local function action_row(a, state)
 	local show_routes_inline = false
 	-- Bind the click to the rendered turn, not whichever turn is current at delivery.
 	local stop = if a.stop_token then p .. ":" .. a.stop_token else p
+	if a.route_held then
+		local held = if a.resume_at then " · resume " .. when(a.resume_at) .. " on hold" else ""
+		table.insert(kids, with(ui.text(ui.span("⚠ route unclear" .. held, "warning")), { key = "held" }))
+	end
 	if a.resume_at then
 		local est = if a.resume_estimated then "~" else ""
 		local eta = span(a.resume_at - os.time())
-		table.insert(kids, with(ui.text(ui.span("⏰ resumes " .. est .. when(a.resume_at) .. " (" .. eta .. ")", "accent")), { key = "when" }))
+		if not a.route_held then
+			table.insert(kids, with(ui.text(ui.span("⏰ resumes " .. est .. when(a.resume_at) .. " (" .. eta .. ")", "accent")), { key = "when" }))
+		end
 		table.insert(kids, button("Resume now", "now=" .. stop, "now", "play"))
 		table.insert(kids, button("Cancel", "cancel=" .. stop, "cancel"))
 		show_routes_inline = true
@@ -1028,7 +1039,7 @@ tern.block.define("inbox", {
 			if req.pane then
 				for _, a in state.agents do
 					if tostring(a.pane) == key then
-						if a.routing_to or a.state == "working" then return end
+						if (a.routing_to and op ~= "cancel") or a.state == "working" then return end
 						if op ~= "route" and req.stop_token ~= a.stop_token then return end
 					end
 				end

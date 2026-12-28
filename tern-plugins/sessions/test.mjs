@@ -353,6 +353,14 @@ assert(string.find(status()[2].kids, "Handing off to Codex · summary by gemini-
 click("arm=4")
 click("route=4:agy")
 assert(#tern.fs.list("data/requests") == n)
+-- The paused alarm can be cancelled while the route runs.
+h.panes[4].resume_at = h.now + 100
+sync()
+assert(#status()[1].kids == 2 and view().r4.kids[2].label == "Cancel resume")
+click(view().r4.kids[2].p.actions.click)
+assert(#tern.fs.list("data/requests") == n + 1 and #view().r4.kids == 1)
+state.pending["4"] = nil
+h.panes[4].resume_at = nil
 h.panes[4].routing_to = nil
 h.panes[4].routing_status = nil
 snap.last_op = { text = "Routed to Codex", level = "success", at = h.now }
@@ -481,6 +489,12 @@ assert(not state.pending["4"] and #tern.fs.list("data/requests") == before_click
 click(current)
 local req = h.files["data/requests/" .. state.pending["4"].id .. ".json"]
 assert(req.stop_token == "acp:chat:current" and req.pane == "4" and req.op == "now")
+-- An alarm on hold after an unclear route says so, isn't counted as scheduled, and waits for the owner.
+h.panes[4].route_held, h.panes[4].resume_at = true, h.now + 100
+card("acp:chat:held")
+assert(#status()[1].kids == 2 and view().r4.kids[1].kids:match("^⚠ route unclear · resume .+ on hold$"))
+assert(view().r4.kids[2].label == "Resume now" and view().r4.kids[3].label == "Cancel" and #view().r4.kids > 3)
+h.panes[4].route_held, h.panes[4].resume_at = nil, nil
 -- Turn changes after the click but before the desktop consumes the request.
 h.reset(h.now)
 tern.process.run = run

@@ -67,6 +67,14 @@ Your own plugin's page can join them: write `plugin-data/inbox/pages/<id>.json` 
   - Each stop is resumed once.
   - Claude and Codex chats only. Gemini's error wording isn't known yet, and delegate
     tabs are left to their lead.
+- **Route pauses a scheduled resume**, so only one chat carries on. If the route lands, the
+  resume is dropped. If it fails, the resume is back at its old time ("Route to Codex failed ·
+  still resumes 11:21 AM"), unless you cancelled it or the chat moved on meanwhile.
+  - A route that takes over 3 minutes, or that a Tern restart cut off, shows as **unclear**.
+    Nothing is sent while Sessions looks for the new chat, for up to 40 minutes: the handoff can
+    take about 30 when every step runs into its time limit. Then the resume is back.
+  - If a new tab may have opened but left no record, the resume stays **on hold**. Look for the
+    tab, then choose **Resume now**, **Route** or **Cancel**.
 - Schedule persists in `plugin-data/inbox/resume.json` and runs while the
   desktop Tern window is open.
 - A file in `plugin-data/inbox/requests/` can ask for a new agent, but only in the folder

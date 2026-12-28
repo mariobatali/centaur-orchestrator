@@ -23,7 +23,7 @@ local RETRY_S = 30 -- input not ready: retry this often...
 local GIVE_UP_S = 30 * 60 -- ...for at most this long past due time
 local ROUTE_TIMEOUT_MS = 180000
 -- How long a route we lost sight of may still open a new chat. `tern-orch reroute` can take about 30 min
--- when every step runs into its own time limit: 16 for the note, 14 around it.
+-- when every step runs into its own time limit: 16 for the note, 13 around it.
 local ROUTE_GRACE_S = 40 * 60
 
 local DATA = tern.plugin.data
@@ -256,6 +256,7 @@ local function load_schedule()
 		end
 		for key, r in if type(doc.routes) == "table" then doc.routes else {} do
 			if type(r) == "table" and type(r.target) == "string" and type(r.wait) == "number"
+				and type(r.status) == "string" and (r.item == nil or type(r.item) == "table" and type(r.item.at) == "number")
 				and os.time() - (tonumber(r.at) or 0) < HANDLED_KEEP_S then
 				schedule.routes[key] = r
 			end
@@ -1273,7 +1274,7 @@ local function settle_route(key: string, r: any, why: string?, id: string?): boo
 		pcall(tern.fs.remove, r.status)
 		save_schedule()
 		completed(id, "warning", route .. " unclear" .. (if r.item then " · resume " .. clock(r.item.at) .. " on hold" else ""),
-			who .. "look for a new tab, then choose Resume, Route or Cancel here." .. (if why then " " .. why else ""))
+			who .. (if r.item then "look for a new tab, then choose Resume, Route or Cancel here." else "look for a new tab before you use this one.") .. (if why then " " .. why else ""))
 	else
 		local paused = r.item ~= nil
 		local tail = restore_alarm(key, r)

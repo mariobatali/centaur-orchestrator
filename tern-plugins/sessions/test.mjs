@@ -495,6 +495,24 @@ card("acp:chat:held")
 assert(#status()[1].kids == 2 and view().r4.kids[1].kids:match("^⚠ route unclear · resume .+ on hold$"))
 assert(view().r4.kids[2].label == "Resume now" and view().r4.kids[3].label == "Cancel" and #view().r4.kids > 3)
 h.panes[4].route_held, h.panes[4].resume_at = nil, nil
+-- The hold can always be cancelled: with its proof gone, with no alarm, and when the proof changes under the click.
+h.panes[4].route_held = true
+local cancel = card("acp:chat:held") and view().r4.kids[2]
+assert(cancel.label == "Cancel")
+card(nil)
+click(cancel.p.actions.click)
+assert(state.pending["4"].op == "cancel")
+h.panes[4].route_held = nil
+-- A click on a card that is gone, because its chat was handed off.
+local late = card("acp:chat:late")
+local gone = table.remove(h.panes, 4)
+snap.at = h.now
+state = h.host.init(cx)
+local queued = #tern.fs.list("data/requests")
+click(late)
+click("route=4:codex")
+assert(#tern.fs.list("data/requests") == queued and status()[2].kids == "⚠ That chat moved or closed · now")
+table.insert(h.panes, 4, gone)
 -- Turn changes after the click but before the desktop consumes the request.
 h.reset(h.now)
 tern.process.run = run

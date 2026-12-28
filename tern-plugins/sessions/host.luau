@@ -699,6 +699,9 @@ local function action_row(a, state)
 		local held = if a.resume_at then " · resume " .. when(a.resume_at) .. " on hold" else ""
 		table.insert(kids, with(ui.text(ui.span("⚠ route unclear" .. held, "warning")), { key = "held" }))
 	end
+	if a.route_held and not a.resume_at then
+		table.insert(kids, button("Cancel", "cancel=" .. stop, "cancel"))
+	end
 	if a.resume_at then
 		local est = if a.resume_estimated then "~" else ""
 		local eta = span(a.resume_at - os.time())
@@ -1037,11 +1040,19 @@ tern.block.define("inbox", {
 			end
 			if state.pending[key] then return end
 			if req.pane then
+				local shown = false
 				for _, a in state.agents do
 					if tostring(a.pane) == key then
+						shown = true
+						local on_route = a.routing_to or a.route_held
 						if (a.routing_to and op ~= "cancel") or a.state == "working" then return end
-						if op ~= "route" and req.stop_token ~= a.stop_token then return end
+						if op ~= "route" and req.stop_token ~= a.stop_token and not (op == "cancel" and on_route) then return end
 					end
+				end
+				if not shown and op ~= "cancel" then -- a click from before it was handed off
+					state.feedback = { at = os.time(), level = "warning", text = "That chat moved or closed" }
+					cx:render()
+					return
 				end
 			end
 			if request(cx, req) then

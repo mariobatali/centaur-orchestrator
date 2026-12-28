@@ -613,6 +613,21 @@ def codex_failed(**error):
     ("claude", claude_end(result="You've hit your turn limit \u00b7 resets in 4h", api_error=None, api_error_type=None, api_error_status=None), "unclear"),
     ("omp", json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 429,
         "errorMessage": "You've hit your usage limit.", "error": {"retry_after": 30}}}), "throttled"),
+    ("omp", json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 429,
+        "errorMessage": "You've hit your usage limit.", "error": {"code": "rate_limit_exceeded"}}}), "throttled"),
+    ("omp", json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 429,
+        "errorMessage": "You've hit your usage limit.", "error": {"code": "overloaded_error"}}}), "throttled"),
+    ("omp", json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 429,
+        "errorMessage": "You've hit your usage limit.", "error": {"code": "context_length_exceeded"}}}), "throttled"),
+    ("omp", json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 402,
+        "errorMessage": "You've hit your usage limit.", "error": {"type": "billing_error"}}}), "unclear"),
+    ("omp", json.dumps({"type": "message_end", "message": {"role": "assistant", "stopReason": "error", "errorStatus": 429,
+        "errorMessage": "You've hit your usage limit.", "error": {"status": 500}}}), "throttled"),
+    ("codex", codex_failed(code="insufficient_quota", type="overloaded_error"), "throttled"),
+    ("codex", codex_failed(code="insufficient_quota", type="server_error"), "unclear"),
+    ("claude", claude_end(result="You've hit your usage limit.", api_error="usage_limit_reached", api_error_type="overloaded_error", api_error_status=429), "throttled"),
+    ("claude", claude_end(result="Credit balance is too low", api_error="usage_limit_reached", api_error_type="billing_error", api_error_status=402), "unclear"),
+    ("claude", claude_end(result="Credit balance is too low", api_error="usage_limit_reached", api_error_type="rate_limit_error", api_error_status=429), "exhausted"),
 ])
 def test_the_providers_own_fields_beat_its_wording(provider, stdout, kind):
     assert why(provider, stdout) == kind
@@ -622,7 +637,7 @@ def test_the_providers_own_fields_beat_its_wording(provider, stdout, kind):
     ('"resets_in_seconds": 60', 60), ('"retry_after_seconds": 7200', 7200), ("Retry-After: 15", 15), ("retry-after-ms=15000", 15), ("retry-after-ms=506386000", 506386), ('"retryDelay": "34.5s"', 34.5),
     ("Please retry in 34s", 34), ("try again in 5 minutes", 300), ("Resets in 4h24m58s.", 15898), ("reset after 2 hours", 7200),
     ("Retry in 3600 seconds", 3600), ("wait 20 seconds", 20), ("retry in 90s, resets in 4h", 90),
-    ("resets 9pm", None), ("try again at 11:14 AM", None), ("retry after 11:14 AM", None), ("reset after 3pm", None), ("no wait here", None),
+    ("resets 9pm", None), ("try again at 11:14 AM", None), ("retry after 11:14 AM", None), ("reset after 3pm", None), ('"retry_after": "2026-12-28T22:00:00Z"', None), ("no wait here", None),
 ])
 def test_waits_are_read_in_any_unit(text, seconds):
     assert providers.shortest_wait(text) == seconds

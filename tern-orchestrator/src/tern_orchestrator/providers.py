@@ -198,7 +198,7 @@ _THROTTLE_RE = re.compile(
     re.IGNORECASE,
 )
 # A limit counted per minute or second refills by itself, whatever the sentence around it calls it.
-_PER_MINUTE_RE = re.compile(r"(?:per|this|each|every)[\s_-]?(?:minute|second|min\b|sec\b)|/\s?(?:min|sec|s)\b|\b[rt]p[ms]\b", re.IGNORECASE)
+_PER_MINUTE_RE = re.compile(r"(?:per|\b(?:this|each|every))[\s_-]?(?:minute|second|min\b|sec\b)|/\s?(?:min|sec|s)\b|\b[rt]p[ms]\b", re.IGNORECASE)
 # So does one that says to come back within this time. Per-minute limits and retry back-offs stay well
 # under it, and even at the end of a real window that short a wait is cheaper than a move.
 SHORT_WAIT_S = 15 * 60
@@ -207,8 +207,8 @@ _AMOUNT = r"\d+(?:\.\d+)?\s*(?:ms|milliseconds?|seconds?|secs?|s|minutes?|mins?|
 _WAIT_RE = re.compile(
     # "retry in 34s", "Resets in 4h24m58s", "wait 20 seconds", `"retryDelay": "34s"`
     rf"(?:(?:retry|try again|resets?)\s+(?:in|after)|wait(?:\s+for)?|retry[-_ ]?delay[\"']?\s*[:=])\s*[\"']?(?P<spans>{_AMOUNT}(?:\s*{_AMOUNT})*)"
-    # "Retry-After: 15", "retry-after-ms=15000", `"resets_in_seconds": 60`, but not "retry after 11:14 AM"
-    rf"|(?:(?:retry|resets?)_(?:in|after)_seconds|retry[-_ ]?after(?P<ms>[-_ ]?ms)?)[\"']?\s*[:=]?\s*[\"']?(?:(?P<more>{_AMOUNT})|(?P<bare>\d+(?:\.\d+)?)(?![\d:.]*[\d:]|\s*[ap]m\b))",
+    # "Retry-After: 15", "retry-after-ms=15000", `"resets_in_seconds": 60`, but not "retry after 11:14 AM" or ISO dates
+    rf"|(?:(?:retry|resets?)_(?:in|after)_seconds|retry[-_ ]?after(?P<ms>[-_ ]?ms)?)[\"']?\s*[:=]?\s*[\"']?(?:(?P<more>{_AMOUNT})|(?P<bare>\d+(?:\.\d+)?)(?![\d:.-]*[\d:-]|\s*[ap]m\b))",
     re.IGNORECASE,
 )
 _LIMIT_TALK_RE = re.compile(
@@ -284,7 +284,7 @@ def quota_stop(provider: str, parsed: dict[str, Any], stderr: str = "") -> dict[
         brief = bool(_PER_MINUTE_RE.search(whole)) or (wait is not None and wait < SHORT_WAIT_S)
         statuses = {c for c in codes if re.fullmatch(r"[1-5]\d\d", c)}
         if not brief and statuses <= _QUOTA_STATUSES:
-            if spent:
+            if spent and set(codes) <= (_BESIDE_A_STOP | _EXHAUSTED_CODES):
                 return found("exhausted", "provider code", f"{spent}: {error}")
             if set(codes) <= _BESIDE_A_STOP and _STOP_RES[provider].match(words):
                 return found("exhausted", "terminal error", error)
@@ -637,12 +637,14 @@ def _parse_omp(stdout: str) -> dict[str, Any]:
         if isinstance(stop, str):
             last_stop_reason = stop
         if stop in ("error", "aborted"):
-            last_error = _text(msg.get("errorMessage") or msg.get("error")) or f"ended as {stop}"
-            detail = _text(msg.get("error"))
+            err = msg.get("error")
+            last_error = _text(msg.get("errorMessage") or err) or f"ended as {stop}"
+            detail = _text(err)
             pass_code = _OMP_PASS_CODE_RE.fullmatch(last_error)
-            error_codes = _codes(msg.get("errorStatus"), pass_code and pass_code[1])
+            err_codes = _codes(err.get("code"), err.get("type"), err.get("status")) if isinstance(err, dict) else []
+            error_codes = _codes(msg.get("errorStatus"), pass_code and pass_code[1], *err_codes)
         elif msg.get("errorMessage"):
-            last_error, error_codes = _text(msg.get("errorMessage")), []
+            last_error, error_codes, detail = _text(msg.get("errorMessage")), [], ""
         elif isinstance(stop, str):
             last_error, error_codes, detail = None, [], ""  # omp retried by itself and went on
         if add_usage and isinstance(usage := msg.get("usage"), dict):

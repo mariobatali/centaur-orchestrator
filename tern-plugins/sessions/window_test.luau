@@ -1381,6 +1381,61 @@ do
 			h.tick()
 			check("1 a new turn is this chat's own", h.kv.agents.list[1].moved == nil)
 		end },
+		{ "1 a late cancel still knows whose turn it was", function()
+			stopped()
+			route({ ok = true })
+			answer()
+			ask("cancel")
+			local other = table.clone(h.agents[1])
+			other.cwd = "C:/other"
+			h.agents = { other }
+			h.tick()
+			check("1 a new chat in this pane is its own", h.kv.agents.list[1].moved == nil)
+		end },
+		{ "2 the owner steps in while the proof is missing", function()
+			hidden_stop(true)
+			check("2 armed", schedule.items["1"] ~= nil)
+			lose_proof()
+			ask("ask", { text = "hello" })
+			h.route_reply = PROOF
+			h.now += 61
+			for _ = 1, 3 do h.tick() end
+			check("2 not armed again", schedule.items["1"] == nil and schedule.handled["1"].msg == TOKEN)
+		end },
+		{ "4 a second route remembers the turn of the first", function()
+			hidden_stop(false)
+			route(nil, TIMEOUT)
+			stage("launch")
+			answer()
+			h.defer_proc = false
+			h.route_reply = PROOF
+			h.run_until(h.now + schedule.routes["1"].left)
+			check("4 held first", held())
+			lose_proof()
+			route({ ok = true })
+			check("4 same turn", schedule.routes["1"].before ~= nil and schedule.routes["1"].msg == TOKEN)
+		end },
+		{ "5 a stale cancel token cannot clear a route started without proof", function()
+			hidden_stop(false)
+			lose_proof()
+			route(nil, TIMEOUT)
+			stage("launch")
+			answer()
+			h.defer_proc = false
+			h.run_until(h.now + schedule.routes["1"].left)
+			check("5 held without proof", held() and schedule.routes["1"].msg == nil)
+			ask("cancel", { stop_token = "acp:chat:older" })
+			check("5 stale cancel refused", held() and told("Session changed"))
+			ask("cancel")
+			check("5 unverified cancel clears it", schedule.routes["1"] == nil)
+		end },
+		{ "6 an exited chat leaves no status file", function()
+			lost("summary")
+			local path = schedule.routes["1"].status
+			h.agents[1].state = "exited"
+			h.tick()
+			check("6 exited: file gone", schedule.routes["1"] == nil and h.files[path] == nil)
+		end },
 		{ "1 a later turn can be resumed", function()
 			stopped()
 			route({ ok = true })

@@ -727,8 +727,6 @@ local function action_row(a, state)
 		local open = state.route_open and state.route_open[p] == true
 		table.insert(kids, button(if open then "Route ▾" else "Route ›", "route_toggle=" .. p, "rt-toggle", nil, false, open))
 		show_routes_inline = open
-	else
-		return nil
 	end
 	if show_routes_inline then
 		for _, c in route_buttons(a, state.quota) do

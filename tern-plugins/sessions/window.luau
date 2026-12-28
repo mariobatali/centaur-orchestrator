@@ -546,7 +546,7 @@ local function finish_stop(pane_key: string, msg: string?, moved: boolean?)
 		moved = true -- a late Cancel doesn't give the turn back
 	end
 	if msg or r then -- without a msg, the next proof of a hidden stop says which turn it was
-		schedule.handled[pane_key] = { msg = msg, at = os.time(), moved = moved, who = r and r.who }
+		schedule.handled[pane_key] = { msg = msg, at = os.time(), moved = moved, who = (r and r.who) or (done and done.who) }
 	end
 	save_schedule()
 end
@@ -937,9 +937,13 @@ local function publish(cx: any, force: boolean?)
 			end
 
 			if state == "exited" and (routing_panes[key] or r) then
-				routing_panes[key] = nil
+				if routing_panes[key] then
+					routing_panes[key], schedule.routes[key] = nil, nil -- its callback removes the status file
+				else
+					drop_route(key)
+				end
 				if r then
-					schedule.routes[key], r = nil, nil -- its callback still removes the status file
+					r = nil
 					save_schedule()
 				end
 			end
@@ -1314,7 +1318,7 @@ local function pause_for_route(key: string, a: any, target: string, status_path:
 		target = target,
 		at = os.time(),
 		left = ROUTE_GRACE_S,
-		msg = if a.unverified_footer then item and item.msg else said_last(a),
+		msg = if a.unverified_footer then (item and item.msg) or (before and before.msg) else said_last(a),
 		item = item,
 		moved = moved_mark(read_moved_doc(key)),
 		delegate_id = delegate_id,
@@ -1643,7 +1647,8 @@ local function handle_requests(cx: any)
 			if req.op == "ask" or req.op == "interrupt" or req.op == "stop" then
 				local it = schedule.items[key] or (route and route.item)
 				if it and it.auto then -- the owner is busy with this chat, even if it is missing right now
-					finish_stop(key, if a then said_last(a) else nil)
+					-- Without proof the chat shows only a footer. The alarm knows which turn it was.
+					finish_stop(key, if a and not a.unverified_footer then said_last(a) else nil)
 				end
 			end
 			if req.op == "refresh" then
@@ -1693,7 +1698,7 @@ local function handle_requests(cx: any)
 				report(cx, id, "warning", "This turn moved to another chat", "To use the old one anyway, type in its tab.")
 			elseif route_busy(key) and TURN_OPS[req.op] then
 				report(cx, id, "warning", "Already routing this session…", nil)
-			elseif req.op == "cancel" and paused and not (str(req.stop_token) and paused.msg and req.stop_token ~= paused.msg) then
+			elseif req.op == "cancel" and paused and not (str(req.stop_token) and req.stop_token ~= paused.msg) then
 				-- Dismissing a route's alarm sends nothing, so it needs no proof of the stop.
 				finish_stop(key, paused.msg)
 				record("success", "Scheduled resume cancelled", id)

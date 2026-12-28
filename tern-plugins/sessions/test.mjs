@@ -503,6 +503,11 @@ card(nil)
 click(cancel.p.actions.click)
 assert(state.pending["4"].op == "cancel")
 h.panes[4].route_held = nil
+-- Also on a delegate that isn't out of quota.
+local was = h.panes[4].limited
+h.panes[4].route_held, h.panes[4].limited = true, false
+assert(card("acp:chat:held") == "cancel=4:acp:chat:held")
+h.panes[4].route_held, h.panes[4].limited = nil, was
 -- A card whose turn went to another chat has no buttons, because every one would be refused.
 h.panes[4].moved = true
 pcall(card, "acp:chat:moved") -- it returns a button, and there is none

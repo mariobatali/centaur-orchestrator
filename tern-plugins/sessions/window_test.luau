@@ -1279,6 +1279,371 @@ do
 	end
 end
 
+-- Review round: after a route starts, "continue" goes to the old chat only with proof that no new chat has the
+-- turn, or when the owner decides. Each case is run by itself, so one that breaks doesn't hide the rest.
+
+do
+	local DUE = at(23, 12, 40) + 90
+	local TIMEOUT = { status = -1, stdout = "", stderr = "", timed_out = true }
+	local TOKEN = "acp:chat:turn"
+	local FOOTER = "· 5m 07s · 09:19 AM"
+	local PROOF = { ["1"] = { footer = FOOTER, text = CLAUDE_5H, token = TOKEN, time = NOON } }
+	local NO_TAB_ERROR = "no saved chat found for pane 1"
+	local function ask(op: string, more: any)
+		local req = { op = op, pane = "1", id = op .. h.now, target = if op == "route" then "codex" else nil }
+		for k, v in more or {} do req[k] = v end
+		h.request(req)
+		h.tick()
+	end
+	local function route(reply: any, result: any)
+		h.defer_proc = true
+		h.route_reply, h.route_result = reply, result
+		ask("route")
+	end
+	local function answer()
+		h.flush_procs()
+		h.route_result = nil
+		h.tick()
+	end
+	local function stage(name: string, path: string?)
+		h.files[path or schedule.routes["1"].status] = { text = "x", stage = name }
+	end
+	local function lost(last_stage: string) -- killed at the time limit
+		stopped()
+		route(nil, TIMEOUT)
+		stage(last_stage)
+		answer()
+	end
+	local function told(text: string): boolean
+		return last_op ~= nil and string.find(last_op.text, text, 1, true) ~= nil
+	end
+	local function held(): boolean
+		local r = schedule.routes["1"]
+		return r ~= nil and r.held == true and schedule.items["1"] == nil
+	end
+	local function hidden_stop(auto: boolean)
+		start(auto, USED_5H)
+		h.agent(1, "idle", FOOTER)
+		h.route_reply = PROOF
+		h.tick()
+		h.tick()
+		check("hidden stop seen", h.kv.agents.list[1].stop_token == TOKEN)
+	end
+	local function lose_proof()
+		h.route_reply = {}
+		h.now += 61
+		h.tick()
+		h.tick()
+		check("proof lost", h.kv.agents.list[1].stop_token == nil)
+	end
+	local function restart()
+		table.clear(routing_panes)
+		h.pending_procs = {}
+		routes_at = h.now
+		h.reload(schedule, load_schedule)
+	end
+
+	local cases: { { any } } = {
+		{ "1 late clicks after a move", function()
+			for _, how in { "parked", "stays open" } do
+				for _, op in { "now", "route", "arm", "arm_in" } do
+					stopped()
+					route({ ok = true })
+					answer()
+					if how == "parked" then
+						h.files[DELEGATE_MOVED .. "1.json"] = { pane = 1, to = 2, at = h.now }
+						table.insert(h.agents, { pane = 2, state = "working", last_message = "On it.", command = "codex", cwd = "x" })
+						h.panes = { { pane = 1, parked = true }, { pane = 2 } }
+						schedule.handled = {} -- parked is enough
+						h.tick()
+					end
+					ask(op)
+					h.run_until(at(23, 13, 0))
+					check("1 " .. op .. ", " .. how .. ": nothing sent, one move", #h.asked == 0 and #h.ran == 1)
+					check("1 " .. op .. ", " .. how .. ": says why", told("moved to another chat"))
+				end
+			end
+		end },
+		{ "1 a later turn can be resumed", function()
+			stopped()
+			route({ ok = true })
+			answer()
+			h.agent(1, "working", "Back here.")
+			h.tick()
+			h.agent(1, "idle", CLAUDE_WEEK)
+			h.tick()
+			ask("now")
+			check("1 a later turn can be resumed", #h.asked == 1)
+		end },
+		{ "2 launch after the wait", function()
+			for _, landed in { false, true } do
+				-- The reset is hours away, so the alarm is back long before it is due.
+				lost("summary")
+				schedule.routes["1"].item.at = at(23, 15, 0)
+				local path = schedule.routes["1"].status
+				h.run_until(at(23, 13, 0))
+				check("2 back after the wait", schedule.items["1"] ~= nil)
+				stage("launch", path)
+				h.tick()
+				check("2 on hold again", held() and told("unclear · resume 3:00 PM on hold"))
+				if landed then h.files[DELEGATE_MOVED .. "1.json"] = { pane = 1, to = 2, at = h.now } end
+				h.run_until(at(23, 16, 0))
+				check("2 nothing sent", #h.asked == 0)
+			end
+		end },
+		{ "2 not after the alarm fired", function()
+			lost("summary")
+			local path = schedule.routes["1"].status
+			h.run_until(at(23, 13, 0))
+			check("2 fired", #h.asked == 1)
+			stage("launch", path)
+			h.tick()
+			check("2 no hold on a turn that is already sent", not held())
+		end },
+		{ "3 sleep, then a restart", function()
+			lost("summary")
+			h.now += 3 * 3600
+			restart()
+			h.tick()
+			check("3 nothing sent after sleep and a restart", #h.asked == 0 and schedule.items["1"] == nil)
+			h.run_until(h.now + 1200)
+			check("3 still waiting 20 min later", #h.asked == 0)
+			h.run_until(h.now + 1800)
+			check("3 then resumed once", #h.asked == 1)
+		end },
+		{ "3 restarts keep what is left", function()
+			lost("summary")
+			for _ = 1, 45 do
+				h.run_until(h.now + 60)
+				restart()
+			end
+			h.tick()
+			check("3 restarts don't start the wait over", #h.asked == 1)
+		end },
+		{ "13 repeated gaps", function()
+			lost("summary")
+			local gaps = 0
+			while gaps < 150 and #h.asked == 0 do
+				h.now += 70
+				h.tick()
+				gaps += 1
+			end
+			check("13 gaps can't hold it up for good", #h.asked == 1)
+			check("13 nor cut it short", gaps >= 35)
+		end },
+		{ "4 landed while its proof was missing", function()
+			hidden_stop(true)
+			check("4 armed", schedule.items["1"] ~= nil)
+			lose_proof()
+			route({ ok = true })
+			h.route_reply = PROOF
+			h.flush_procs()
+			h.defer_proc = false
+			h.now += 61
+			for _ = 1, 3 do h.tick() end
+			check("4 not armed again", schedule.items["1"] == nil and schedule.handled["1"] ~= nil)
+			h.run_until(at(23, 13, 30))
+			check("4 nothing sent", #h.asked == 0)
+		end },
+		{ "4 landed with no alarm and no proof", function()
+			hidden_stop(false)
+			lose_proof()
+			route({ ok = true })
+			schedule.auto = true
+			h.flush_procs()
+			h.defer_proc = false
+			h.route_reply = PROOF
+			h.now += 61
+			for _ = 1, 3 do h.tick() end
+			check("4 no alarm: not armed", schedule.items["1"] == nil)
+			ask("now", { stop_token = TOKEN })
+			h.run_until(at(23, 13, 30))
+			check("4 no alarm: nothing sent", #h.asked == 0)
+		end },
+		{ "5 errors that prove nothing", function()
+			for _, err in {
+				"tern new did not answer within 30s",
+				"tern new tab gave an unexpected answer (x): y",
+				"tern new failed: the window did not answer",
+				"centaur chats failed: timed out",
+				"could not reroute claude-1: [Errno 13]",
+				"chat claude-1 was just routed from pane 7 to pane 9; pass --chat claude-1 to force",
+				"offline",
+			} do
+				stopped()
+				route({ ok = false, error = err })
+				stage("summary")
+				answer()
+				check("5 on hold: " .. err, held() and told("Route to Codex failed · resume 12:41 PM on hold"))
+				h.run_until(at(23, 13, 30))
+				check("5 nothing sent: " .. err, #h.asked == 0)
+			end
+		end },
+		{ "5 errors from before the tab", function()
+			for _, err in {
+				NO_TAB_ERROR,
+				"ambiguous: 2 Claude chats match pane 1 (a; b) — pass --chat <id> to route the right one",
+				"no chat 'claude-1'; `centaur chats` lists them",
+				"centaur chat failed: timed out",
+				"centaur clean failed: timed out",
+				"the tern command is not on PATH",
+				"tern new could not be started: [WinError 5]",
+				"Tern can't start a program with a space in its path: C:/a b",
+			} do
+				stopped()
+				route({ ok = false, error = err })
+				stage("launch")
+				answer()
+				check("5 restored: " .. err, schedule.items["1"] ~= nil and told("still resumes 12:41 PM"))
+			end
+		end },
+		{ "6 the pause can't be saved", function()
+			stopped()
+			local write = tern.fs.write
+			tern.fs.write = function(p, v) if p == SCHEDULE_FILE then error("disk full") end write(p, v) end
+			route({ ok = true })
+			tern.fs.write = write
+			check("6 not started", #h.ran == 0 and routing_panes["1"] == nil and schedule.routes["1"] == nil)
+			check("6 says so", told("Route not started · still resumes 12:41 PM"))
+			h.run_until(at(23, 13, 0))
+			check("6 resumed once", #h.asked == 1)
+		end },
+		{ "7 pane id reused", function()
+			for _, when in { "running", "unclear", "failed while gone" } do
+				for _, other in { { cwd = "C:/other" }, { command = "codex" }, { omp_session_file = "b.jsonl" } } do
+					stopped()
+					h.agents[1].omp_session_file = "a.jsonl"
+					route({ ok = false, error = NO_TAB_ERROR }, if when == "unclear" then TIMEOUT else nil)
+					if when == "unclear" then answer() end
+					local old = h.agents[1]
+					h.agents = {}
+					h.tick()
+					if when == "failed while gone" then answer() end
+					h.agents = { table.clone(old) }
+					for k, v in other do h.agents[1][k] = v end
+					h.tick()
+					if when == "running" then answer() end
+					read_usage(ROOM) -- so the replacement gets no alarm of its own
+					h.run_until(at(23, 14, 30))
+					check("7 not sent to a replacement, " .. when .. ", " .. next(other), #h.asked == 0)
+				end
+			end
+		end },
+		{ "7 the same program may change folder", function()
+			stopped()
+			h.agents[1].pid = 77
+			route({ ok = false, error = NO_TAB_ERROR })
+			h.agents[1].cwd = "x/deeper"
+			h.tick()
+			answer()
+			h.run_until(at(23, 13, 0))
+			check("7 same process, other folder: resumed", #h.asked == 1)
+		end },
+		{ "8 a delegate's failed launch", function()
+			for _, how in { "failed", "timed out", "landed", "no sign" } do
+				start(false, USED_5H)
+				h.files[DELEGATE_PANES .. "1.json"] = { delegate_id = "d-1", parent_pane = 9, turn = 1 }
+				h.files[DELEGATE_JOBS .. "d-1/turn-1/spec.json"] = {}
+				h.agent(1, "idle", CLAUDE_5H)
+				h.tick()
+				ask("arm")
+				route({ ok = false, error = "tern new failed: no window" }, if how == "failed" then nil else TIMEOUT)
+				local turn = DELEGATE_JOBS .. "d-1/turn-2/"
+				h.files[turn .. "spec.json"] = {}
+				stage("launch")
+				if how == "failed" or how == "timed out" then
+					h.files[turn .. "result.json"] = { status = "failed", error = "could not open a tab: tern new failed: no window" }
+				elseif how == "landed" then
+					h.files[turn .. "claim.json"] = {}
+				end
+				answer()
+				local restored = how == "failed" or how == "timed out"
+				check("8 " .. how .. ": " .. (if restored then "restored" else "not restored"), (schedule.items["1"] ~= nil) == restored)
+				h.run_until(at(23, 14, 0))
+				check("8 " .. how .. ": sent", #h.asked == (if restored then 1 else 0))
+				if how == "no sign" then check("8 no sign: on hold", held()) end
+				if how == "landed" then check("8 landed: retired", schedule.routes["1"] == nil and schedule.handled["1"] ~= nil) end
+			end
+		end },
+		{ "8 routed again after a failed launch", function()
+			start(false, USED_5H)
+			h.files[DELEGATE_PANES .. "1.json"] = { delegate_id = "d-1", parent_pane = 9, turn = 1 }
+			h.files[DELEGATE_JOBS .. "d-1/turn-2/result.json"] = { status = "failed", error = "could not open a tab: x" }
+			h.agent(1, "idle", CLAUDE_5H)
+			h.tick()
+			ask("arm")
+			route(nil, TIMEOUT)
+			h.files[DELEGATE_JOBS .. "d-1/turn-3/claim.json"] = {}
+			answer()
+			check("8 the next turn is the one that counts", schedule.routes["1"] == nil and schedule.handled["1"] ~= nil)
+		end },
+		{ "9 routed again from a hold", function()
+			for _, how in { "refused", "can't start", "not saved" } do
+				lost("launch")
+				h.run_until(at(23, 12, 45))
+				check("9 first on hold", held())
+				local run, write = tern.process.run, tern.fs.write
+				if how == "can't start" then tern.process.run = function() error("spawn failed") end end
+				if how == "not saved" then tern.fs.write = function(p, v) if p == SCHEDULE_FILE then error("full") end write(p, v) end end
+				route({ ok = false, error = NO_TAB_ERROR })
+				tern.process.run, tern.fs.write = run, write
+				if how == "refused" then answer() end
+				check("9 " .. how .. ": on hold again", held() and schedule.routes["1"].item ~= nil and told("on hold"))
+				restart()
+				h.run_until(at(23, 14, 0))
+				check("9 " .. how .. ": nothing sent", #h.asked == 0)
+				h.files[DELEGATE_MOVED .. "1.json"] = { pane = 1, to = 2, at = h.now }
+				h.tick()
+				check("9 " .. how .. ": the first can still land", schedule.routes["1"] == nil and schedule.handled["1"] ~= nil)
+			end
+		end },
+		{ "9 cancelled while routed again", function()
+			lost("launch")
+			h.run_until(at(23, 12, 45))
+			route({ ok = false, error = NO_TAB_ERROR })
+			ask("cancel")
+			answer()
+			check("9 a cancel ends the hold too", schedule.routes["1"] == nil and schedule.handled["1"] ~= nil)
+		end },
+		{ "12 cancel without proof", function()
+			for _, when in { "held", "unclear", "no alarm" } do
+				hidden_stop(when ~= "no alarm")
+				route(nil, TIMEOUT)
+				stage("launch")
+				h.defer_proc = false
+				answer()
+				if when ~= "unclear" then h.run_until(at(23, 12, 45)) end
+				lose_proof()
+				check("12 " .. when .. ": there", schedule.routes["1"] ~= nil and h.kv.agents.list[1].stop_token == nil)
+				if when == "held" then
+					ask("now")
+					check("12 resume says why not", #h.asked == 0 and held() and told("Can't confirm the quota stop"))
+				end
+				ask("cancel")
+				check("12 " .. when .. ": cancelled", told("cancelled") and not h.kv.agents.list[1].route_held
+					and (when == "unclear" or schedule.routes["1"] == nil))
+				schedule.auto = true
+				h.route_reply = PROOF
+				h.run_until(at(23, 14, 0))
+				check("12 " .. when .. ": stays cancelled", #h.asked == 0 and schedule.items["1"] == nil)
+			end
+		end },
+		{ "12 a stale cancel leaves the next turn alone", function()
+			hidden_stop(true)
+			route(nil, TIMEOUT)
+			h.defer_proc = false
+			answer()
+			ask("cancel", { stop_token = "acp:chat:older" })
+			check("12 stale cancel refused", told("Session changed") and schedule.routes["1"].item ~= nil)
+		end },
+	}
+	for _, case in cases do
+		local ok, err = pcall(case[2])
+		tern.fs.write = function(p, v) h.files[p] = v end
+		check(case[1] .. " ran: " .. tostring(err), ok)
+	end
+end
+
 if failures > 0 then
 	error("tests failed")
 end

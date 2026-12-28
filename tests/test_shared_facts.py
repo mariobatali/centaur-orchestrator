@@ -439,6 +439,51 @@ class SubscriptionFailoverTests(unittest.TestCase):
         both = routing.resolve_route("debate", quota=dry, requested_effort="xhigh")
         self.assertEqual(both["status"], "confirm")
         self.assertIn("confirm_spend", both["reason"])
+        self.assertEqual(both["needs"], ["confirm_effort", "confirm_spend"])
+        self.assertEqual([(d["model"], d["effort"], d["needs"]) for d in both["delegates"]], [
+            ("opencode-zen/gpt-6.3-astra", "xhigh", both["needs"]), ("opencode-zen/claude-opus-5-6", "xhigh", both["needs"])])
+        self.assertEqual((both["synthesizer"]["model"], both["synthesizer"]["needs"]), ("opencode-zen/gemini-4-neon", ["confirm_spend"]))
+        for flag in both["needs"]:
+            self.assertIn(flag, route_text.format_cli_route(both))
+
+    def test_every_confirm_names_its_flags_and_its_dispatch(self):
+        dry = {**{p: OUT for p in ("claude", "codex", "agy", "stencil")}, "opencode": opencode()}
+        found = 0
+        for task in routes.load_routes(REPO_ROOT)["tasks"]:
+            for effort in (None, "high", "xhigh", "max", "ultra"):
+                for runtime, q in (("tern", None), ("tern", fleet()), ("tern", dry), ("t3", None)):
+                    for slices in (1, 3):
+                        res = routing.resolve_route(task, requested_effort=effort, runtime=runtime, quota=q, slices=slices, author_family="openai")
+                        if res["status"] != "confirm":
+                            self.assertNotIn("needs", res)
+                            continue
+                        found += 1
+                        self.assertTrue(res["needs"])
+                        for row in res.get("delegates") or [res]:
+                            self.assertLessEqual({"slot", "provider", "model", "effort", "access"}, set(row))
+        self.assertGreater(found, 20)
+
+    def test_an_effort_the_wrapper_lacks_is_not_offered_on_it(self):
+        def build(effort, **changes):
+            return routing.resolve_route("build", requested_effort=effort, quota=fleet(stencil=reading(), opencode=opencode(), **changes))
+
+        self.assertEqual((build("ultra")["provider"], build("ultra")["needs"]), ("codex", ["confirm_effort"]))
+        self.assertEqual(build("ultra", codex=OUT)["status"], "blocked")
+        self.assertEqual(build("max", codex=OUT)["subscription"], "stencil")
+
+    def test_t3_answers_costly_efforts_as_before(self):
+        def t3(task, effort, **more):
+            return routing.resolve_route(task, requested_effort=effort, runtime="t3", **more)
+
+        # Only the first usable model is asked about: none further down is offered instead.
+        self.assertEqual(t3("plan", "max")["status"], "blocked")
+        self.assertEqual((t3("plan", "xhigh")["status"], t3("plan", "xhigh")["slot"]), ("ok", "neon"))
+        asked = t3("build", "xhigh")
+        self.assertEqual((asked["status"], asked["slot"], asked["provider"]), ("confirm", "astra", "codex"))
+        self.assertEqual(route_text.format_cli_route(asked), "CONFIRM (build) [t3]: codex/gpt-6.3-astra effort='xhigh' requires owner confirmation first")
+        self.assertEqual(t3("judge_static", "xhigh", author_family="gemini")["status"], "blocked")
+        # The one change: the author's own family is never the judge it asks about.
+        self.assertEqual(t3("judge_test", "xhigh", author_family="anthropic")["slot"], "astra")
 
     def test_planner_and_launcher_read_the_same_approval_rules(self):
         data = routes.load_routes(REPO_ROOT)

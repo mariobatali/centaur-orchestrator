@@ -21,8 +21,10 @@ DEFAULT_HANDOFF: dict[str, Any] = {
     "glimmer_model": "llama.cpp/muse-glimmer-30b",
     "glimmer_effort": "medium",
 }
-# Billed per use, whatever `confirm_spend` says. The same as in open_centaur/routes.py.
+# Billed per use, so always reported as costing money. Whether to ask first is up to `confirm_spend`
+# alone. The same as in open_centaur/routes.py.
 PREPAID = ("opencode",)
+DEFAULT_WRAPPER_EFFORTS = {"omp": ("minimal", "low", "medium", "high", "xhigh", "max")}
 # Used when the registry can't be read, so it errs towards not spending.
 DEFAULT_OVERFLOW: dict[str, Any] = {"stencil_week_max": 50.0, "confirm_spend": PREPAID}
 
@@ -203,6 +205,15 @@ def load_slot_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]:
     return found
 
 
+def load_wrapper_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """{CLI: the efforts it takes for any model it wraps}, which `centaur route` goes by too."""
+    try:
+        found = {str(k): tuple(map(str, v["efforts"])) for k, v in _load_doc(path)["wrappers"].items()}
+    except (KeyError, TypeError, AttributeError):
+        found = {}
+    return {**DEFAULT_WRAPPER_EFFORTS, **{k: v for k, v in found.items() if v}}
+
+
 SLOTS = load_slots()
 FALLBACKS = load_fallbacks()
 HANDOFF = load_handoff()
@@ -210,6 +221,7 @@ TAB_RENAMER = load_tab_renamer()
 OVERFLOW = load_overflow()
 CONFIRM_EFFORTS = load_confirm_efforts()
 SLOT_EFFORTS = load_slot_efforts()
+WRAPPER_EFFORTS = load_wrapper_efforts()
 
 
 def subscription_for(provider: str, model: str | None = None) -> str:

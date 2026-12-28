@@ -319,10 +319,10 @@ def omp_subscriptions(
                 f"helper reserve: 7d {week['used_percent']:g}% used, helpers stop at {cap:g}% "
                 "and the rest is the owner's"
             )
-            st_quota = {**st_quota, "exhausted": True, "exhausted_reason": problem}
+            st_quota = {**st_quota, "reserved_reason": problem}
         subs["stencil"] = {
             "available": reason == "ok",
-            "quota_exhausted": reason in ("exhausted", "reserved"),  # closed to helpers
+            "quota_exhausted": reason == "exhausted",
             "quota": st_quota,
             "reason": reason,
             "problem": problem,

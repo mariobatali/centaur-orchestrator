@@ -9,7 +9,7 @@ from typing import Any
 from open_centaur.paths import get_repo_root
 
 SUPPORTED_RUNTIMES = ("tern", "t3")
-# Subscriptions billed per use. They come last whether or not `confirm_spend` still lists them.
+# Subscriptions billed per use: always offered last. Whether to ask first is up to `confirm_spend` alone.
 PREPAID = ("opencode",)
 T3_ROLES = frozenset({"implementation", "research", "review", "design", "test", "general"})
 
@@ -81,6 +81,11 @@ def validate_routes(data: dict[str, Any]) -> None:
     ask = spill.get("confirm_spend", [])
     if not isinstance(ask, list) or not all(isinstance(x, str) and x.strip() for x in ask):
         raise ValueError("[overflow] confirm_spend must be a list of subscriptions")
+
+    for name, spec in data.get("wrappers", {}).items():
+        efforts = spec.get("efforts")
+        if not isinstance(efforts, list) or not efforts or not all(isinstance(e, str) for e in efforts):
+            raise ValueError(f"[wrappers.{name}] efforts must be a non-empty list of strings")
 
     for section in ("handoff", "tab_renamer"):
         if section not in data:

@@ -110,7 +110,7 @@ def _format_route(res: dict[str, Any]) -> str:
     rt_tag = " [t3]" if res.get("runtime") == "t3" else ""
     if st == "direct":
         return f"DIRECT ({res['task']}){rt_tag}: {res['reason']}"
-    if st == "blocked" or (st == "confirm" and "needs" not in res):
+    if st == "blocked" or (st == "confirm" and rt_tag):  # T3 has no flags to pass
         return f"{st.upper()} ({res['task']}){rt_tag}: {res['reason']}"
     if st == "confirm":  # the whole dispatch, so that it can be spawned once the owner agrees
         ready = _format_route({k: v for k, v in res.items() if k not in ("needs", "reason")} | {"status": "ok"})

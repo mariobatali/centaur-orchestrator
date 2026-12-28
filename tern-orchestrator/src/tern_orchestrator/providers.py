@@ -88,7 +88,7 @@ PROVIDERS = {
         Provider(
             "omp",
             "omp",
-            ("minimal", "low", "medium", "high", "xhigh", "max"),
+            panel.WRAPPER_EFFORTS["omp"],
             panel.default_model("omp"),
             "medium",
             panel.models("omp"),

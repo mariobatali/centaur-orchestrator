@@ -390,7 +390,12 @@ def run(
         and (stop := providers.quota_stop(active_provider, parsed))
         and stop["kind"] == "exhausted"
     ):
-        candidates = panel.fallbacks_for(active_provider, active_model, tried=tried_subs)
+        # Same model, same effort: a CLI that lacks the effort can't take over.
+        candidates = [
+            fb
+            for fb in panel.fallbacks_for(active_provider, active_model, tried=tried_subs)
+            if job["effort"] in (None, *providers.get(fb["provider"]).efforts)
+        ]
         if not candidates:
             break
         try:

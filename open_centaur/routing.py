@@ -46,10 +46,13 @@ def _pick_binding(
     unavailable: set[str],
     known_subscriptions: set[str] | None,
     skip: set[str],
+    effort: str,
+    wrappers: dict[str, dict[str, Any]],
 ) -> tuple[str, str, str | None, str | None] | None:
     """Pick `(provider, model, subscription, rerouted_from)` for a slot, or None if no backend can run.
 
     `skip`: overflow subscriptions to leave out for now, i.e. the paid ones while an included one may do.
+    A wrapper that lacks the effort is no option: the effort is never changed to fit.
     """
     if _slot_excluded(sid, spec, runtime, unavailable):
         return None
@@ -65,6 +68,8 @@ def _pick_binding(
             if fb_sub.lower() not in known_subscriptions or fb_sub.lower() in skip:
                 continue
             if {fb_prov.lower(), fb_sub.lower(), fb_model.lower()} & unavailable:
+                continue
+            if fb_prov in wrappers and effort not in wrappers[fb_prov]["efforts"]:
                 continue
             return fb_prov, fb_model, fb_sub, str(spec["provider"])
     return None
@@ -125,48 +130,26 @@ def _build_dispatch(
 
 
 def _ask_first(res: dict[str, Any], needs: list[str]) -> dict[str, Any]:
-    """Mark a dispatch as one the owner must approve: which spawn flags it takes, and why."""
-    first = res["delegates"][0] if "delegates" in res else res
-    what, why = f"{first['provider']}/{first['model']}", []
+    """Mark a dispatch as one the owner must approve: which spawn flags it `needs`, and why."""
+    rows = [r for r in (*res["delegates"], res.get("synthesizer")) if r] if "delegates" in res else [res]
+
+    def first(flag: str) -> dict[str, Any]:
+        return next((r for r in rows if flag in r.get("needs", needs)), rows[0])
+
+    why = []
     if "confirm_effort" in needs:
-        why.append(f"{what} effort={first['effort']!r} requires owner confirmation first")
+        row, kind = first("confirm_effort"), "headroom confirmation" if "delegates" in res else "confirmation first"
+        why.append(f"{row['provider']}/{row['model']} effort={row['effort']!r} requires owner {kind}")
     if "confirm_spend" in needs:
+        row = first("confirm_spend")
         why.append(
-            f"{what} costs the owner money ({first['subscription']}), and no included subscription can take this: "
-            "ask first, then spawn with confirm_spend=true"
+            f"{row['provider']}/{row['model']} costs the owner money ({row['subscription']}), and no included "
+            "subscription can take this: ask first, then spawn with confirm_spend=true"
         )
+    if "delegates" in res:  # what the first question is about, as for a single dispatch
+        res.update({k: first(needs[0])[k] for k in ("slot", "provider", "model", "effort")})
     res.update({"status": "confirm", "needs": needs, "reason": "; ".join(why)})
     return res
-
-
-def _build_confirm(
-    task: str,
-    sid: str,
-    spec: dict[str, Any],
-    effort: str,
-    runtime: str,
-    reason_suffix: str,
-    *,
-    include_provider: bool = True,
-    binding: tuple[str, str, str | None, str | None] | None = None,
-) -> dict[str, Any]:
-    if binding is not None and runtime != "t3":
-        provider, model = binding[0], binding[1]
-    else:
-        provider, model, _ = _slot_binding(sid, spec, runtime)
-    out: dict[str, Any] = {
-        "status": "confirm",
-        "task": task,
-        "slot": sid,
-        "model": model,
-        "effort": effort,
-        "reason": f"{provider}/{model} effort={effort!r} {reason_suffix}",
-    }
-    if include_provider:
-        out["provider"] = provider
-    if runtime == "t3":
-        out["runtime"] = "t3"
-    return out
 
 
 def _explorers(
@@ -182,43 +165,37 @@ def _explorers(
     data: dict[str, Any],
 ) -> dict[str, Any]:
     """Every isolated explorer that can run, and who merges their answers (e.g. ams-debate)."""
-    delegates, left_out, needs = [], [], []
-    for ref in tspec["parallel"]:
+    left_out: list[str] = []
+
+    def place(ref: str, wanted: str | None) -> dict[str, Any] | None:
         sid, effort = parse_ref(ref)
-        spec = slots[sid]
-        effort = requested_effort or effort
-        binding = _pick_binding(sid, spec, runtime, unavailable, known_subscriptions, skip)
-        if binding is None:
-            if _pick_binding(sid, spec, runtime, unavailable, known_subscriptions, set()):
-                left_out.append(sid)
-            continue
-        if effort in set(spec.get("confirm_efforts") or ()):
-            reason = "requires owner headroom confirmation"
-            if "confirm_spend" in approvals(data, sid, effort, binding[2]):
-                reason += f", and {binding[2]} costs the owner money (confirm_spend=true)"
-            return _build_confirm(
-                task, sid, spec, effort, runtime, reason, include_provider=(runtime == "t3"), binding=binding
+        spec, effort = slots[sid], wanted or effort
+
+        def pick(leave: set[str]) -> tuple[str, str, str | None, str | None] | None:
+            return _pick_binding(
+                sid, spec, runtime, unavailable, known_subscriptions, leave, effort, data.get("wrappers", {})
             )
-        if _slot_supports_effort(sid, spec, effort, available_efforts):
-            delegates.append(_build_dispatch(sid, spec, effort, tspec, runtime=runtime, binding=binding))
-            needs += approvals(data, sid, effort, binding[2])
+
+        binding = pick(skip)
+        if binding is None:
+            if pick(set()):
+                left_out.append(sid)
+            return None
+        needs = approvals(data, sid, effort, binding[2])
+        if "confirm_effort" not in needs and not _slot_supports_effort(sid, spec, effort, available_efforts):
+            return None
+        row = _build_dispatch(sid, spec, effort, tspec, runtime=runtime, binding=binding)
+        return {**row, "needs": needs} if needs else row
+
+    delegates = [row for ref in tspec["parallel"] if (row := place(ref, requested_effort))]
     if not delegates:
         return {"status": "blocked", "task": task, "reason": "no eligible explorers available"}
-
-    synthesizer = None
-    if tspec.get("synthesizer"):
-        sid, effort = parse_ref(tspec["synthesizer"])
-        spec = slots[sid]
-        binding = _pick_binding(sid, spec, runtime, unavailable, known_subscriptions, skip)
-        if binding is not None and _slot_supports_effort(sid, spec, effort, available_efforts):
-            synthesizer = _build_dispatch(sid, spec, effort, tspec, runtime=runtime, binding=binding)
-            needs += approvals(data, sid, effort, binding[2])
-        elif binding is None and _pick_binding(sid, spec, runtime, unavailable, known_subscriptions, set()):
-            left_out.append(sid)
+    synthesizer = place(tspec["synthesizer"], None) if tspec.get("synthesizer") else None
     out = {"status": "ok", "task": task, "delegates": delegates, "synthesizer": synthesizer}
     if left_out:  # only paid overflow could run these
         out["left_out"] = left_out
-    return _ask_first(out, list(dict.fromkeys(needs))) if needs else out
+    needs = sorted({flag for row in (*delegates, synthesizer or {}) for flag in row.get("needs", ())})
+    return _ask_first(out, needs) if needs else out
 
 
 def _author_problem(slots: dict[str, dict[str, Any]], author: str | None, same_family_ok: bool) -> str | None:
@@ -252,17 +229,24 @@ def _first_in_chain(
     """
     if tspec.get("cross_family") and (problem := _author_problem(slots, author_family, allow_same_family_isolated)):
         return {"status": "blocked", "task": task, "reason": problem}
+    seen = False
     for idx, ref in enumerate(tspec.get("chain") or ()):
         sid, effort = parse_ref(ref)
         spec = slots[sid]
         same_family = bool(tspec.get("cross_family") and spec["family"].lower() == author_family)
-        if same_family and not own_family:
-            continue
-        binding = _pick_binding(sid, spec, runtime, unavailable, known_subscriptions, skip)
+        effort = requested_effort or (dense and tspec.get("dense_effort")) or effort
+        binding = _pick_binding(
+            sid, spec, runtime, unavailable, known_subscriptions, skip, effort, data.get("wrappers", {})
+        )
         if binding is None:
             continue
-        effort = requested_effort or (dense and tspec.get("dense_effort")) or effort
         needs = approvals(data, sid, effort, binding[2])
+        if same_family and not own_family:
+            seen = seen or "confirm_effort" not in needs
+            continue
+        first, seen = not seen, True
+        if runtime == "t3" and "confirm_effort" in needs and not first:
+            continue  # T3 only asks about the first model that can run, but never about the author's own
         if "confirm_effort" not in needs and not _slot_supports_effort(sid, spec, effort, available_efforts):
             continue
         out = _build_dispatch(sid, spec, effort, tspec, runtime=runtime, binding=binding)

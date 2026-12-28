@@ -568,7 +568,8 @@ class RoutingTests(unittest.TestCase):
 
         # Parallel confirm skips unavailable slots and preserves Tern key set
         tern_par_cf = routing.resolve_route("debate", requested_effort="xhigh")
-        self.assertEqual(set(tern_par_cf.keys()), {"status", "task", "slot", "model", "effort", "reason"})
+        self.assertLessEqual({"status", "task", "slot", "model", "effort", "reason"}, set(tern_par_cf))
+        self.assertEqual((tern_par_cf["needs"], [d["slot"] for d in tern_par_cf["delegates"]]), (["confirm_effort"], ["astra", "opus"]))
         t3_par_cf = routing.resolve_route("debate", requested_effort="xhigh", unavailable=("astra",), runtime="t3")
         self.assertEqual((t3_par_cf["status"], t3_par_cf["slot"], t3_par_cf["provider"], t3_par_cf["model"]),
                          ("confirm", "opus", "claudeAgent", "claude-opus-5-6"))

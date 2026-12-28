@@ -69,7 +69,9 @@ delegates are at work, where, and what they noted, so leads in T3 and OMP see th
   `confirm_spend: true`. `centaur route` answers `CONFIRM` in the same cases and names the flags.
 - A running job moves to another subscription only when its provider says the window or budget is used
   up. The result's `transfers` then says from where to where, on what evidence and whether it costs
-  money. A brief throttle, or text that merely mentions limits, stays put and is noted as `quota_stop`.
+  money. A limit that passes within 15 minutes, or text that merely mentions limits, stays put and is
+  noted as `quota_stop`. So does a job whose effort the other CLI lacks: the effort is never changed.
+- `delegate_spawn` refuses the omp pass when its weekly usage can't be read, as `centaur route` does.
 - A turn that runs longer than an hour is stopped and reported as failed; `delegate_send` can resume
   it. Set `TERN_ORCH_WALL_TIMEOUT_S` (seconds) where Tern starts to change that.
 - `tern-orch quota --json` gives each provider a `reason`: `ok`, `exhausted`, `no_login` or

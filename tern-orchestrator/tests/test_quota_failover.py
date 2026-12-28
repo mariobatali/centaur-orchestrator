@@ -157,7 +157,9 @@ def test_helpers_leave_the_second_half_of_the_pass_to_the_owner(monkeypatch, use
         ]}]})
 
     sub = handoff_writer.omp_subscriptions(["omp"], stencil_raw=usage(9_000_000_000_000))["stencil"]
-    assert sub["available"] is free and sub["quota_exhausted"] is not free
+    # Only a week that is really used up is exhausted; half of it is just closed to helpers.
+    assert sub["available"] is free and sub["quota_exhausted"] is (used == 1.0)
+    assert sub["quota"]["exhausted"] is (used == 1.0)
     if used == 0.5:
         assert "helpers stop at 50%" in sub["problem"] and "exhausted" not in sub["problem"]
         assert sub["reason"] == "reserved"
@@ -439,7 +441,7 @@ def agy_failure(message, reply=""):
 def failing_turn(monkeypatch, tmp_path, repo):
     """Runs one turn whose CLI prints `events` and fails; whatever it is moved to answers. Returns (result, job)."""
 
-    def go(provider, model, events, *, stderr="", subs=None):
+    def go(provider, model, events, *, stderr="", subs=None, effort="medium"):
         (tmp_path / "first.json").write_text(json.dumps([events, stderr]), encoding="utf-8")
         script = tmp_path / "cli.py"
         script.write_text(
@@ -459,7 +461,7 @@ def failing_turn(monkeypatch, tmp_path, repo):
         job_dir = tmp_path / "state" / "jobs" / f"{provider}-abc123"
         turn = job_dir / "turn-1"
         turn.mkdir(parents=True)
-        job = {"id": f"{provider}-abc123", "provider": provider, "model": model, "effort": "medium", "access": "write",
+        job = {"id": f"{provider}-abc123", "provider": provider, "model": model, "effort": effort, "access": "write",
                "label": "fix", "cwd": str(repo), "worktree": None, "git": None, "parent_pane": None}
         (job_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
         argv, stdin = providers.build_command(provider, [sys.executable, str(script)], "go", str(repo), model=model)
@@ -545,22 +547,33 @@ def test_a_pass_whose_week_is_unknown_is_left_alone_but_not_called_exhausted(mon
     assert "unknown" in sub["problem"] and "exhausted" not in sub["problem"]
 
 
+RESERVED = {"available": False, "quota_exhausted": False, "reason": "reserved",
+            "problem": "helper reserve: 7d 50% used, helpers stop at 50% and the rest is the owner's"}
+UNKNOWN = {"available": False, "quota_exhausted": False, "reason": "unknown", "problem": "7d usage unknown"}
 ROOMY = {"available": True, "quota_exhausted": False}
 SPENT = {"available": False, "quota_exhausted": True, "problem": "quota exhausted: 7d 100% used"}
 
 
 @pytest.fixture
 def launcher(monkeypatch):
-    """`delegate_spawn` with made-up quota and nothing behind it. Returns (ask, started, states)."""
+    """`delegate_spawn` with made-up quota. The CLI's options are really checked; nothing is launched.
+    A subscription whose state is None is missing from the reading. Returns (ask, started, states)."""
     started, states = [], {}
     monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
-    monkeypatch.setattr(jobs, "spawn", lambda *a, **kw: started.append(a) or "x-123456")
+
+    def spawn(provider, prompt, cwd, model, effort, access, *rest, **kw):
+        p = providers.get(provider)
+        providers.check_options(p, model or p.default_model, effort or p.default_effort, access)
+        started.append((provider, prompt, cwd, model, effort, access, *rest))
+        return "x-123456"
+
+    monkeypatch.setattr(jobs, "spawn", spawn)
     monkeypatch.setattr(server, "_started", lambda jid, compact: {"delegate_id": jid, "status": "starting"})
 
     def describe(p):
         if p.name != "omp":
             return states.get(p.name, ROOMY)
-        subs = {name: states.get(name, ROOMY) for name in ("stencil", "opencode")}
+        subs = {name: states.get(name, ROOMY) for name in ("stencil", "opencode") if states.get(name, ROOMY)}
         return {"available": True, "quota_exhausted": False, "subscriptions": subs}
 
     monkeypatch.setattr(server, "_describe", describe)
@@ -621,24 +634,101 @@ def test_what_the_planner_calls_ready_the_launcher_starts(launcher, monkeypatch)
     seen = set()
     for mask in range(2 ** len(subs)):
         out = {name for bit, name in enumerate(subs) if mask >> bit & 1}
+        # The pass can also be out for helpers only, or unreadable.
+        closed = [SPENT, RESERVED, UNKNOWN, None][mask % 4] if "stencil" in out else ROOMY
         states.clear()
-        states.update({name: SPENT for name in out})
+        states.update({name: SPENT for name in out}, stencil=closed)
         reading = {name: {"available": name not in out, "problem": "out" if name in out else None,
                           "session_used": 1.0, "week_used": 1.0} for name in subs}
-        for task, effort, slices in (("build", None, 1), ("build", None, 3), ("complex", "max", 1), ("plan", "xhigh", 1), ("scan", None, 2)):
+        if closed is None:
+            del reading["stencil"]
+        elif closed is not ROOMY:
+            reading["stencil"].update(available=closed is not UNKNOWN, week_used={0: 100.0, 1: 50.0, 2: None}[mask % 4], problem=None)
+        for task, effort, slices in (("build", None, 1), ("build", None, 3), ("complex", "max", 1), ("plan", "xhigh", 1),
+                                     ("scan", None, 2), ("build", "ultra", 1), ("debate", "xhigh", 1), ("debate", None, 1)):
             res = routing.resolve_route(task, quota=reading, requested_effort=effort, slices=slices)
             seen.add(res["status"])
             if res["status"] == "blocked":
-                # Gemini alone has no `max`, so it can't take that one.
-                assert out >= set(subs) - ({"agy"} if effort == "max" else set())
+                # Not every model has every effort: only Codex itself has `ultra`, and Gemini has no `max`.
+                able = {"ultra": {"codex"}, "max": set(subs) - {"agy"}}.get(effort, set(subs))
+                able = able - {"agy"} if task == "debate" else able  # neither explorer is a Gemini
+                assert out >= able, (sorted(out), task, effort)
                 continue
-            for row in [*res.get("slices", [res]), *res.get("queued", [])]:
+            rows = [*res.get("slices", [] if "delegates" in res else [res]), *res.get("queued", []), *res.get("delegates", [])]
+            rows += [res["synthesizer"]] if res.get("synthesizer") else []
+            assert (res["status"] == "confirm") is bool(res.get("needs"))
+            for row in rows:
                 args = (row["provider"], row["model"], row["effort"])
                 needs = row.get("needs", [])
-                assert (row["status"] == "ok") is (not needs)
+                assert effort is None or row is res.get("synthesizer") or row["effort"] == effort
                 refused, said = ask(*args, **{flag: True for flag in needs})
                 assert not refused, (sorted(out), row, said)
                 for flag in needs:  # and each flag it names is really required
                     refused, said = ask(*args, **{f: True for f in needs if f != flag})
                     assert refused and flag in said
     assert seen == {"ok", "confirm", "blocked"}
+
+
+@pytest.mark.parametrize("state", [UNKNOWN, None])
+@pytest.mark.parametrize("model", ["stencil/openai/gpt-6.3-astra", None])
+def test_spawn_leaves_a_pass_it_can_not_read_alone_as_the_planner_does(launcher, state, model):
+    ask, started, states = launcher
+    states["stencil"] = state
+    refused, said = ask("omp", model, "medium")
+    assert refused and not started
+    assert "unknown" in said and "owner" in said and "centaur route" in said
+    assert "exhausted" not in said and "run out" not in said
+    # OpenCode, named outright, is another purse.
+    assert not ask("omp", "opencode-zen/gpt-6.3-astra", "medium", confirm_spend=True)[0]
+
+
+def test_spawn_calls_the_reserve_a_reserve(launcher):
+    ask, started, states = launcher
+    states["stencil"] = RESERVED
+    said = ask("omp", "stencil/openai/gpt-6.3-astra", "medium")[1]  # it would go on to OpenCode
+    assert "helper reserve" in said and "confirm_spend" in said
+    assert "run out" not in said and "exhausted" not in said
+    states["opencode"] = SPENT
+    said = ask("omp", "stencil/openai/gpt-6.3-astra", "medium")[1]
+    assert "helper reserve" in said and "exhausted" not in said and not started
+
+
+def omp_usage(week, monkeypatch, opencode=None):
+    limits = [{"window": {"id": "5h", "resetsAt": 9_000_000_000_000}, "amount": {"usedFraction": 0.1}}]
+    if week is not None:
+        limits.append({"window": {"id": "7d", "resetsAt": 9_000_000_000_000}, "amount": {"usedFraction": week}})
+    raw = json.dumps({"reports": [{"provider": "stencil", "limits": limits}]})
+    monkeypatch.setattr(providers, "find_exe", lambda p: ["omp"])
+    monkeypatch.setattr(server, "_ask", lambda *a: "1.0")
+    monkeypatch.setattr(server, "_ask_login", lambda *a: (raw, None))
+    monkeypatch.setattr(handoff_writer, "read_opencode_spend", lambda **kw: opencode)
+    return server._describe(providers.get("omp"))
+
+
+@pytest.mark.parametrize("week, reason, word", [(0.5, "reserved", "helper reserve"), (None, "unknown", "unknown"), (1.0, "exhausted", "exhausted")])
+def test_omp_as_a_whole_says_what_its_pass_says(monkeypatch, week, reason, word):
+    gone = {"available": False, "quota_exhausted": True, "problem": "budget exhausted ($50 / $50)", "quota": None}
+    for opencode in (None, gone):
+        info = omp_usage(week, monkeypatch, opencode)
+        assert info["available"] is False and info["reason"] == reason and word in info["problem"]
+        assert info["quota_exhausted"] is (reason == "exhausted")
+        assert bool((info["quota"] or {}).get("exhausted")) is (reason == "exhausted")
+        if opencode is None and reason != "exhausted":
+            assert "exhausted" not in info["problem"]
+    info = omp_usage(week, monkeypatch, {"available": True, "quota_exhausted": False, "problem": None, "quota": None})
+    assert info["available"] is True and info["reason"] == "ok"
+
+
+def test_an_effort_omp_lacks_is_not_moved_there(launcher, failing_turn, monkeypatch):
+    ask, started, states = launcher
+    states["codex"] = SPENT
+    refused, said = ask("codex", "gpt-6.3-astra", "ultra", confirm_effort=True, confirm_spend=True)
+    assert refused and "100% used" in said and "centaur route" in said and not started
+    result, job = failing_turn("codex", "gpt-6.3-astra", codex_failure(CODEX_OUT), effort="ultra")
+    assert result["status"] == "failed" and result["quota_stop"]["kind"] == "exhausted"
+    assert (job["provider"], job["effort"]) == ("codex", "ultra")
+
+
+def test_omps_efforts_come_from_the_registry():
+    assert providers.get("omp").efforts == panel.load_wrapper_efforts()["omp"]
+    assert "max" in providers.get("omp").efforts and "ultra" not in providers.get("omp").efforts

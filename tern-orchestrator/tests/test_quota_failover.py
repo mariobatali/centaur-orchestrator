@@ -488,6 +488,11 @@ def test_a_real_stop_moves_the_job_and_says_why(failing_turn, provider, model, e
 
 
 @pytest.mark.parametrize("provider, model, events, kind", [
+    ("claude", "claude-opus-5-6", [{**CLAUDE_OUT, "api_error": None, "api_error_status": None, "subtype": "error_max_turns",
+                                     "terminal_reason": "max_turns", "result": "Usage limit reached"}], "unclear"),
+    ("agy", "gemini-4-neon", agy_failure("Quota exceeded for requests per minute. Retry-After: 15"), "throttled"),
+    ("codex", "gpt-6.3-astra", codex_failure('sandbox failed, command output: {"code":"insufficient_quota"}'), "unclear"),
+    ("codex", "gpt-6.3-astra", [{"type": "error", "message": CODEX_OUT}, *codex_failure("x")[:1]], "unclear"),
     ("codex", "gpt-6.3-astra", codex_failure("connection reset", "added rate limit middleware"), "unclear"),
     ("agy", "gemini-4-neon", agy_failure("connection lost", "added rate limit middleware"), "unclear"),
     ("claude", "claude-opus-5-6", [{**CLAUDE_OUT, "api_error": None, "api_error_status": None, "result": "I added rate limit middleware"}], "unclear"),

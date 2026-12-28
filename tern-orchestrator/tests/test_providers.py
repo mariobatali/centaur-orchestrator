@@ -561,3 +561,117 @@ def test_is_quota_error_patterns():
     assert providers.is_quota_error("omp", {"ok": False, "error": "budget exhausted", "text": ""}) is True
     assert providers.is_quota_error("claude", {"ok": False, "error": "SyntaxError in foo.py", "text": ""}) is False
     assert providers.is_quota_error("claude", {"ok": True, "error": None, "text": "usage limit docs"}) is False
+
+
+# -- what an independent review got past the first version (December 2026) ----------------
+
+RESET = "Resets 9pm (America/Los_Angeles)"
+
+
+@pytest.mark.parametrize("stdout", [
+    claude_end(**OLD_CLAUDE, subtype="error_max_turns", result="Usage limit reached"),
+    claude_end(**{**OLD_CLAUDE, "terminal_reason": "max_turns"}, result="Usage limit reached"),
+    claude_end(terminal_reason="max_turns"),  # not even with a code left over from an earlier retry
+    claude_end(**OLD_CLAUDE, result="You've hit your context limit."),
+    claude_end(**OLD_CLAUDE, result="You've hit your tool call limit"),
+    claude_end(**{**OLD_CLAUDE, "api_error_status": 400}, result="Usage limit reached"),
+    claude_end(**{**OLD_CLAUDE, "api_error": "prompt_too_long"}, result="Usage limit reached"),
+    claude_end(**OLD_CLAUDE, result="You've hit your 5-hour limit \u00b7 resets when I add tests"),
+])
+def test_claude_text_counts_only_for_a_window_and_with_no_other_cause(stdout):
+    assert why("claude", stdout) in ("unclear", None)
+
+
+@pytest.mark.parametrize("provider, stdout", [
+    ("agy", agy_end("Quota exceeded for requests per minute. Retry-After: 15")),
+    ("agy", agy_end("Individual quota reached for GenerateRequestsPerMinutePerProject")),
+    ("agy", agy_end("Individual quota reached: 60 requests/min")),
+    ("agy", agy_end("Individual quota reached. Resets in 4m58s.")),
+    ("agy", agy_end({"code": 429, "message": "Individual quota reached", "details": [{"retryDelay": "34s"}]})),
+    ("omp", omp_end("HTTP 429 Quota exceeded. retry-after-ms=15000", 429)),
+    ("omp", omp_end("429 Your omp pass usage limit has been reached. (type=plan_limit) retry-after-ms=15000", 429)),
+    ("omp", omp_end('429 {"error":{"type":"insufficient_quota","message":"tokens per second"}}', 429)),
+    ("codex", codex_end("You've hit your usage limit. Try again in 5 minutes.")),
+    ("codex", codex_end("You've hit your usage limit. retry_after: 899")),
+])
+def test_per_minute_wording_and_short_waits_beat_the_quota_wording(provider, stdout):
+    assert why(provider, stdout) == "throttled"
+
+
+@pytest.mark.parametrize("text, seconds", [
+    ("Retry-After: 15", 15), ("retry-after-ms=15000", 15), ("retry-after-ms=506386000", 506386), ('"retryDelay": "34.5s"', 34.5),
+    ("Please retry in 34s", 34), ("try again in 5 minutes", 300), ("Resets in 4h24m58s.", 15898), ("reset after 2 hours", 7200),
+    ("Retry in 3600 seconds", 3600), ("wait 20 seconds", 20), ("retry in 90s, resets in 4h", 90),
+    ("resets 9pm", None), ("try again at 11:14 AM", None), ("retry after 11:14 AM", None), ("reset after 3pm", None), ("no wait here", None),
+])
+def test_waits_are_read_in_any_unit(text, seconds):
+    assert providers.shortest_wait(text) == seconds
+
+
+@pytest.mark.parametrize("provider, stdout", [
+    ("codex", codex_end('sandbox failed, command output: {"code":"insufficient_quota"}')),
+    ("codex", codex_end('{"code":"insufficient_quota"} is what the tool printed')),
+    ("codex", codex_end("the tool said (type=plan_limit)")),
+    ("omp", omp_end('fetch failed: {"type":"usage_limit_reached"} quota')),
+    ("omp", omp_end("tool output about a usage limit (type=plan_limit)", 429)),
+    ("omp", omp_end('402 {"error":{"type":"billing_error","message":"Your card was declined, quota paused"}}', 402)),
+    ("claude", claude_end(api_error="billing_error", api_error_type="billing_error", api_error_status=402, result="quota: update your card")),
+    ("omp", omp_end("500 Individual quota reached", 500)),
+])
+def test_a_quoted_or_unrelated_code_is_no_proof(provider, stdout):
+    assert why(provider, stdout) != "exhausted"
+
+
+def after(first, *events):
+    return "\n".join([first, *map(json.dumps, events)])
+
+
+MORE_CODEX = {"type": "item.completed", "item": {"type": "agent_message", "text": "still working"}}
+CODEX_NOTICE = {"type": "error", "message": CODEX_STOP}
+AGY_TOOL = {"tool_name": "run_command", "status": "ERROR", "error": AGY_STOP}
+
+
+@pytest.mark.parametrize("provider, stdout", [
+    ("codex", after(json.dumps(CODEX_NOTICE), MORE_CODEX)),
+    ("codex", after(codex_end(CODEX_STOP), MORE_CODEX)),
+    ("codex", json.dumps(CODEX_NOTICE)),
+    ("codex", json.dumps({"type": "error", "message": "stream closed", "code": "usage_limit_reached"})),
+    ("codex", json.dumps({"type": "error", "error": {"type": "insufficient_quota", "message": "stream closed"}})),
+    ("agy", json.dumps({"event": "tool_result", **AGY_TOOL})),
+    ("agy", json.dumps({"event": "tool_result", "result": AGY_TOOL})),
+    ("agy", json.dumps({"event": "tool_result", "tool_result": AGY_TOOL})),
+    ("agy", after(agy_end(AGY_STOP), {"event": "step_update", "step_update": {"state": "ACTIVE"}})),
+    ("omp", after(omp_end(OMP_STOP, 429), {"type": "auto_retry_start", "attempt": 1})),
+    ("omp", after(omp_end(OMP_STOP, 429), {"type": "message_update"})),
+    ("omp", json.dumps({"type": "error", "message": "stream closed", "code": "usage_limit_reached"})),
+    ("omp", json.dumps({"type": "error", "error": {"code": "plan_limit", "message": "stream closed"}})),
+])
+def test_only_what_ended_the_turn_moves_a_job(provider, stdout):
+    parsed = providers.parse_output(provider, stdout, 1)
+    assert parsed["ok"] is False and parsed["error"]
+    assert providers.is_quota_error(provider, parsed) is False
+    if "tool_result" not in stdout:  # a tool's own trouble needs no note
+        assert providers.quota_stop(provider, parsed)["kind"] == "unclear"
+
+
+def test_omps_closing_events_do_not_hide_a_stop():
+    # The order omp printed on 2026-12-27.
+    last = json.loads(omp_end(OMP_STOP, 429))["message"]
+    out = after(omp_end(OMP_STOP, 429), {"type": "turn_end", "message": last}, {"type": "auto_retry_end", "success": False},
+                {"type": "agent_end", "messages": [last]})
+    assert why("omp", out) == "exhausted"
+
+
+@pytest.mark.parametrize("provider, stdout", [
+    ("claude", claude_end(**OLD_CLAUDE, result=f"You've hit your 5-hour limit. {RESET}")),
+    ("claude", claude_end(**OLD_CLAUDE, result=f"You've hit your limit \u00b7 {RESET.lower()}")),
+    ("claude", claude_end(**OLD_CLAUDE, result="You've hit your Opus weekly limit \u00b7 resets Dec 28, 9am (America/Los_Angeles)")),
+    ("agy", agy_end({"code": "usage_limit_reached", "message": "Individual quota reached"})),
+    ("agy", agy_end({"type": "usage_limit_reached", "message": "Ran out"})),
+    ("omp", omp_end('429 {"error":{"code":429,"message":"Individual quota reached. Resets in 4h."}}', 429)),
+    ("codex", codex_end("You've hit your usage limit. Retry in 3600 seconds.")),
+    ("codex", codex_end("You've hit your usage limit. Try again in 15 minutes.")),  # the threshold itself
+    ("codex", json.dumps({"type": "turn.failed", "error": {"code": "insufficient_quota", "message": "No more"}})),
+])
+def test_real_stops_the_first_version_missed(provider, stdout):
+    assert why(provider, stdout) == "exhausted"

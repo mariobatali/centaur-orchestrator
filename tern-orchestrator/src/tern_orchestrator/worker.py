@@ -493,7 +493,8 @@ def run(
     ).strip()
     limits = None if attempt.stopped or attempt.hung else providers.quota_stop(active_provider, parsed, stderr)
     ok = parsed.pop("ok") and not attempt.hung
-    parsed.pop("error_codes", None)
+    for key in ("error_codes", "error_detail", "terminal"):  # only for judging the stop
+        parsed.pop(key, None)
     thread_usage = parsed["usage"] if active_provider == "codex" else None
     if thread_usage:  # Codex counts from the start of the thread, the others per turn
         parsed["usage"] = _since(thread_usage, _codex_usage_before(turn))

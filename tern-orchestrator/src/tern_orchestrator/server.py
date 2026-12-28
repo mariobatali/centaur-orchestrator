@@ -441,7 +441,12 @@ def _omp_facts(exe: list[str]) -> dict[str, Any]:
     active_labels = [name for name, info in subs.items() if info.get("available")]
     all_labels = list(subs.keys())
     login = ", ".join(all_labels) if all_labels else None
+    closed: tuple[str, str] | None = None  # for helpers: (reason, problem)
     if subs and not active_labels:
+        kinds = {"exhausted" if info.get("quota_exhausted") else info.get("reason") for info in subs.values()}
+        why = next((k for k in ("reserved", "unknown") if k in kinds), "exhausted")
+        closed = why, "; ".join(info.get("problem") or f"{name} exhausted" for name, info in subs.items())
+    if closed and closed[0] == "exhausted":
         reasons = [info.get("problem") or f"{name} exhausted" for name, info in subs.items()]
         quota: dict[str, Any] | None = {
             "exhausted": True,
@@ -449,18 +454,16 @@ def _omp_facts(exe: list[str]) -> dict[str, Any]:
             "exhausted_reason": "; ".join(reasons),
             "windows": [],
         }
-    elif "stencil" in subs:
-        quota = subs["stencil"]["quota"]
-    elif "opencode" in subs:
-        quota = subs["opencode"]["quota"]
-    else:
-        quota = None
+    else:  # of the one that can still run, else of the pass
+        shown = next((n for n in ("stencil", "opencode") if n in active_labels), "stencil")
+        quota = (subs.get(shown) or {}).get("quota")
     return {
         "login": login,
         "login_failure": None,
         "models": list(providers.PROVIDERS["omp"].recommended_models),
         "quota": quota,
         "subscriptions": subs,
+        "closed": closed,
     }
 
 
@@ -479,12 +482,12 @@ def _describe(p: providers.Provider) -> dict[str, Any]:
             "reason": "probe_failed",
         }
     facts = _FACTS[p.name](exe)
-    failure = facts.pop("login_failure", None)
+    failure, closed = facts.pop("login_failure", None), facts.pop("closed", None)
     logged_in = facts["login"] is not None
     quota = facts.get("quota")
     quota_exhausted = bool(isinstance(quota, dict) and quota.get("exhausted"))
     out = {
-        "available": logged_in and not quota_exhausted,
+        "available": logged_in and not quota_exhausted and not closed,
         "logged_in": logged_in,
         "quota_exhausted": quota_exhausted,
         "version": _ask(exe, "--version"),
@@ -499,6 +502,8 @@ def _describe(p: providers.Provider) -> dict[str, Any]:
         out["reason"], out["problem"] = "probe_failed", f"{p.exe} could not be checked: {failure}"
     elif not logged_in:
         out["reason"], out["problem"] = "no_login", "no login visible (signed out, or this shell is sandboxed)"
+    elif closed:  # omp: each of its subscriptions names its own reason
+        out["reason"], out["problem"] = closed
     elif quota_exhausted:
         out["reason"] = "exhausted"
         reason = quota.get("exhausted_reason") or quota.get("summary") or "usage limit reached"
@@ -508,7 +513,8 @@ def _describe(p: providers.Provider) -> dict[str, Any]:
 
 def quota_report() -> dict[str, dict[str, Any]]:
     """Per provider: can it run, how much of the 5-hour and 7-day windows is used, and `reason`: ok,
-    exhausted, no_login or probe_failed. The last two may only be true of the shell that asked."""
+    exhausted, no_login or probe_failed. The last two may only be true of the shell that asked. The omp
+    pass can also be `reserved` (the rest of its week is the owner's) or `unknown`."""
 
     def used(info: dict[str, Any], label: str) -> float | None:
         for w in (info.get("quota") or {}).get("windows") or ():
@@ -609,9 +615,14 @@ def orchestrator_capabilities() -> dict[str, Any]:
 DelegateId = Annotated[str, Field(description="As returned by delegate_spawn, e.g. codex-1a2b3c")]
 
 
-def _pick_overflow(provider: str, model: str | None) -> dict[str, str] | None:
-    """First available equivalent-model overflow subscription (`stencil` -> `opencode`), or None."""
-    candidates = panel.fallbacks_for(provider, model)
+def _pick_overflow(provider: str, model: str | None, effort: str | None) -> dict[str, str] | None:
+    """First available overflow subscription (`stencil` -> `opencode`) with the same model at the same
+    effort, or None."""
+    candidates = [
+        fb
+        for fb in panel.fallbacks_for(provider, model)
+        if effort in (None, *providers.get(fb["provider"]).efforts)
+    ]
     if not candidates:
         return None
     omp_state = _describe(providers.get("omp"))
@@ -621,6 +632,15 @@ def _pick_overflow(provider: str, model: str | None) -> dict[str, str] | None:
         if isinstance(sub_info, dict) and sub_info.get("available"):
             return fb
     return None
+
+
+def _check_effort(provider: str, model: str | None, effort: str | None, confirmed: bool) -> None:
+    if not confirmed and panel.needs_effort_approval(provider, model, effort):
+        on = f" on {model}" if model else ""
+        raise DelegateError(
+            f"{provider} effort {effort!r}{on} needs the owner's approval: ask them first, then spawn again "
+            "with confirm_effort=true, or use high"
+        )
 
 
 @tool(annotations=_MUTATING)
@@ -661,27 +681,31 @@ def delegate_spawn(
     sandboxed ones can't commit, so review its changes and commit them yourself."""
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and delegates can't spawn more")
-    if effort in panel.CONFIRM_EFFORTS.get(provider, ()) and not confirm_effort:
-        raise DelegateError(
-            f"{provider} effort {effort!r} needs the owner's approval: ask them first, then spawn again "
-            "with confirm_effort=true, or use high"
-        )
+    _check_effort(provider, model, effort, confirm_effort)
     # Only quota stops or reroutes it here. A login this shell can't see may still exist in the tab.
     state = _describe(providers.get(provider))
     sub_exhausted = bool(state.get("quota_exhausted"))
     sub_problem = state.get("problem")
+    old_sub, reserved = panel.subscription_for(provider, model), False
     if provider == "omp":
-        sub_key = panel.subscription_for(provider, model or providers.get("omp").default_model)
+        old_sub = sub_key = panel.subscription_for(provider, model or providers.get("omp").default_model)
         subs = state.get("subscriptions") if isinstance(state.get("subscriptions"), dict) else {}
         if sub_key in subs:
             sub_exhausted = bool(subs[sub_key].get("quota_exhausted"))
             sub_problem = subs[sub_key].get("problem") or sub_problem
+            reserved = subs[sub_key].get("reason") == "reserved"
+        if sub_key == "stencil" and (sub_key not in subs or subs[sub_key].get("reason") == "unknown"):
+            raise DelegateError(
+                "how much of the omp pass is used this week is unknown, and helpers must leave the owner "
+                f"their share (they stop at {panel.OVERFLOW['stencil_week_max']:g}%). It is the owner's pass, so "
+                "tell them, and use the next model `centaur route <task>` gives, or try again once "
+                "`tern-orch quota` can read it"
+            )
 
     rerouted_from: str | None = None
     rerouted_note: str | None = None
-    if sub_exhausted:
-        if overflow := _pick_overflow(provider, model):
-            old_sub = panel.subscription_for(provider, model)
+    if sub_exhausted or reserved:
+        if overflow := _pick_overflow(provider, model, effort):
             rerouted_from = old_sub
             provider = overflow["provider"]  # type: ignore[assignment]
             model = overflow["model"]
@@ -698,9 +722,11 @@ def delegate_spawn(
                 f"{provider} can't take this now: {problem}. "
                 "Use the next model `centaur route <task>` gives"
             )
-    target_sub = panel.subscription_for(provider, model)
+    _check_effort(provider, model, effort, confirm_effort)  # again: a reroute changed what runs
+    target_sub = panel.subscription_for(provider, model or providers.get(provider).default_model)
     if target_sub in panel.OVERFLOW["confirm_spend"] and not confirm_spend:
-        why = f"{rerouted_from} has run out, and this would move to" if rerouted_from else "this would run on"
+        gone = f"is not open to helpers ({sub_problem})" if reserved else "has run out"
+        why = f"{rerouted_from} {gone}, and this would move to" if rerouted_from else "this would run on"
         raise DelegateError(
             f"{why} {target_sub}, which costs the owner money: ask them first, then spawn again with "
             "confirm_spend=true, or use the next model `centaur route <task>` gives"
@@ -749,6 +775,10 @@ def _view(state: dict[str, Any], compact: bool) -> dict[str, Any]:
     for field in ("error", "rescued", "rerouted", "text"):
         if value := clip(state.get(field)):
             out[field] = value
+    if moves := state.get("transfers"):
+        out["transfers"] = [{**m, "evidence": clip(m["evidence"])} if "evidence" in m else m for m in moves]
+    if isinstance(stop := state.get("quota_stop"), dict):
+        out["quota_stop"] = clip(f"{stop.get('kind')}: {stop.get('note')}")
     if state.get("status") in ("failed", "lost") and (hint := clip(state.get("stderr"))):
         out["stderr_hint"] = hint
     if denied := state.get("denied"):
@@ -887,7 +917,7 @@ def chat_handoff(
     if slot := panel.SLOTS.get(to):
         state = _describe(providers.PROVIDERS[slot["provider"]])
         if not state["available"]:
-            if state.get("quota_exhausted") and (overflow := _pick_overflow(slot["provider"], slot["model"])):
+            if state.get("quota_exhausted") and (overflow := _pick_overflow(slot["provider"], slot["model"], effort)):
                 target_provider = overflow["provider"]
                 target_model = overflow["model"]
                 rerouted_from = slot["provider"]

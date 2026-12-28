@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Any
 
 from open_centaur import quota as quota_mod
-from open_centaur.routes import SUPPORTED_RUNTIMES, load_routes, parse_ref, validate_routes
+from open_centaur.routes import PREPAID, SUPPORTED_RUNTIMES, approvals, load_routes, overflow, parse_ref, validate_routes
 
 Efforts = dict[str, set[str] | list[str] | tuple[str, ...]] | None
 
@@ -45,8 +45,15 @@ def _pick_binding(
     runtime: str,
     unavailable: set[str],
     known_subscriptions: set[str] | None,
+    skip: set[str],
+    effort: str,
+    wrappers: dict[str, dict[str, Any]],
 ) -> tuple[str, str, str | None, str | None] | None:
-    """Pick `(provider, model, subscription, rerouted_from)` for a slot, or None if no backend can run."""
+    """Pick `(provider, model, subscription, rerouted_from)` for a slot, or None if no backend can run.
+
+    `skip`: overflow subscriptions to leave out for now, i.e. the paid ones while an included one may do.
+    A wrapper that lacks the effort is no option: the effort is never changed to fit.
+    """
     if _slot_excluded(sid, spec, runtime, unavailable):
         return None
     primary_provider, primary_model, _ = _slot_binding(sid, spec, runtime)
@@ -58,9 +65,11 @@ def _pick_binding(
             fb_prov = str(fb["provider"])
             fb_sub = str(fb["subscription"])
             fb_model = str(fb["model"])
-            if fb_sub.lower() not in known_subscriptions:
+            if fb_sub.lower() not in known_subscriptions or fb_sub.lower() in skip:
                 continue
             if {fb_prov.lower(), fb_sub.lower(), fb_model.lower()} & unavailable:
+                continue
+            if fb_prov in wrappers and effort not in wrappers[fb_prov]["efforts"]:
                 continue
             return fb_prov, fb_model, fb_sub, str(spec["provider"])
     return None
@@ -120,34 +129,27 @@ def _build_dispatch(
     return out
 
 
-def _build_confirm(
-    task: str,
-    sid: str,
-    spec: dict[str, Any],
-    effort: str,
-    runtime: str,
-    reason_suffix: str,
-    *,
-    include_provider: bool = True,
-    binding: tuple[str, str, str | None, str | None] | None = None,
-) -> dict[str, Any]:
-    if binding is not None and runtime != "t3":
-        provider, model = binding[0], binding[1]
-    else:
-        provider, model, _ = _slot_binding(sid, spec, runtime)
-    out: dict[str, Any] = {
-        "status": "confirm",
-        "task": task,
-        "slot": sid,
-        "model": model,
-        "effort": effort,
-        "reason": f"{provider}/{model} effort={effort!r} {reason_suffix}",
-    }
-    if include_provider:
-        out["provider"] = provider
-    if runtime == "t3":
-        out["runtime"] = "t3"
-    return out
+def _ask_first(res: dict[str, Any], needs: list[str]) -> dict[str, Any]:
+    """Mark a dispatch as one the owner must approve: which spawn flags it `needs`, and why."""
+    rows = [r for r in (*res["delegates"], res.get("synthesizer")) if r] if "delegates" in res else [res]
+
+    def first(flag: str) -> dict[str, Any]:
+        return next((r for r in rows if flag in r.get("needs", needs)), rows[0])
+
+    why = []
+    if "confirm_effort" in needs:
+        row, kind = first("confirm_effort"), "headroom confirmation" if "delegates" in res else "confirmation first"
+        why.append(f"{row['provider']}/{row['model']} effort={row['effort']!r} requires owner {kind}")
+    if "confirm_spend" in needs:
+        row = first("confirm_spend")
+        why.append(
+            f"{row['provider']}/{row['model']} costs the owner money ({row['subscription']}), and no included "
+            "subscription can take this: ask first, then spawn with confirm_spend=true"
+        )
+    if "delegates" in res:  # what the first question is about, as for a single dispatch
+        res.update({k: first(needs[0])[k] for k in ("slot", "provider", "model", "effort")})
+    res.update({"status": "confirm", "needs": needs, "reason": "; ".join(why)})
+    return res
 
 
 def _explorers(
@@ -159,34 +161,41 @@ def _explorers(
     available_efforts: Efforts,
     requested_effort: str | None,
     known_subscriptions: set[str] | None,
+    skip: set[str],
+    data: dict[str, Any],
 ) -> dict[str, Any]:
     """Every isolated explorer that can run, and who merges their answers (e.g. ams-debate)."""
-    delegates = []
-    for ref in tspec["parallel"]:
+    left_out: list[str] = []
+
+    def place(ref: str, wanted: str | None) -> dict[str, Any] | None:
         sid, effort = parse_ref(ref)
-        spec = slots[sid]
-        effort = requested_effort or effort
-        binding = _pick_binding(sid, spec, runtime, unavailable, known_subscriptions)
-        if binding is None:
-            continue
-        if effort in set(spec.get("confirm_efforts") or ()):
-            reason = "requires owner headroom confirmation"
-            return _build_confirm(
-                task, sid, spec, effort, runtime, reason, include_provider=(runtime == "t3"), binding=binding
+        spec, effort = slots[sid], wanted or effort
+
+        def pick(leave: set[str]) -> tuple[str, str, str | None, str | None] | None:
+            return _pick_binding(
+                sid, spec, runtime, unavailable, known_subscriptions, leave, effort, data.get("wrappers", {})
             )
-        if _slot_supports_effort(sid, spec, effort, available_efforts):
-            delegates.append(_build_dispatch(sid, spec, effort, tspec, runtime=runtime, binding=binding))
+
+        binding = pick(skip)
+        if binding is None:
+            if pick(set()):
+                left_out.append(sid)
+            return None
+        needs = approvals(data, sid, effort, binding[2])
+        if "confirm_effort" not in needs and not _slot_supports_effort(sid, spec, effort, available_efforts):
+            return None
+        row = _build_dispatch(sid, spec, effort, tspec, runtime=runtime, binding=binding)
+        return {**row, "needs": needs} if needs else row
+
+    delegates = [row for ref in tspec["parallel"] if (row := place(ref, requested_effort))]
     if not delegates:
         return {"status": "blocked", "task": task, "reason": "no eligible explorers available"}
-
-    synthesizer = None
-    if tspec.get("synthesizer"):
-        sid, effort = parse_ref(tspec["synthesizer"])
-        spec = slots[sid]
-        binding = _pick_binding(sid, spec, runtime, unavailable, known_subscriptions)
-        if binding is not None and _slot_supports_effort(sid, spec, effort, available_efforts):
-            synthesizer = _build_dispatch(sid, spec, effort, tspec, runtime=runtime, binding=binding)
-    return {"status": "ok", "task": task, "delegates": delegates, "synthesizer": synthesizer}
+    synthesizer = place(tspec["synthesizer"], None) if tspec.get("synthesizer") else None
+    out = {"status": "ok", "task": task, "delegates": delegates, "synthesizer": synthesizer}
+    if left_out:  # only paid overflow could run these
+        out["left_out"] = left_out
+    needs = sorted({flag for row in (*delegates, synthesizer or {}) for flag in row.get("needs", ())})
+    return _ask_first(out, needs) if needs else out
 
 
 def _author_problem(slots: dict[str, dict[str, Any]], author: str | None, same_family_ok: bool) -> str | None:
@@ -210,43 +219,41 @@ def _first_in_chain(
     dense: bool,
     allow_same_family_isolated: bool,
     known_subscriptions: set[str] | None,
+    skip: set[str],
+    own_family: bool,
+    data: dict[str, Any],
 ) -> dict[str, Any]:
-    """The first slot of the primary -> fallback chain that may do the task."""
+    """The first slot of the primary -> fallback chain that may do the task.
+
+    `own_family`: the pass that may give a judge the author's own family, once every other one failed.
+    """
     if tspec.get("cross_family") and (problem := _author_problem(slots, author_family, allow_same_family_isolated)):
         return {"status": "blocked", "task": task, "reason": problem}
-    entries = [(idx, *parse_ref(ref)) for idx, ref in enumerate(tspec.get("chain") or ())]
-    usable: list[tuple[int, str, str, tuple[str, str, str | None, str | None]]] = []
-    for idx, sid, effort in entries:
-        binding = _pick_binding(sid, slots[sid], runtime, unavailable, known_subscriptions)
-        if binding is not None:
-            usable.append((idx, sid, effort, binding))
-
-    # A high-cost effort needs the owner before anything else is considered.
-    if requested_effort and usable:
-        _, sid, _, binding = usable[0]
-        if requested_effort in set(slots[sid].get("confirm_efforts") or ()):
-            return _build_confirm(
-                task, sid, slots[sid], requested_effort, runtime, "requires owner confirmation first", binding=binding
-            )
-
-    same_family = None
-    for idx, sid, effort, binding in usable:
+    seen = False
+    for idx, ref in enumerate(tspec.get("chain") or ()):
+        sid, effort = parse_ref(ref)
         spec = slots[sid]
+        same_family = bool(tspec.get("cross_family") and spec["family"].lower() == author_family)
         effort = requested_effort or (dense and tspec.get("dense_effort")) or effort
-        if not _slot_supports_effort(sid, spec, effort, available_efforts):
+        binding = _pick_binding(
+            sid, spec, runtime, unavailable, known_subscriptions, skip, effort, data.get("wrappers", {})
+        )
+        if binding is None:
             continue
-        if tspec.get("cross_family") and author_family and spec["family"].lower() == author_family:
-            same_family = same_family or (sid, effort, binding)
+        needs = approvals(data, sid, effort, binding[2])
+        if same_family and not own_family:
+            seen = seen or "confirm_effort" not in needs
+            continue
+        first, seen = not seen, True
+        if runtime == "t3" and "confirm_effort" in needs and not first:
+            continue  # T3 only asks about the first model that can run, but never about the author's own
+        if "confirm_effort" not in needs and not _slot_supports_effort(sid, spec, effort, available_efforts):
             continue
         out = _build_dispatch(sid, spec, effort, tspec, runtime=runtime, binding=binding)
-        out.update({"status": "ok", "task": task, "fallback_used": idx > 0 or bool(binding[3])})
-        return out
-
-    if allow_same_family_isolated and same_family:
-        sid, effort, binding = same_family
-        out = _build_dispatch(sid, slots[sid], effort, tspec, runtime=runtime, binding=binding)
-        out.update({"status": "ok", "task": task, "fallback_used": True, "same_family_isolated": True})
-        return out
+        out.update({"status": "ok", "task": task, "fallback_used": same_family or idx > 0 or bool(binding[3])})
+        if same_family:
+            out["same_family_isolated"] = True
+        return _ask_first(out, needs) if needs else out
     return {"status": "blocked", "task": task, "reason": f"no eligible slot with supported effort for task {task!r}"}
 
 
@@ -262,6 +269,8 @@ def _resolve(
     runtime: str = "tern",
     routes: dict[str, Any] | None = None,
     known_subscriptions: set[str] | None = None,
+    skip: set[str] = frozenset(),
+    own_family: bool = False,
 ) -> dict[str, Any]:
     """Deterministically resolve a task to validated dispatch arguments, CONFIRM, or BLOCKED."""
     rt = runtime.strip().lower()
@@ -277,12 +286,14 @@ def _resolve(
     elif tspec.get("direct"):
         out = {"status": "direct", "task": task, "reason": "handle directly without spawning delegates"}
     elif tspec.get("parallel"):
-        out = _explorers(task, tspec, data["slots"], rt, unavail, available_efforts, requested_effort, known_subscriptions)
+        out = _explorers(
+            task, tspec, data["slots"], rt, unavail, available_efforts, requested_effort, known_subscriptions, skip, data
+        )
     else:
         author = author_family.strip().lower() if author_family else None
         out = _first_in_chain(
             task, tspec, data["slots"], rt, unavail, available_efforts, requested_effort,
-            author, dense, allow_same_family_isolated, known_subscriptions,
+            author, dense, allow_same_family_isolated, known_subscriptions, skip, own_family, data,
         )
     if rt == "t3":
         out.setdefault("runtime", "t3")
@@ -299,8 +310,14 @@ def _quota_blocks(
 
     def blocked(limits: dict[str, float]) -> dict[str, str]:
         found = {name: quota_mod.over_limit(reading, limits) for name, reading in (quota or {}).items()}
+        found["stencil"] = found.get("stencil") or reserve
         return {name: why for name, why in found.items() if why}
 
+    # The pass is also the owner's own, so helpers only get part of its week, as in `delegate_spawn`.
+    reserve = None
+    overflow_subs = {str(fb["subscription"]) for spec in data["slots"].values() for fb in spec.get("fallbacks") or ()}
+    if quota and "stencil" in overflow_subs and overflow_subs & set(quota):  # else omp isn't set up here
+        reserve = quota_mod.helper_reserve(quota.get("stencil"), overflow(data)["stencil_week_max"])
     return blocked(wanted), blocked(base)
 
 
@@ -315,12 +332,14 @@ def resolve_route(
 ) -> dict[str, Any]:
     """Resolve a task, skipping providers whose live quota is too low to finish it.
 
-    When a slot's primary subscription is over quota in Tern mode and `quota` reports available
-    overflow subscriptions (e.g. `stencil` / `opencode`), routes to the equivalent model on the
-    next subscription in order before falling back to another model slot.
+    In Tern mode, with the overflow subscriptions in `quota`, the order is: each slot of the chain
+    on its own subscription, then the same model on the omp pass (`stencil`); then whoever is
+    included but low; and only then prepaid OpenCode, as `confirm` with the flags it `needs`.
+    A judge from the author's own family, where allowed, comes after even that.
 
     `slices` > 1 asks for that many parallel delegates, each on a different subscription, so one
-    empty quota can't kill the whole batch.
+    empty quota can't kill the whole batch. Those that don't fit are `queued` for the subscriptions
+    already used, never for paid ones.
     """
     if slices < 1:
         raise ValueError("slices must be at least 1")
@@ -328,26 +347,30 @@ def resolve_route(
     roomy, near_empty = _quota_blocks(data, task, quota)
     known = {name.lower() for name in quota} if quota is not None else None
 
-    def attempt(used: list[str]) -> dict[str, Any]:
-        res = _resolve(
-            task,
-            unavailable=[*unavailable, *used, *roomy],
-            routes=data,
-            known_subscriptions=known,
-            **options,
-        )
-        if res["status"] == "blocked" and len(near_empty) < len(roomy):
-            # Nobody has comfortable headroom: take whoever can still run, and say so.
-            res = _resolve(
-                task,
-                unavailable=[*unavailable, *used, *near_empty],
-                routes=data,
-                known_subscriptions=known,
-                **options,
-            )
-            if res["status"] == "ok":
-                res["low_headroom"] = True
-        return res
+    paid = {*PREPAID, *overflow(data)["confirm_spend"]}
+    same_family_ok = bool(options.get("allow_same_family_isolated"))
+
+    def attempt(used: list[str], pay: bool = True) -> dict[str, Any]:
+        first = None
+        for own_family in (False, True) if same_family_ok else (False,):
+            for skip in (paid, set()) if pay else (paid,):
+                # Second try: nobody has comfortable headroom, so take whoever can still run, and say so.
+                for out_now in (roomy, near_empty) if len(near_empty) < len(roomy) else (roomy,):
+                    res = _resolve(
+                        task,
+                        unavailable=[*unavailable, *used, *out_now],
+                        routes=data,
+                        known_subscriptions=known,
+                        skip=skip,
+                        own_family=own_family,
+                        **options,
+                    )
+                    if res["status"] != "blocked":
+                        if out_now is not roomy:
+                            res["low_headroom"] = True
+                        return res
+                    first = first or res
+        return first
 
     out = attempt([])
     if slices > 1 and out["status"] == "ok" and "delegates" not in out:
@@ -357,8 +380,11 @@ def resolve_route(
             placed.append(res)
             bucket = res.get("subscription") or str(data["slots"][res["slot"]]["provider"])
             used.append(bucket)
-            res = attempt(used)
-        out = {"status": "ok", "task": task, "slices": placed, "unplaced": slices - len(placed)}
+            res = attempt(used, pay=False)
+        left = slices - len(placed)
+        out = {"status": "ok", "task": task, "slices": placed, "unplaced": left}
+        if left:
+            out["queued"] = [placed[i % len(placed)] for i in range(left)]
         if "runtime" in placed[0]:
             out["runtime"] = placed[0]["runtime"]
     if quota is not None:

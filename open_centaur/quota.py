@@ -4,7 +4,8 @@ The probe prints one JSON object keyed by the provider/subscription names in cor
     {"claude": {"available": true, "session_used": 48.0, "week_used": 4.0, "problem": null}, ...}
 `session_used` / `week_used` are percentages of the short and weekly windows, or null when unknown.
 Prepaid budgets (e.g. OpenCode) may also include numeric `budget` and `spent`.
-An optional `reason` says why a provider is out: "ok", "exhausted", "no_login" or "probe_failed".
+An optional `reason` says why a provider is out: "ok", "exhausted", "reserved" (the rest of the
+omp pass is the owner's), "unknown", "no_login" or "probe_failed".
 A missing, slow or broken probe never blocks routing: callers get None and route without quota.
 """
 
@@ -109,7 +110,7 @@ def _worth_keeping(data: dict[str, dict[str, Any]]) -> bool:
     readings = data.values()
     if any("reason" in r for r in readings):
         return all(
-            r.get("reason") == "exhausted" or (r["available"] and r.get("reason") not in ("no_login", "probe_failed"))
+            r.get("reason") in ("exhausted", "reserved", "unknown") or (r["available"] and r.get("reason") not in ("no_login", "probe_failed"))
             for r in readings
         )
     # A probe that gives no reasons: some sign that it reached at least one account.
@@ -155,6 +156,17 @@ def over_limit(reading: dict[str, Any], limits: dict[str, float]) -> str | None:
     return None
 
 
+def helper_reserve(reading: dict[str, Any] | None, cap: float) -> str | None:
+    """Why helpers leave the omp pass alone though it may have room: the rest of its week is the owner's.
+
+    Unknown usage counts as reserved too, because it could already be past the cap.
+    """
+    used = reading.get("week_used") if reading else None
+    if used is None:
+        return f"7d usage unknown, so left to the owner (helpers stop at {cap:g}%)"
+    return f"helper reserve: 7d {used:g}% used, helpers stop at {cap:g}% and the rest is the owner's" if used >= cap else None
+
+
 def describe(quota: dict[str, dict[str, Any]]) -> str:
     """One line: `claude 5h 48% 7d 4% | codex 5h 0% 7d 62% | opencode $6.47/$50`."""
     def pct(value: float | None) -> str:
@@ -162,7 +174,8 @@ def describe(quota: dict[str, dict[str, Any]]) -> str:
 
     def fmt(name: str, r: dict[str, Any]) -> str:
         if not r["available"]:
-            return f"{name} out ({r['problem'] or 'unavailable'})"
+            state = "kept" if r.get("reason") in ("reserved", "unknown") else "out"
+            return f"{name} {state} ({r['problem'] or 'unavailable'})"
         if r.get("session_used") is None and r.get("week_used") is None and r.get("budget") is not None:
             spent = r.get("spent")
             spent_s = f"${spent:.2f}" if spent is not None else "?"

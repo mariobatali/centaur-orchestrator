@@ -110,23 +110,29 @@ def _format_route(res: dict[str, Any]) -> str:
     rt_tag = " [t3]" if res.get("runtime") == "t3" else ""
     if st == "direct":
         return f"DIRECT ({res['task']}){rt_tag}: {res['reason']}"
-    if st in {"confirm", "blocked"}:
+    if st == "blocked" or (st == "confirm" and rt_tag):  # T3 has no flags to pass
         return f"{st.upper()} ({res['task']}){rt_tag}: {res['reason']}"
+    if st == "confirm":  # the whole dispatch, so that it can be spawned once the owner agrees
+        ready = _format_route({k: v for k, v in res.items() if k not in ("needs", "reason")} | {"status": "ok"})
+        flags = ", ".join(res["needs"])
+        return f"CONFIRM{ready.removeprefix('OK')}\n  needs the owner's approval ({flags}): {res['reason']}"
     if "slices" in res:
         rows = [f"  slice {i}: {_format_route(s)}" for i, s in enumerate(res["slices"], 1)]
         if res["unplaced"]:
-            rows.append(f"  {res['unplaced']} more: run after one of these finishes (no other provider has room)")
+            names = dict.fromkeys(f"{q['provider']}/{q['model']}" for q in res["queued"])
+            rows.append(f"  {res['unplaced']} more: run after one of these finishes, on {' or '.join(names)} (no other provider has room)")
         return "\n".join([f"OK ({res['task']}){rt_tag}: {len(res['slices'])} parallel slice(s), one per provider", *rows])
     if "delegates" in res:
+        left = f"\n  left out: {', '.join(res['left_out'])} (only paid OpenCode has room: ask the owner first)" if res.get("left_out") else ""
         if res.get("runtime") == "t3":
             parts = [_format_t3_dispatch(d) for d in res["delegates"]]
             syn = res.get("synthesizer")
             syn_s = f" -> synth {_format_t3_dispatch(syn)}" if syn else ""
-            return f"OK ({res['task']}){rt_tag}: " + " + ".join(parts) + syn_s
+            return f"OK ({res['task']}){rt_tag}: " + " + ".join(parts) + syn_s + left
         parts = [f"{d['provider']}/{d['model']} ({d['effort']}, {d['access']}, wt={d['worktree']})" for d in res["delegates"]]
         syn = res.get("synthesizer")
         syn_s = f" -> synth {syn['provider']}/{syn['model']} ({syn['effort']})" if syn else ""
-        return f"OK ({res['task']}): " + " + ".join(parts) + syn_s
+        return f"OK ({res['task']}): " + " + ".join(parts) + syn_s + left
     if res.get("rerouted_from") and res.get("subscription"):
         fb = f" [rerouted {res['rerouted_from']}->{res['subscription']}]"
     else:

@@ -25,6 +25,10 @@ week_max = 97
 stencil_week_max = 50
 confirm_spend = ["opencode"]
 
+# The efforts a CLI takes for any model it wraps. A slot's effort that isn't here only runs on its own CLI.
+[wrappers.omp]
+efforts = ["minimal", "low", "medium", "high", "xhigh", "max"]
+
 # Who writes a handoff note. `subscriptions`: whichever of `subscription_slots` has the most quota
 # left, as those are paid for already. Then local Glimmer ($0; medium takes half as long as high and loses nothing), and only then
 # the equivalent model on OpenCode Console (opencode) or the omp pass (stencil).

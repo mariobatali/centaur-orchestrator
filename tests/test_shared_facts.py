@@ -1,6 +1,7 @@
 """Quota-aware routing, machine.json, per-tool overlays and generated files."""
 
 import contextlib
+import importlib.util
 import io
 import json
 import sys
@@ -21,6 +22,23 @@ def reading(session=0.0, week=0.0, available=True, problem=None):
 
 def fleet(**changes):
     return {**{p: reading() for p in ("claude", "codex", "agy")}, **changes}
+
+
+def opencode(spent=5.0, budget=50.0):
+    return {"available": True, "session_used": None, "week_used": None, "budget": budget, "spent": spent, "problem": None}
+
+
+OUT = reading(available=False, problem="7d 100% used")
+
+
+def launcher_panel():
+    """tern-orchestrator's reader of the same registry. It is stdlib only, so it loads without that package."""
+    path = REPO_ROOT / "tern-orchestrator" / "src" / "tern_orchestrator" / "panel.py"
+    spec = importlib.util.spec_from_file_location("launcher_panel", path)
+    module = importlib.util.module_from_spec(spec)
+    with patch.dict("os.environ", {"CENTAUR_ROUTES": str(REPO_ROOT / "core" / "routes.toml")}):
+        spec.loader.exec_module(module)
+    return module
 
 
 class QuotaRoutingTests(unittest.TestCase):
@@ -280,7 +298,7 @@ class MachineTests(unittest.TestCase):
 
 
 class SubscriptionFailoverTests(unittest.TestCase):
-    def test_exhausted_primary_routes_to_stencil_then_opencode_then_next_slot(self):
+    def test_exhausted_primary_routes_to_stencil_then_next_slot_then_opencode(self):
         # agy exhausted -> neon reroutes to stencil (same model)
         q1 = fleet(
             agy=reading(available=False, problem="7d 100% used"),
@@ -295,18 +313,21 @@ class SubscriptionFailoverTests(unittest.TestCase):
         self.assertIn("[rerouted agy->stencil]", route_text.format_cli_route(res1))
         self.assertIn("opencode $6.47/$50", route_text.format_cli_route(res1))
 
-        # agy + stencil exhausted -> neon reroutes to opencode
+        # agy + stencil exhausted -> the task's next included subscription, not paid OpenCode
         q2 = {**q1, "stencil": reading(available=False, problem="5h 100% used")}
         res2 = routing.resolve_route("plan", quota=q2)
-        self.assertEqual(
-            (res2["status"], res2["slot"], res2["provider"], res2["subscription"], res2["model"]),
-            ("ok", "neon", "omp", "opencode", "opencode-zen/gemini-4-neon"),
-        )
+        self.assertEqual((res2["status"], res2["slot"], res2["provider"]), ("ok", "opus", "claude"))
+        self.assertNotIn("needs", res2)
 
-        # agy + stencil + opencode (budget spent) -> falls back to next slot (opus on claude)
-        q3 = {**q2, "opencode": {"available": True, "session_used": None, "week_used": None, "budget": 50.0, "spent": 50.0, "problem": None}}
+        # Everything included is out -> OpenCode, which the owner must approve
+        q3 = {**q2, "claude": OUT, "codex": OUT}
         res3 = routing.resolve_route("plan", quota=q3)
-        self.assertEqual((res3["status"], res3["slot"], res3["provider"]), ("ok", "opus", "claude"))
+        self.assertEqual(
+            (res3["status"], res3["slot"], res3["provider"], res3["subscription"], res3["model"], res3["needs"]),
+            ("confirm", "neon", "omp", "opencode", "opencode-zen/gemini-4-neon", ["confirm_spend"]),
+        )
+        # The budget is spent as well -> nothing
+        self.assertEqual(routing.resolve_route("plan", quota={**q3, "opencode": opencode(50.0)})["status"], "blocked")
 
     def test_cross_family_judge_preserved_under_subscription_failover(self):
         q = fleet(
@@ -327,7 +348,165 @@ class SubscriptionFailoverTests(unittest.TestCase):
         res = routing.resolve_route("build", slices=4, quota=q)
         buckets = [s.get("subscription") or s["provider"] for s in res["slices"]]
         self.assertEqual(len(buckets), len(set(buckets)))
-        self.assertEqual(buckets, ["stencil", "opencode", "claude", "agy"])
+        self.assertEqual(buckets, ["stencil", "claude", "agy"])
+        self.assertEqual(res["unplaced"], 1)
+        self.assertEqual([q.get("subscription") or q["provider"] for q in res["queued"]], ["stencil"])
+
+    def test_a_paid_route_never_reads_as_ready(self):
+        q = {**{p: OUT for p in ("claude", "codex", "agy", "stencil")}, "opencode": opencode()}
+        for slices in (1, 3):
+            res = routing.resolve_route("build", quota=q, slices=slices)
+            self.assertEqual((res["status"], res["needs"], res["model"]), ("confirm", ["confirm_spend"], "opencode-zen/gpt-6.3-astra"))
+            text = route_text.format_cli_route(res)
+            self.assertTrue(text.startswith("CONFIRM (build) [rerouted codex->opencode]"), text)
+            for said in ("confirm_spend", "costs the owner money", "effort=medium", "worktree=True"):
+                self.assertIn(said, text)
+            self.assertEqual(json.loads(route_text.format_cli_route(res, as_json=True))["needs"], ["confirm_spend"])
+
+    def test_todays_slices_stay_off_opencode_while_gemini_is_free(self):
+        q = fleet(codex=OUT, claude=reading(session=20), stencil=reading(week=50.0), opencode=opencode())
+        res = routing.resolve_route("build", slices=3, quota=q)
+        self.assertEqual([s["provider"] for s in res["slices"]], ["claude", "agy"])
+        self.assertEqual((res["status"], res["unplaced"], [s["provider"] for s in res["queued"]]), ("ok", 1, ["claude"]))
+        self.assertNotIn("opencode-zen", route_text.format_cli_route(res))
+
+    def test_low_headroom_comes_before_paying(self):
+        q = {**{p: reading(session=92) for p in ("claude", "codex", "agy")}, "stencil": OUT, "opencode": opencode()}
+        res = routing.resolve_route("build", quota=q)
+        self.assertEqual((res["status"], res["slot"], res["low_headroom"]), ("ok", "astra", True))
+
+    def test_codex_and_the_pass_out_uses_the_other_subscriptions(self):
+        q = fleet(codex=OUT, stencil=OUT, opencode=opencode())
+        self.assertEqual(routing.resolve_route("build", quota=q)["provider"], "claude")
+        self.assertEqual(routing.resolve_route("build", quota={**q, "claude": OUT})["provider"], "agy")
+
+    def test_helpers_leave_the_reserve_of_the_pass_alone(self):
+        def build(stencil):
+            return routing.resolve_route("build", quota=fleet(codex=OUT, stencil=stencil, opencode=opencode()))
+
+        self.assertEqual(build(reading(week=49.0))["subscription"], "stencil")
+        at_cap = build(reading(week=50.0))
+        self.assertEqual(at_cap["provider"], "claude")
+        self.assertIn("helpers stop at 50%", at_cap["skipped"]["stencil"])
+        self.assertNotIn("exhausted", at_cap["skipped"]["stencil"])
+        spent = build(reading(week=100.0))
+        self.assertNotIn("helper", spent["skipped"]["stencil"])
+        # Unknown usage: left alone too, and called unknown.
+        for unknown in (reading(week=None), None):
+            quota_now = fleet(codex=OUT, opencode=opencode(), **({"stencil": unknown} if unknown else {}))
+            res = routing.resolve_route("build", quota=quota_now)
+            self.assertEqual(res["provider"], "claude")
+            self.assertIn("unknown", res["skipped"]["stencil"])
+            self.assertNotIn("exhausted", res["skipped"]["stencil"])
+
+    def test_judges_stay_out_of_the_authors_family_whatever_the_order(self):
+        cases = [fleet(opencode=opencode(), **{p: OUT for p in out}) for out in (
+            ("codex",), ("codex", "stencil"), ("codex", "stencil", "agy"), ("claude", "codex", "agy", "stencil"))]
+        for q in cases:
+            for family in ("anthropic", "openai", "gemini"):
+                for task in ("judge_static", "judge_test", "verdict"):
+                    for same in (False, True):
+                        res = routing.resolve_route(task, author_family=family, quota=q, allow_same_family_isolated=same)
+                        self.assertNotEqual(res["family"], family, (task, res))
+        # Another family that costs money still comes before the author's own, and has to be asked for.
+        res = routing.resolve_route("judge_test", author_family="anthropic", quota=cases[2], allow_same_family_isolated=True)
+        self.assertEqual((res["status"], res["family"], res["needs"]), ("confirm", "openai", ["confirm_spend"]))
+        own = routing.resolve_route("judge_test", author_family="anthropic", quota={**cases[2], "opencode": opencode(50)}, allow_same_family_isolated=True)
+        self.assertEqual((own["status"], own["family"], own["same_family_isolated"]), ("ok", "anthropic", True))
+        # A costly effort is asked for on the judge that may do it, not on the author's own model.
+        costly = routing.resolve_route("judge_test", author_family="anthropic", requested_effort="xhigh")
+        self.assertEqual((costly["status"], costly["slot"], costly["needs"]), ("confirm", "astra", ["confirm_effort"]))
+
+    def test_costly_effort_is_asked_for_on_any_subscription(self):
+        everything = {p: OUT for p in ("claude", "codex", "agy", "stencil")}
+        for q, needs in (
+            (fleet(), ["confirm_effort"]),
+            (fleet(claude=OUT, stencil=reading()), ["confirm_effort"]),
+            ({**everything, "opencode": opencode()}, ["confirm_effort", "confirm_spend"]),
+        ):
+            res = routing.resolve_route("complex", quota=q, requested_effort="max")
+            self.assertEqual((res["status"], res["slot"], res["effort"], res["needs"]), ("confirm", "opus", "max", needs))
+        self.assertEqual(routing.resolve_route("complex", quota=fleet(claude=OUT, stencil=reading()), requested_effort="high")["status"], "ok")
+
+    def test_debate_pays_for_nobody_unasked(self):
+        res = routing.resolve_route("debate", quota=fleet(codex=OUT, stencil=OUT, opencode=opencode()))
+        self.assertEqual((res["status"], [d["slot"] for d in res["delegates"]], res["left_out"]), ("ok", ["opus"], ["astra"]))
+        self.assertIn("astra", route_text.format_cli_route(res))
+        dry = {**{p: OUT for p in ("claude", "codex", "agy", "stencil")}, "opencode": opencode()}
+        paid = routing.resolve_route("debate", quota=dry)
+        self.assertEqual((paid["status"], len(paid["delegates"]), paid["needs"]), ("confirm", 2, ["confirm_spend"]))
+        self.assertIn("confirm_spend", route_text.format_cli_route(paid))
+        both = routing.resolve_route("debate", quota=dry, requested_effort="xhigh")
+        self.assertEqual(both["status"], "confirm")
+        self.assertIn("confirm_spend", both["reason"])
+        self.assertEqual(both["needs"], ["confirm_effort", "confirm_spend"])
+        self.assertEqual([(d["model"], d["effort"], d["needs"]) for d in both["delegates"]], [
+            ("opencode-zen/gpt-6.3-astra", "xhigh", both["needs"]), ("opencode-zen/claude-opus-5-6", "xhigh", both["needs"])])
+        self.assertEqual((both["synthesizer"]["model"], both["synthesizer"]["needs"]), ("opencode-zen/gemini-4-neon", ["confirm_spend"]))
+        for flag in both["needs"]:
+            self.assertIn(flag, route_text.format_cli_route(both))
+
+    def test_every_confirm_names_its_flags_and_its_dispatch(self):
+        dry = {**{p: OUT for p in ("claude", "codex", "agy", "stencil")}, "opencode": opencode()}
+        found = 0
+        for task in routes.load_routes(REPO_ROOT)["tasks"]:
+            for effort in (None, "high", "xhigh", "max", "ultra"):
+                for runtime, q in (("tern", None), ("tern", fleet()), ("tern", dry), ("t3", None)):
+                    for slices in (1, 3):
+                        res = routing.resolve_route(task, requested_effort=effort, runtime=runtime, quota=q, slices=slices, author_family="openai")
+                        if res["status"] != "confirm":
+                            self.assertNotIn("needs", res)
+                            continue
+                        found += 1
+                        self.assertTrue(res["needs"])
+                        for row in res.get("delegates") or [res]:
+                            self.assertLessEqual({"slot", "provider", "model", "effort", "access"}, set(row))
+        self.assertGreater(found, 20)
+
+    def test_an_effort_the_wrapper_lacks_is_not_offered_on_it(self):
+        def build(effort, **changes):
+            return routing.resolve_route("build", requested_effort=effort, quota=fleet(stencil=reading(), opencode=opencode(), **changes))
+
+        self.assertEqual((build("ultra")["provider"], build("ultra")["needs"]), ("codex", ["confirm_effort"]))
+        self.assertEqual(build("ultra", codex=OUT)["status"], "blocked")
+        self.assertEqual(build("max", codex=OUT)["subscription"], "stencil")
+
+    def test_t3_answers_costly_efforts_as_before(self):
+        def t3(task, effort, **more):
+            return routing.resolve_route(task, requested_effort=effort, runtime="t3", **more)
+
+        # Only the first usable model is asked about: none further down is offered instead.
+        self.assertEqual(t3("plan", "max")["status"], "blocked")
+        self.assertEqual((t3("plan", "xhigh")["status"], t3("plan", "xhigh")["slot"]), ("ok", "neon"))
+        asked = t3("build", "xhigh")
+        self.assertEqual((asked["status"], asked["slot"], asked["provider"]), ("confirm", "astra", "codex"))
+        self.assertEqual(route_text.format_cli_route(asked), "CONFIRM (build) [t3]: codex/gpt-6.3-astra effort='xhigh' requires owner confirmation first")
+        self.assertEqual(t3("judge_static", "xhigh", author_family="gemini")["status"], "blocked")
+        # The one change: the author's own family is never the judge it asks about.
+        self.assertEqual(t3("judge_test", "xhigh", author_family="anthropic")["slot"], "astra")
+
+    def test_planner_and_launcher_read_the_same_approval_rules(self):
+        data = routes.load_routes(REPO_ROOT)
+        panel = launcher_panel()
+        self.assertEqual(panel.load_overflow(), {k: tuple(v) if isinstance(v, (list, tuple)) else v for k, v in routes.overflow(data).items()})
+        self.assertEqual(panel.PREPAID, routes.PREPAID)
+        for sid, spec in data["slots"].items():
+            homes = [(spec["provider"], spec["model"]), *((f["provider"], f["model"]) for f in spec["fallbacks"])]
+            for provider, model in homes:
+                self.assertEqual(panel.slot_for(provider, model), sid)
+                for effort in ("low", "medium", "high", "xhigh", "max", "ultra"):
+                    self.assertEqual(
+                        panel.needs_effort_approval(provider, model, effort),
+                        "confirm_effort" in routes.approvals(data, sid, effort, None),
+                        (model, effort),
+                    )
+            for fb in spec["fallbacks"]:
+                self.assertEqual(panel.costs_money(fb["subscription"]), "confirm_spend" in routes.approvals(data, sid, "low", fb["subscription"]))
+
+    def test_routes_validation_checks_overflow(self):
+        for section in ({"stencil_week_max": 0}, {"stencil_week_max": "50"}, {"confirm_spend": "opencode"}):
+            with self.subTest(section=section), self.assertRaises(ValueError):
+                routes.validate_routes({**routes.load_routes(REPO_ROOT), "overflow": section})
 
     def test_routes_validation_checks_fallbacks_and_handoff(self):
         bad = json.loads(json.dumps(routes.load_routes(REPO_ROOT)))

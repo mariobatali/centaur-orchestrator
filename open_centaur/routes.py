@@ -9,6 +9,8 @@ from typing import Any
 from open_centaur.paths import get_repo_root
 
 SUPPORTED_RUNTIMES = ("tern", "t3")
+# Subscriptions billed per use: always offered last. Whether to ask first is up to `confirm_spend` alone.
+PREPAID = ("opencode",)
 T3_ROLES = frozenset({"implementation", "research", "review", "design", "test", "general"})
 
 
@@ -30,6 +32,28 @@ def parse_ref(ref: str) -> tuple[str, str]:
     return slot.strip(), effort.strip()
 
 
+def overflow(data: dict[str, Any]) -> dict[str, Any]:
+    """`[overflow]` with its defaults. tern-orchestrator's `panel.load_overflow` must read it the same way."""
+    raw = data.get("overflow") or {}
+    return {
+        "stencil_week_max": float(raw.get("stencil_week_max", 50)),
+        "confirm_spend": tuple(str(x).lower() for x in raw.get("confirm_spend", PREPAID)),
+    }
+
+
+def approvals(data: dict[str, Any], sid: str, effort: str, subscription: str | None) -> list[str]:
+    """The `delegate_spawn` flags that need the owner's yes for this slot, effort and subscription.
+
+    The effort rule is the slot's, so it is the same on the omp pass and on OpenCode.
+    """
+    needs = []
+    if effort in (data["slots"][sid].get("confirm_efforts") or ()):
+        needs.append("confirm_effort")
+    if subscription and subscription.lower() in overflow(data)["confirm_spend"]:
+        needs.append("confirm_spend")
+    return needs
+
+
 def _is_retired(model: str, retired: set[str]) -> bool:
     low = model.lower()
     return low in retired or low.rsplit("/", 1)[-1] in retired
@@ -47,6 +71,21 @@ def validate_routes(data: dict[str, Any]) -> None:
         for key in ("session_max", "week_max"):
             if key in limits and not (isinstance(limits[key], (int, float)) and 0 < limits[key] <= 100):
                 raise ValueError(f"{scope} {key} must be a percentage from 1 to 100")
+
+    spill = data.get("overflow", {})
+    if not isinstance(spill, dict):
+        raise ValueError("[overflow] must be a table")
+    cap = spill.get("stencil_week_max", 50)
+    if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap <= 100:
+        raise ValueError("[overflow] stencil_week_max must be a percentage from 1 to 100")
+    ask = spill.get("confirm_spend", [])
+    if not isinstance(ask, list) or not all(isinstance(x, str) and x.strip() for x in ask):
+        raise ValueError("[overflow] confirm_spend must be a list of subscriptions")
+
+    for name, spec in data.get("wrappers", {}).items():
+        efforts = spec.get("efforts")
+        if not isinstance(efforts, list) or not efforts or not all(isinstance(e, str) for e in efforts):
+            raise ValueError(f"[wrappers.{name}] efforts must be a non-empty list of strings")
 
     for section in ("handoff", "tab_renamer"):
         if section not in data:

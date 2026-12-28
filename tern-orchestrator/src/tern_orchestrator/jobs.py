@@ -930,7 +930,7 @@ def status(delegate_id: str, full: bool = True) -> dict[str, Any]:
     if len(text) > MAX_TEXT:
         text = text[:MAX_TEXT] + f"\n… cut at {MAX_TEXT} characters; the rest is in result.json"
     out["text"] = text
-    for key in ("error", "rescued", "rerouted", "handoff_file", "denied", "changes", "usage", "stderr"):
+    for key in ("error", "rescued", "rerouted", "transfers", "quota_stop", "handoff_file", "denied", "changes", "usage", "stderr"):
         if result.get(key):
             out[key] = result[key]
     out["files"] = str(turn)

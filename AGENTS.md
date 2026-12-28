@@ -35,7 +35,7 @@ This repo (`open_centaur`) is the single source of truth for **Centaur Orchestra
 - `profiles/linux-server/`: headless Linux + OMP (`oh-my-pi`) overlay.
 - `tern-orchestrator/`: optional stdio MCP server (`tern-orch`) + Delegate Tabs plugin (`plugin/window.luau`) with its own `pyproject.toml` (`mcp>=2.3.0`) so `open_centaur/` stays stdlib-only. Reads `core/routes.toml` through `panel.py` and keeps `.tern_worktrees` / `.tern_handoffs` beside this repo.
 - `tern-plugins/`: the `sessions`, `limits`, `history` and `updates` plugins for Tern (Luau, Node). Not part of the Python package or `bootstrap`. They must stay free of private paths and projects: a private plugin adds its own cards and pages through files (see their READMEs).
-- `docs/`: `ARCHITECTURE.md`, `PLAYBOOK.md`, `WIKI.md`, and the SVG figures (`overview.svg` is the README's: keep it readable on a phone).
+- `docs/`: `ARCHITECTURE.md`, `PLAYBOOK.md`, `WIKI.md`, and the SVG figures (`overview.svg` is the README's: keep it readable on a phone). `social_preview.png` (1280x640) is the README banner and GitHub social card; it names the version, so redo it for each minor release.
 
 ## Project memory
 

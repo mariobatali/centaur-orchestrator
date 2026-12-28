@@ -1,5 +1,7 @@
 # Centaur Orchestration: multi-agent rules, skills, and Tern MCP orchestrator
 
+![centaur orchestration: orchestrate claude code, codex, and gemini (agy) on flat-rate subscriptions in tern, omp, and t3 code](docs/social_preview.png)
+
 **Centaur Orchestration** (`open_centaur`) lets you orchestrate **Claude Code**, **Codex**, and **Antigravity (`agy` / Gemini)** side by side on your existing flat-rate subscriptions (**Claude Pro**, **ChatGPT Plus**, **Google AI Pro**) — primarily inside **[Tern](https://github.com/stencil-hq/tern)** on desktop and phone, with secondary support for **OMP (`oh-my-pi`)** and **T3 Code**.
 
 It ships as one cohesive repo:
@@ -112,7 +114,7 @@ uv run centaur sys1 --image shot.png --noul "Is the text legible?"
 - [`tern-orchestrator/`](./tern-orchestrator): optional stdio MCP orchestrator (`mcp>=2.3.0`, own `pyproject.toml`) + Delegate Tabs plugin
 - [`tern-plugins/`](./tern-plugins): the Sessions, Usage Limits, Usage History, and Updates pages for Tern
 - `profiles/`: `example-windows` and `linux-server` templates
-- `docs/`: [`ARCHITECTURE.md`](./docs/ARCHITECTURE.md), [`PLAYBOOK.md`](./docs/PLAYBOOK.md), [`WIKI.md`](./docs/WIKI.md), and SVG figures
+- `docs/`: [`ARCHITECTURE.md`](./docs/ARCHITECTURE.md), [`PLAYBOOK.md`](./docs/PLAYBOOK.md), [`WIKI.md`](./docs/WIKI.md), SVG figures, and the banner `social_preview.png`
 - `tests/`: unit tests
 - `AGENTS.md` / `CLAUDE.md`: instructions for agents working on this repo
 

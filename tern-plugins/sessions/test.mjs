@@ -255,10 +255,12 @@ assert(h.toast == "Renaming agent tabs…" and h.files["data/requests/" .. h.now
 busy(view().footer.kids[2], "Renaming tabs…")
 assert(status()[2].kids == "Renaming tabs…")
 h.kv.agents.renaming_tabs = true
+h.kv.agents.rename_status = "Renaming 3 tabs with gemini-helium…"
 sync()
 assert(state.renaming_tabs and state.timer.ms == 2000)
+assert(status()[2].kids == "Renaming 3 tabs with gemini-helium…")
 for _, row in h.host.view(state).main.kids[1].kids do
-	if row.p.key == "footer" then assert(row.kids[2].label == "Renaming tabs…") end
+	if row.p.key == "footer" then assert(row.kids[2].label == "Renaming 3 tabs with gemini-helium…") end
 end
 h.host.event(state, event, cx)
 assert(h.toast == "Already renaming tabs…" and #tern.fs.list("data/requests") == 1)
@@ -292,6 +294,7 @@ assert(string.match(failed.r2.kids[1].p.actions.click, "^route=2:"))
 assert(h.tones["✗ failed: sandbox error"] == "error")
 local snap = h.kv.agents
 snap.renaming_tabs = false
+snap.rename_status = nil
 sync()
 assert(not view().footer.kids[2].p.busy)
 click("auto=1")
@@ -332,23 +335,26 @@ assert(not view().r4.kids[1].p.busy and status()[2].kids == "⚠ Couldn't resume
 click("route_toggle=1")
 assert(view().r1.kids[1].p.on and #view().r1.kids > 1)
 click("route=4:codex")
-busy(view().r4.kids[1], "Routing to Codex…")
-assert(status()[2].kids == "Routing 1 session…")
+busy(view().r4.kids[1], "Handing off to Codex…")
+assert(string.find(status()[2].kids, "Handing off to Codex…", 1, true))
 local n = #tern.fs.list("data/requests")
 click("now=4")
 click("route=4:agy")
 assert(#tern.fs.list("data/requests") == n)
 h.panes[4].routing_to = "codex"
+h.panes[4].routing_status = "Handing off to Codex · summary by gemini-helium…"
 h.now += 12
 snap.at = h.now - 4
 sync()
 assert(status()[1].kids[1].label == "Live · updated 4s ago")
 assert(not state.pending["4"] and state.timer.ms == 2000)
-busy(view().r4.kids[1], "Routing to Codex…")
+busy(view().r4.kids[1], "Handing off to Codex · summary by gemini-helium…")
+assert(string.find(status()[2].kids, "Handing off to Codex · summary by gemini-helium…", 1, true))
 click("arm=4")
 click("route=4:agy")
 assert(#tern.fs.list("data/requests") == n)
 h.panes[4].routing_to = nil
+h.panes[4].routing_status = nil
 snap.last_op = { text = "Routed to Codex", level = "success", at = h.now }
 sync()
 assert(not view().r4.kids[1].p.busy and status()[2].kids == "✓ Routed to Codex · now")

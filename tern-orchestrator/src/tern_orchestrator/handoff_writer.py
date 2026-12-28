@@ -21,6 +21,7 @@ import subprocess
 import time
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -63,6 +64,60 @@ Rules:
 def _fmt_pct(value: float) -> str:
     rounded = round(value, 1)
     return f"{int(rounded)}%" if rounded == int(rounded) else f"{rounded:.1f}%"
+
+
+def format_writer_label(label: str | None) -> str:
+    """Turn an internal writer label (e.g. `agy:gemini-helium`) into a clean user-facing name."""
+    s = (label or "").strip()
+    if not s:
+        return ""
+    if s == "deterministic":
+        return "deterministic"
+    if s.startswith("glimmer:"):
+        rest = s[len("glimmer:"):]
+        if rest.endswith(")") and "(" in rest:
+            effort = rest[rest.rfind("(") + 1 : -1].strip()
+            if effort:
+                return f"Glimmer ({effort})"
+        return "Glimmer"
+    if s.startswith("opencode:"):
+        model = s[len("opencode:"):].rsplit("/", 1)[-1].strip()
+        return f"{model} (OpenCode)" if model else "OpenCode"
+    if s.startswith("stencil:"):
+        model = s[len("stencil:"):].rsplit("/", 1)[-1].strip()
+        return f"{model} (omp pass)" if model else "omp pass"
+    if ":" in s:
+        _, model = s.split(":", 1)
+        return model.strip()
+    return s
+
+
+def write_status_file(
+    path: Path | None,
+    text: str,
+    *,
+    stage: str = "",
+    writer: str | None = None,
+) -> None:
+    """Atomically write live operation status JSON; swallow OSError/ValueError so reporting never breaks ops."""
+    if path is None:
+        return
+    tmp: Path | None = None
+    payload = {
+        "text": text,
+        "stage": stage,
+        "writer": writer,
+        "at": int(time.time()),
+    }
+    try:
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)
+    except (OSError, ValueError):
+        if tmp is not None:
+            with contextlib.suppress(OSError, ValueError):
+                tmp.unlink()
 
 
 def summarize_quota(windows: list[dict[str, Any]]) -> dict[str, Any] | None:
@@ -532,6 +587,7 @@ def write_handoff(
     exe: list[str] | None = None,
     skip_subscriptions: set[str] | tuple[str, ...] = (),
     timeout_s: float = HANDOFF_TIMEOUT_S,
+    on_status: Callable[[str], None] | None = None,
 ) -> tuple[str, str]:
     """Generate a handoff note in the order `[handoff]` in routes.toml sets, then `deterministic`.
 
@@ -543,12 +599,17 @@ def write_handoff(
     glimmer_model = str(handoff_cfg.get("glimmer_model") or "llama.cpp/muse-glimmer-30b")
     glimmer_effort = str(handoff_cfg.get("glimmer_effort") or "medium")
 
+    def emit(label: str) -> None:
+        if on_status is not None:
+            on_status(format_writer_label(label))
+
     for target in order:
         key = str(target).lower()
         if key in skip:
             continue
         if key == "subscriptions":
             for provider, model in subscription_writers(skip):
+                emit(f"{provider}:{model}")
                 if text := _run_subscription_writer(provider, model, context, cwd, timeout_s=timeout_s):
                     return text, f"{provider}:{model}"
             continue
@@ -566,6 +627,7 @@ def write_handoff(
             model = panel.fallback_model_for(slot, key)
             if not model:
                 continue
+            emit(f"{key}:{model}")
             prompt = f"{_HANDOFF_INSTRUCTIONS}\n\n---\n\n{context}"
             if text := _run_omp_writer(exe, model, "medium", prompt, cwd, timeout_s=timeout_s):
                 return text, f"{key}:{model}"
@@ -573,6 +635,7 @@ def write_handoff(
             with _glimmer_lock():
                 if not ensure_glimmer():
                     continue
+                emit(f"glimmer:{glimmer_model}({glimmer_effort})")
                 clipped = _clip(context, GLIMMER_CONTEXT_CHARS)
                 prompt = f"{_HANDOFF_INSTRUCTIONS}\n\n---\n\n{clipped}"
                 if text := _run_omp_writer(
@@ -580,6 +643,7 @@ def write_handoff(
                 ):
                     return text, f"glimmer:{glimmer_model}({glimmer_effort})"
 
+    emit("deterministic")
     return _deterministic_handoff(context), "deterministic"
 
 

@@ -418,6 +418,7 @@ local function refresh(state, snap)
 	state.last_op = if type(snap.last_op) == "table" then snap.last_op else nil
 	state.done_ids = if type(snap.done_ids) == "table" then snap.done_ids else nil
 	state.renaming_tabs = snap.renaming_tabs == true
+	state.rename_status = if type(snap.rename_status) == "string" and snap.rename_status ~= "" then snap.rename_status else nil
 	state.stale = stale(snap)
 	state.auto = snap.auto == true
 	state.parked_cleanable = if type(snap.parked_cleanable) == "number" then snap.parked_cleanable else 0
@@ -445,6 +446,7 @@ local function refresh(state, snap)
 					name = short_name(if type(a.tab_name) == "string" and a.tab_name ~= "" then a.tab_name else info.title, a.command, a.short_model or a.model),
 					last = a.last,
 					routing_to = if type(a.routing_to) == "string" then a.routing_to else nil,
+					routing_status = if type(a.routing_status) == "string" and a.routing_status ~= "" then a.routing_status else nil,
 					model = a.short_model or a.model,
 					cwd = a.cwd or info.cwd,
 					since = state.since[pane].t,
@@ -676,7 +678,7 @@ local function action_row(a, state)
 	local pending = state.pending[p]
 	local target = a.routing_to or (pending and pending.target)
 	if target or pending then
-		local label = if target then "Routing to " .. (ROUTE_LABELS[target] or target) .. "…" else BUSY[pending.op]
+		local label = if target then (a.routing_status or ("Handing off to " .. (ROUTE_LABELS[target] or target) .. "…")) else BUSY[pending.op]
 		local action = if target then "route=" .. p .. ":" .. target else pending.op .. "=" .. p
 		return row("r" .. p, "session-actions", { button(label, action, "busy", nil, true) }, "md")
 	end
@@ -812,18 +814,16 @@ local function manager_status(state, armed, auto_label, auto, renaming)
 	if state.stale then
 		table.insert(body, ui.text(ui.span("Open Tern on PC to refresh", "warning")))
 	else
-		if renaming then table.insert(active, BUSY.rename_tabs) end
-		local routes = 0
+		if renaming then table.insert(active, state.rename_status or BUSY.rename_tabs) end
 		for _, a in state.agents do
 			local pending = state.pending[tostring(a.pane)]
 			if a.routing_to or (pending and pending.target) then
-				routes += 1
+				local target = a.routing_to or (pending and pending.target)
+				local detail = a.routing_status or ("Handing off to " .. (ROUTE_LABELS[target] or target) .. "…")
+				table.insert(active, detail .. " (" .. clip(a.name, 26) .. ")")
 			elseif pending then
 				table.insert(active, BUSY[pending.op])
 			end
-		end
-		if routes > 0 then
-			table.insert(active, "Routing " .. routes .. (if routes == 1 then " session…" else " sessions…"))
 		end
 		if state.pending.clean_parked then table.insert(active, BUSY.clean_parked) end
 		if state.pending.auto then table.insert(active, "Saving auto-resume…") end
@@ -912,7 +912,7 @@ local function view(state)
 		end
 		local footer = {
 			button(auto_label, if auto then "auto=0" else "auto=1", "auto", "clock", pending.auto ~= nil, auto),
-			button(if renaming then BUSY.rename_tabs else "Rename tabs", "rename_tabs=all", "rename-tabs", "tag", renaming),
+			button(if renaming then (state.rename_status or BUSY.rename_tabs) else "Rename tabs", "rename_tabs=all", "rename-tabs", "tag", renaming),
 		}
 		if state.parked_cleanable > 0 then
 			local cleaning = pending.clean_parked ~= nil

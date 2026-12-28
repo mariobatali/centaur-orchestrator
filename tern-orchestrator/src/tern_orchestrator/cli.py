@@ -702,6 +702,13 @@ def cmd_wait(args: argparse.Namespace) -> int:
 # -- reroute -----------------------------------------------------------------------------
 
 _REROUTE_TARGETS = ("claude", "codex", "agy", "stencil", "opencode")
+_REROUTE_LABELS = {
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "agy": "agy",
+    "stencil": "omp pass",
+    "opencode": "OpenCode",
+}
 
 
 def _resolve_reroute_target(target: str, current_slot: str | None) -> tuple[str, str, str]:
@@ -733,7 +740,9 @@ def _delegate_for_pane(pane: int) -> str | None:
     return str(did) if isinstance(did, str) and did else None
 
 
-def _reroute_delegate_job(delegate_id: str, target: str) -> dict[str, Any]:
+def _reroute_delegate_job(
+    delegate_id: str, target: str, *, status_file: Path | None = None
+) -> dict[str, Any]:
     from . import handoff_writer, panel, providers
 
     job_dir = jobs._job_dir(delegate_id)
@@ -751,14 +760,31 @@ def _reroute_delegate_job(delegate_id: str, target: str) -> dict[str, Any]:
     cur_sub = panel.subscription_for(cur_provider, cur_model)
     _, next_provider, next_model = _resolve_reroute_target(target, cur_slot)
     next_sub = panel.subscription_for(next_provider, next_model)
+    target_label = _REROUTE_LABELS.get(target.strip().lower(), target)
 
+    handoff_writer.write_status_file(
+        status_file, f"Collecting turn context for handoff to {target_label}…", stage="context"
+    )
     stderr = str(last_result.get("stderr") or "")
     context = handoff_writer.collect_turn_context(last_turn, job, cur_provider, last_result, stderr)
+    on_status = (
+        (
+            lambda w: handoff_writer.write_status_file(
+                status_file,
+                f"Handing off to {target_label} · summary by {w}…",
+                stage="summary",
+                writer=w,
+            )
+        )
+        if status_file is not None
+        else None
+    )
     handoff_md, writer_used = handoff_writer.write_handoff(
         context,
         slot=cur_slot,
         cwd=job["cwd"],
         skip_subscriptions=(cur_sub,),
+        on_status=on_status,
     )
     hpath = last_turn / "handoff-manual.md"
     hpath.write_text(handoff_md, encoding="utf-8")
@@ -766,6 +792,9 @@ def _reroute_delegate_job(delegate_id: str, target: str) -> dict[str, Any]:
     orig_prompt = prompt_file.read_text(encoding="utf-8", errors="replace") if prompt_file.is_file() else ""
     cont_prompt = handoff_writer.build_continuation_prompt(
         orig_prompt, handoff_md, from_sub=cur_sub, to_sub=next_sub, writer=writer_used
+    )
+    handoff_writer.write_status_file(
+        status_file, f"Starting {target_label} ({next_model})…", stage="launch"
     )
     started = jobs.reroute_delegate(
         delegate_id, next_provider, next_model, cont_prompt, rerouted_from=cur_sub
@@ -789,9 +818,15 @@ def _reroute_delegate_job(delegate_id: str, target: str) -> dict[str, Any]:
 def _reroute_chat_pane(
     pane: int, target: str, *, cwd: str = "", model: str = "", command: str = "", effort: str = "high",
     title: str = "", hints: list[str] | tuple[str, ...] = (), chat: str | None = None,
+    status_file: Path | None = None,
 ) -> dict[str, Any]:
-    from . import handover
+    from . import handoff_writer, handover
 
+    target_label = _REROUTE_LABELS.get(target.strip().lower(), target)
+    if chat is None:
+        handoff_writer.write_status_file(
+            status_file, f"Locating chat for handoff to {target_label}…", stage="locate"
+        )
     saved = handover.chat_by_id(chat) if chat is not None else handover.find_chat_for_pane(
         pane, cwd=cwd, model=model, command=command, title=title, hints=hints
     )
@@ -805,13 +840,21 @@ def _reroute_chat_pane(
                     f"chat {chat_id} was just routed from pane {conflict['pane']} to pane {conflict['to']}; "
                     f"pass --chat {chat_id} to force"
                 )
-            return _move_chat(pane, target, saved, model, effort)
+            return _move_chat(pane, target, saved, model, effort, status_file=status_file)
     except OSError as exc:
         raise DelegateError(f"could not reroute {chat_id}: {exc}") from exc
 
 
-def _move_chat(pane: int, target: str, chat: dict[str, Any], model: str, effort: str) -> dict[str, Any]:
-    from . import handover, panel
+def _move_chat(
+    pane: int,
+    target: str,
+    chat: dict[str, Any],
+    model: str,
+    effort: str,
+    *,
+    status_file: Path | None = None,
+) -> dict[str, Any]:
+    from . import handoff_writer, handover, panel
 
     cur_provider = {
         "Claude": "claude",
@@ -823,6 +866,11 @@ def _move_chat(pane: int, target: str, chat: dict[str, Any], model: str, effort:
     cur_sub = panel.subscription_for(cur_provider, chat.get("model") or model) if cur_provider else None
     slot, next_provider, next_model = _resolve_reroute_target(target, cur_slot)
     next_sub = panel.subscription_for(next_provider, next_model)
+    on_status = (
+        (lambda stage, text: handoff_writer.write_status_file(status_file, text, stage=stage))
+        if status_file is not None
+        else None
+    )
     moved = handover.start(
         slot,
         chat=chat["id"],
@@ -833,6 +881,7 @@ def _move_chat(pane: int, target: str, chat: dict[str, Any], model: str, effort:
         rerouted_from=cur_sub,
         source_pane=pane,
         auto_note=True,
+        on_status=on_status,
     )
     return {
         "ok": True,
@@ -857,8 +906,9 @@ def cmd_reroute(args: argparse.Namespace) -> int:
             raise DelegateError("--chat requires --pane and cannot be used with --delegate")
         if not did and args.pane is not None and args.chat is None:
             did = _delegate_for_pane(args.pane)
+        status_file = getattr(args, "status_file", None)
         if did:
-            out = _reroute_delegate_job(did, args.to)
+            out = _reroute_delegate_job(did, args.to, status_file=status_file)
         elif args.pane is not None:
             hints = list(args.hint)
             if args.hints_file:
@@ -878,6 +928,7 @@ def cmd_reroute(args: argparse.Namespace) -> int:
                 hints=hints,
                 chat=args.chat,
                 effort=args.effort,
+                status_file=status_file,
             )
         else:
             raise DelegateError("pass --delegate <id> or --pane <pane_id>")
@@ -901,7 +952,11 @@ def cmd_reroute(args: argparse.Namespace) -> int:
 def cmd_rename_tabs(args: argparse.Namespace) -> int:
     from .tab_renamer import rename_tabs
 
-    result = rename_tabs(context_file=args.context_file, dry_run=args.dry_run)
+    result = rename_tabs(
+        context_file=args.context_file,
+        dry_run=args.dry_run,
+        status_file=getattr(args, "status_file", None),
+    )
     if args.json:
         print(json.dumps(result))
     else:
@@ -965,6 +1020,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     rename = sub.add_parser("rename-tabs", help="Name live agent tabs from their current work")
     rename.add_argument("--context-file", type=Path)
+    rename.add_argument("--status-file", type=Path)
     rename.add_argument("--dry-run", action="store_true")
     rename.add_argument("--json", action="store_true")
     rename.set_defaults(func=cmd_rename_tabs)
@@ -980,6 +1036,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_rr.add_argument("--title", help="Live pane title")
     p_rr.add_argument("--hint", action="append", default=[], help="Transcript fragment (repeatable)")
     p_rr.add_argument("--hints-file", help="JSON array of transcript fragments")
+    p_rr.add_argument("--status-file", type=Path, help="Atomically write live status JSON here")
     p_rr.add_argument("--cwd", help="Session working directory (helps locate lead chat)")
     p_rr.add_argument("--model", help="Current model name")
     p_rr.add_argument("--command", dest="command_text", help="Current command line")

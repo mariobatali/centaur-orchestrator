@@ -109,7 +109,8 @@ local function is_superseded(
 end
 
 local renaming_tabs = false
-local routing_panes: { [string]: { target: string, token: number } } = {}
+local rename_status_path: string? = nil
+local routing_panes: { [string]: { target: string, token: number, status_file: string? } } = {}
 local route_seq = 0
 type Level = "success" | "info" | "warning" | "error"
 type Outcome = { text: string, body: string?, level: Level, at: number, id: string? }
@@ -160,6 +161,55 @@ local function one_line(s: string?): string?
 	local flat = string.gsub(s, "%s+", " ")
 	flat = string.gsub(flat, "^ ", "")
 	return utf8_cut(flat, MAX_TEXT)
+end
+
+local function short_writer(label: string?): string?
+	local s = str(label)
+	if not s then
+		return nil
+	end
+	s = string.match(s, "^%s*(.-)%s*$") or ""
+	if s == "" then
+		return nil
+	end
+	if s == "deterministic" then
+		return "deterministic"
+	end
+	if string.sub(s, 1, 8) == "glimmer:" then
+		local effort = string.match(s, "%(([^()]+)%)$")
+		return if effort and effort ~= "" then "Glimmer (" .. effort .. ")" else "Glimmer"
+	end
+	local oc = string.match(s, "^opencode:%s*(.-)%s*$")
+	if oc then
+		local model = if string.sub(oc, -1) == "/" then "" else (string.match(oc, "([^/]+)$") or oc)
+		return if model ~= "" then model .. " (OpenCode)" else "OpenCode"
+	end
+	local st = string.match(s, "^stencil:%s*(.-)%s*$")
+	if st then
+		local model = if string.sub(st, -1) == "/" then "" else (string.match(st, "([^/]+)$") or st)
+		return if model ~= "" then model .. " (omp pass)" else "omp pass"
+	end
+	local _, rest = string.match(s, "^([^:]+):%s*(.-)%s*$")
+	if rest then
+		return if rest ~= "" then rest else nil
+	end
+	return s
+end
+
+local function read_op_status(path: string?): string?
+	if not path or path == "" then
+		return nil
+	end
+	local ok, text = pcall(tern.fs.read, path, 4096)
+	if not ok then
+		return nil
+	end
+	local okj, doc = pcall(tern.json.decode, text)
+	if okj and type(doc) == "table" then
+		local trimmed = str(string.match(str(doc.text) or "", "^%s*(.-)%s*$"))
+		return one_line(trimmed)
+	end
+	return nil
 end
 
 local function record(level: Level, text: string, id: string?, body: string?)
@@ -605,7 +655,8 @@ local function publish(cx: any, force: boolean?)
 	end
 	last_list, list_fresh = list, true
 	local out = {}
-	local sig = { if schedule.auto then "A" else "a", if renaming_tabs then "R" else "r" }
+	local rename_status = if renaming_tabs then read_op_status(rename_status_path) else nil
+	local sig = { if schedule.auto then "A" else "a", if renaming_tabs then "R" else "r", rename_status or "" }
 	local now = os.time()
 	local tab_names = live_tab_names(cx)
 	local live_panes, parked_map = session_pane_maps(cx)
@@ -682,13 +733,16 @@ local function publish(cx: any, force: boolean?)
 			local tab_name = tab_names[a.pane]
 			local rec = if is_delegate then read_state_doc(key, { DELEGATE_PANES, LEGACY_DELEGATE_PANES }, 16384) else nil
 			local parent = rec and tonumber(rec.parent_pane)
+			local rp = routing_panes[key]
+			local routing_status = if rp then read_op_status(rp.status_file) else nil
 			it = schedule.items[key]
 			local item = {
 				pane = a.pane,
 				state = state,
 				tab_name = tab_name,
 				last = last,
-				routing_to = if routing_panes[key] then routing_panes[key].target else nil,
+				routing_to = if rp then rp.target else nil,
+				routing_status = routing_status,
 				model = model,
 				short_model = short_model(model, command),
 				command = command,
@@ -714,6 +768,7 @@ local function publish(cx: any, force: boolean?)
 			table.insert(sig, table.concat({
 				key, state, if limited then "L" else "n", if parked then "P" else "p",
 				tab_name or "", tostring(item.resume_at), tostring(reset), item.routing_to or "",
+				item.routing_status or "",
 			}, ":"))
 		end
 	end
@@ -756,6 +811,7 @@ local function publish(cx: any, force: boolean?)
 		local ok_write = pcall(tern.kv.set, "agents", {
 			at = now, status_rev = status_rev, refresh_id = last_refresh_id,
 			last_op = last_op, done_ids = done_ids, auto = schedule.auto, renaming_tabs = renaming_tabs,
+			rename_status = rename_status,
 			parked_cleanable = parked_cleanable, list = out,
 		})
 		last_write = if ok_write then now else 0
@@ -907,29 +963,40 @@ local function rename_tabs(cx: any, id: string?)
 		return
 	end
 	local path = DATA .. "/rename-tabs-" .. os.time() .. ".json"
+	local status_path = DATA .. "/op-rename-" .. os.time() .. ".json"
 	local function finish(res: any)
 		pcall(tern.fs.remove, path)
+		pcall(tern.fs.remove, status_path)
+		rename_status_path = nil
 		renaming_tabs = false
 		local ok, doc = pcall(tern.json.decode, res.stdout or "")
 		if not ok or type(doc) ~= "table" then doc = {} end
 		if res.status == 0 and doc.ok then
 			local count = #(doc.renamed or {})
+			local w = short_writer(str(doc.writer))
+			local title = "Renamed " .. count .. (if count == 1 then " tab" else " tabs")
+			if w then
+				title = title .. " with " .. w
+			end
 			completed(id, if doc.errors and #doc.errors > 0 then "error" else "success",
-				"Renamed " .. count .. (if count == 1 then " tab" else " tabs"), doc.writer or doc.summary)
+				title, doc.writer or doc.summary)
 		else
 			completed(id, "error", "Couldn't rename tabs", one_line(str(doc.error) or str(res.stderr)))
 		end
 	end
 	renaming_tabs = true
+	rename_status_path = status_path
 	local ok, err = pcall(function()
 		local rows = rename_context(cx)
 		if #rows == 0 then
+			pcall(tern.fs.remove, status_path)
+			rename_status_path = nil
 			renaming_tabs = false
 			report(cx, id, "info", "No agent tabs to rename", nil)
 			return
 		end
 		tern.fs.write(path, tern.json.encode(rows))
-		local argv = { tern_orch_exe(), "rename-tabs", "--context-file", path, "--json" }
+		local argv = { tern_orch_exe(), "rename-tabs", "--context-file", path, "--status-file", status_path, "--json" }
 		tern.process.run(argv, { cwd = REPO_ROOT, timeout_ms = 180000 }, finish)
 	end)
 	if not ok then finish({ status = 1, stderr = tostring(err) }) end
@@ -983,10 +1050,11 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 	end
 	route_seq += 1
 	local token = route_seq
-	routing_panes[key] = { target = target, token = token }
+	local status_path = DATA .. "/op-route-" .. key .. "-" .. os.time() .. "-" .. token .. ".json"
+	routing_panes[key] = { target = target, token = token, status_file = status_path }
 	finish_stop(key, said_last(a))
 	publish(cx, true)
-	local argv = { tern_orch_exe(), "reroute", "--pane", key, "--to", target, "--json" }
+	local argv = { tern_orch_exe(), "reroute", "--pane", key, "--to", target, "--status-file", status_path, "--json" }
 	local cwd, model, cmd = str(a.cwd), str(a.model), str(a.command)
 	if cwd then
 		table.insert(argv, "--cwd")
@@ -1020,6 +1088,7 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 	-- once the hook returns. Queue UI feedback + forced publish for the next tick(cx).
 	local ok, err = pcall(tern.process.run, argv, { cwd = REPO_ROOT, timeout_ms = 180000 }, function(res)
 		if hints_file then pcall(tern.fs.remove, hints_file) end
+		pcall(tern.fs.remove, status_path)
 		if routing_panes[key] and routing_panes[key].token == token then
 			routing_panes[key] = nil
 		end
@@ -1032,7 +1101,16 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 		end
 		if res.status == 0 and doc and doc.ok then
 			watch_reroute(doc)
-			completed(id, "success", "Routed to " .. target_name, str(doc.summary) or target_name)
+			local title = "Routed to " .. target_name
+			local model = str(doc.model)
+			if model then
+				title = title .. " (" .. model .. ")"
+			end
+			local w = short_writer(str(doc.handoff_writer))
+			if w then
+				title = title .. " · summary by " .. w
+			end
+			completed(id, "success", title, str(doc.summary) or target_name)
 		else
 			local why = (doc and str(doc.error)) or one_line(str(res.stderr)) or "reroute failed"
 			completed(id, "error", "Route to " .. target_name .. " failed", why)
@@ -1040,6 +1118,7 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 	end)
 	if not ok then
 		if hints_file then pcall(tern.fs.remove, hints_file) end
+		pcall(tern.fs.remove, status_path)
 		if routing_panes[key] and routing_panes[key].token == token then
 			routing_panes[key] = nil
 		end

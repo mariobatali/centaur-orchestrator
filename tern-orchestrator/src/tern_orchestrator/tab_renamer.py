@@ -5,6 +5,7 @@ import json
 import re
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -246,10 +247,17 @@ def _batch(rows: dict[int, Row]) -> str:
                        for r in rows.values()}, ensure_ascii=False)
 
 
-def _generate(rows: dict[int, Row], deadline: float) -> tuple[dict[str, str], str]:
+def _generate(
+    rows: dict[int, Row],
+    deadline: float,
+    *,
+    on_status: Callable[[str, str | None], None] | None = None,
+) -> tuple[dict[str, str], str]:
     cfg = panel.TAB_RENAMER
     context = _batch(rows)
     allowed = set(map(str, rows))
+    count = len(rows)
+    noun = "tab" if count == 1 else "tabs"
     cwd = str(Path.cwd())
     for target in cfg["order"]:
         if target == "subscriptions":
@@ -260,6 +268,9 @@ def _generate(rows: dict[int, Row], deadline: float) -> tuple[dict[str, str], st
             for provider, model in candidates:
                 if provider not in ("agy", "codex", "claude"):
                     continue
+                if on_status is not None:
+                    w = writer.format_writer_label(f"{provider}:{model}")
+                    on_status(f"Renaming {count} {noun} with {w}…", w)
                 try:
                     raw = writer._run_subscription_writer(
                         provider, model, context, cwd, system_prompt=SYSTEM, instructions=RULES,
@@ -274,6 +285,9 @@ def _generate(rows: dict[int, Row], deadline: float) -> tuple[dict[str, str], st
                 if not writer.ensure_glimmer(timeout_s=min(writer.GLIMMER_BOOT_TIMEOUT_S,
                                                           max(0.1, deadline - time.monotonic()))):
                     continue
+                if on_status is not None:
+                    w = writer.format_writer_label(f"glimmer:{model}({effort})")
+                    on_status(f"Renaming {count} {noun} with {w}…", w)
                 exe = providers.find_exe(providers.get("omp"))
                 raw = writer._run_omp_writer(
                     exe, model, effort, RULES + "\n\n" + context, cwd, system_prompt=SYSTEM,
@@ -284,8 +298,9 @@ def _generate(rows: dict[int, Row], deadline: float) -> tuple[dict[str, str], st
 
 
 def rename_tabs(*, context_file: str | Path | None = None, dry_run: bool = False,
-                timeout_s: float = 165) -> dict[str, Any]:
+                timeout_s: float = 165, status_file: str | Path | None = None) -> dict[str, Any]:
     deadline = time.monotonic() + timeout_s
+    sfile = Path(status_file) if status_file is not None else None
     try:
         context = None
         if context_file is not None:
@@ -293,12 +308,32 @@ def rename_tabs(*, context_file: str | Path | None = None, dry_run: bool = False
             if not isinstance(items, list):
                 raise ValueError("Expected a list of tab contexts")
             context = {int(r["pane"]): r for r in items}
+        writer.write_status_file(sfile, "Reading agent tabs…", stage="scan")
         rows, _, skipped = _snapshot(context, enrich=True)
-        names, label = _generate(rows, deadline) if rows else ({}, None)
+        if rows:
+            count = len(rows)
+            noun = "tab" if count == 1 else "tabs"
+            writer.write_status_file(sfile, f"Reading {count} agent {noun}…", stage="read")
+            names, label = _generate(
+                rows,
+                deadline,
+                on_status=(
+                    lambda text, w: writer.write_status_file(sfile, text, stage="generate", writer=w)
+                ) if sfile is not None else None,
+            )
+        else:
+            names, label = {}, None
         live, counts, _ = _snapshot(context, enrich=False) if names else ({}, {}, [])
     except (DelegateError, OSError, ValueError, TypeError, KeyError, AttributeError) as exc:
         return {"ok": False, "error": str(exc)}
 
+    if names:
+        writer.write_status_file(
+            sfile,
+            "Applying tab names…",
+            stage="apply",
+            writer=writer.format_writer_label(label) if label else None,
+        )
     renamed, unchanged, errors = [], [], []
     for pid, before in rows.items():
         base = names.get(str(pid))

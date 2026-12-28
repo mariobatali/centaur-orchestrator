@@ -400,7 +400,8 @@ h.agent(1, "idle", CLAUDE_5H)
 h.request({ op = "route", pane = "1", target = "codex" })
 h.tick()
 check("route: invokes tern-orch reroute with pane and target",
-	#h.ran == 1 and h.ran[1][2] == "reroute" and h.ran[1][4] == "1" and h.ran[1][6] == "codex")
+	#h.ran == 1 and h.ran[1][2] == "reroute" and h.ran[1][4] == "1" and h.ran[1][6] == "codex"
+	and h.ran[1][7] == "--status-file" and string.match(h.ran[1][8], "op%-route%-1%-") ~= nil)
 
 start(false, USED_5H)
 do
@@ -584,24 +585,46 @@ h.tick()
 check("superseded: unparked lead reappears when target pane is closed",
 	#h.kv.agents.list == 1 and h.kv.agents.list[1].pane == 1)
 
+check("short_writer mirrors format_writer_label",
+	short_writer("agy:gemini-helium") == "gemini-helium"
+	and short_writer("codex:gpt-6.3-astra") == "gpt-6.3-astra"
+	and short_writer("claude:claude-opus-5-6") == "claude-opus-5-6"
+	and short_writer("glimmer:llama.cpp/muse-glimmer-30b(medium)") == "Glimmer (medium)"
+	and short_writer("glimmer:llama.cpp/muse-glimmer-30b") == "Glimmer"
+	and short_writer("opencode:opencode-zen/claude-opus-5-6") == "claude-opus-5-6 (OpenCode)"
+	and short_writer("stencil:stencil/google/gemini-4-neon") == "gemini-4-neon (omp pass)"
+	and short_writer("deterministic") == "deterministic"
+	and short_writer(nil) == nil)
+
 -- Async route_session callback completes AFTER tick(cx) destructed WindowCx: must not crash!
 start(false, USED_5H)
 h.defer_proc = true
+h.route_reply = { ok = true, model = "claude-opus-5-6", handoff_writer = "agy:gemini-helium", summary = "routed" }
 h.agent(1, "idle", CLAUDE_5H)
 h.request({ op = "route", pane = "1", target = "claude" })
 h.tick()
 check("async route: spawned process and deferred callback", #h.ran == 1 and #h.pending_procs == 1)
+local route_status_path = h.ran[1][table.find(h.ran[1], "--status-file") + 1]
 check("async route: publishes target and retains message", h.kv.agents.list[1].routing_to == "claude"
 	and h.kv.agents.list[1].last == CLAUDE_5H)
+local route_rev0 = h.kv.agents.status_rev
+h.files[route_status_path] = { text = "Handing off to Claude Code · summary by gemini-helium…" }
+h.tick()
+check("async route: live routing_status bumps status_rev",
+	h.kv.agents.list[1].routing_status == "Handing off to Claude Code · summary by gemini-helium…"
+	and h.kv.agents.status_rev > route_rev0)
 -- Calling pending_procs here runs AFTER tick() dropped its cx; touching old cx throws!
 h.flush_procs()
-check("async route: callback queued toast without touching expired cx", #h.toasts == 0)
+check("async route: callback removes status file and queued toast without touching expired cx",
+	#h.toasts == 0 and h.files[route_status_path] == nil)
 h.tick()
 check("async route: next tick delivers completion toast",
-	#h.toasts == 1 and h.toasts[1].level == "success" and h.toasts[1].title == "Routed to Claude Code")
+	#h.toasts == 1 and h.toasts[1].level == "success"
+	and h.toasts[1].title == "Routed to Claude Code (claude-opus-5-6) · summary by gemini-helium")
 
 check("route success published", h.kv.agents.list[1].routing_to == nil
-	and h.kv.agents.last_op.level == "success" and h.kv.agents.last_op.text == "Routed to Claude Code")
+	and h.kv.agents.last_op.level == "success"
+	and h.kv.agents.last_op.text == "Routed to Claude Code (claude-opus-5-6) · summary by gemini-helium")
 h.route_reply = { ok = false, error = "offline" }
 h.request({ op = "route", pane = "1", target = "codex", id = "try2" })
 h.tick()
@@ -651,7 +674,15 @@ h.request({ op = "rename_tabs" })
 h.tick()
 check("rename palette and pending state", h.handlers.rename_tabs.icon == "tag" and h.kv.agents.renaming_tabs)
 local argv = h.ran[1]
-check("rename command", argv and argv[2] == "rename-tabs" and argv[3] == "--context-file" and argv[5] == "--json")
+check("rename command", argv and argv[2] == "rename-tabs" and argv[3] == "--context-file"
+	and argv[5] == "--status-file" and argv[7] == "--json")
+local rename_sf = argv[6]
+local rename_rev0 = h.kv.agents.status_rev
+h.files[rename_sf] = { text = "Renaming 1 tab with gemini-helium…" }
+h.tick()
+check("rename live status bumps status_rev",
+	h.kv.agents.rename_status == "Renaming 1 tab with gemini-helium…"
+	and h.kv.agents.status_rev > rename_rev0)
 local batch = h.files[argv[4]]
 check("only lead, with cards", #batch == 1 and batch[1].pane == 1 and batch[1].moved_count == 1
 	and batch[1].delegates[1].label == "review")
@@ -662,17 +693,18 @@ h.request({ op = "rename_tabs" })
 h.tick()
 check("rename guard", #h.ran == 1 and h.toasts[1].title == "Already renaming tabs…")
 h.flush_procs()
-check("rename cleanup", not h.files[argv[4]] and #h.toasts == 1 and not renaming_tabs)
+check("rename cleanup", not h.files[argv[4]] and not h.files[rename_sf] and #h.toasts == 1 and not renaming_tabs)
 h.tick()
-check("rename success published", h.kv.agents.last_op.text == "Renamed 1 tab")
-check("rename toast", not h.kv.agents.renaming_tabs and h.toasts[2].title == "Renamed 1 tab" and h.toasts[2].body == "local")
+check("rename success published", h.kv.agents.last_op.text == "Renamed 1 tab with local")
+check("rename toast", not h.kv.agents.renaming_tabs and h.toasts[2].title == "Renamed 1 tab with local" and h.toasts[2].body == "local")
 h.route_reply = { ok = false, error = "offline" }
 h.request({ op = "rename_tabs" })
 h.tick()
 h.flush_procs()
 h.tick()
 check("rename error published", h.kv.agents.last_op.level == "error" and h.kv.agents.last_op.text == "Couldn't rename tabs")
-check("rename failure", h.toasts[3].level == "error" and h.toasts[3].body == "offline" and not h.files[h.ran[2][4]])
+check("rename failure", h.toasts[3].level == "error" and h.toasts[3].body == "offline"
+	and not h.files[h.ran[2][4]] and not h.files[h.ran[2][6]])
 
 -- A receipt for a successful send is independent of a cancelled schedule.
 do
@@ -791,9 +823,13 @@ do
 	h.tick()
 	check("stale callback preserves newer route", h.kv.agents.list[1].routing_to == "claude")
 	h.agent(1, "exited", "done")
+	local sf_before_exit = routing_panes["1"].status_file
+	h.files[sf_before_exit] = { text = "Starting claude…" }
 	h.tick()
-	check("exited pane clears routing_to", h.kv.agents.list[1].routing_to == nil and routing_panes["1"] == nil)
+	check("exited pane clears routing_to but keeps status_file for callback",
+		h.kv.agents.list[1].routing_to == nil and routing_panes["1"] == nil and h.files[sf_before_exit] ~= nil)
 	h.flush_procs()
+	check("callback cleans up status_file after pane exit", h.files[sf_before_exit] == nil)
 	h.tick()
 	-- CF4: done_ids keeps multiple request ids from one tick.
 	h.agent(1, "idle", "Ready")

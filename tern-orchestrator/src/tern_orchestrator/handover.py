@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -489,6 +490,27 @@ def _tidy(kept: Path) -> None:
             continue
 
 
+_TARGET_LABELS = {
+    "claude": "Claude Code",
+    "codex": "Codex",
+    "agy": "agy",
+    "stencil": "omp pass",
+    "opencode": "OpenCode",
+}
+
+
+def _target_label(to: str, provider: str | None, model: str | None) -> str:
+    prov = (provider or panel.SLOTS[to]["provider"]).lower()
+    mod = (model or panel.SLOTS[to]["model"]).lower()
+    if prov == "omp":
+        if mod.startswith("stencil/"):
+            return "omp pass"
+        if mod.startswith("opencode-zen/") or mod.startswith("opencode/"):
+            return "OpenCode"
+        return "OMP"
+    return _TARGET_LABELS.get(prov, prov)
+
+
 def start(
     to: str,
     *,
@@ -502,6 +524,7 @@ def start(
     rerouted_from: str | None = None,
     source_pane: int | None = None,
     auto_note: bool = False,
+    on_status: Callable[[str, str], None] | None = None,
 ) -> dict[str, Any]:
     if to not in panel.SLOTS:
         raise DelegateError(f"no model called {to!r}; use one of: {', '.join(panel.SLOTS)}")
@@ -517,11 +540,17 @@ def start(
     where = Path(old["folder"])
     if not where.is_dir():  # its worktree is gone
         where = panel.workspace_root(Path(__file__).resolve().parents[2])
+    target_label = _target_label(to, provider, model)
     note_writer: str | None = None
     if not note.strip() and (rerouted_from or auto_note):
         skip = (rerouted_from,) if rerouted_from else ()
+        writer_status = (
+            (lambda w: on_status("summary", f"Handing off to {target_label} · summary by {w}…"))
+            if on_status is not None
+            else None
+        )
         note, note_writer = handoff_writer.write_handoff(
-            record, slot=to, cwd=str(where), skip_subscriptions=skip
+            record, slot=to, cwd=str(where), skip_subscriptions=skip, on_status=writer_status
         )
     # Each cleaned by itself: a note that ends in half a key must not take the owner's message with it.
     note, message = (_centaur("clean", given=text) if text.strip() else "" for text in (note, message))
@@ -537,6 +566,8 @@ def start(
     # One plain line: Tern gives it to a shell, and `centaur chat` finds the chat before this one by it.
     opening = f"Take over chat {old['id']} as the lead: read {path.as_posix()} first, it says what to do. This tab already has its name, so do not rename it."
     target_model = model or panel.SLOTS[to]["model"]
+    if on_status is not None:
+        on_status("launch", f"Starting {target_label} ({target_model})…")
     block = tern.new_tab(where, command(to, effort, opening, provider=provider, model=target_model))
     live = _live_subject(old["id"], here, source_pane)
     base_title = live or _subject(old["title"])

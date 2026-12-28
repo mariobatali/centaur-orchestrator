@@ -96,11 +96,15 @@ local cx: any = {
 			h.deck[pane] = session
 			return true
 		end,
-		move_to_new_tab = function(_, pane, session)
+		move_to_new_tab = function(_, pane, session, reveal)
 			local t = tab_with(pane)
 			local home = session or (t and t.session) or h.deck[pane]
 			take_out(pane)
-			return new_tab(pane, home)
+			local tab_id = new_tab(pane, home)
+			if reveal and reveal.focus then
+				h.focused = pane
+			end
+			return tab_id
 		end,
 		close = function(_, pane)
 			take_out(pane)
@@ -320,10 +324,14 @@ seconds(1)
 check("parked", cards(), "20")
 check("parked jump", h.link({url = "tern-orch://delegate/claude-20"}, cx).handled, true)
 check("parked focus", h.focused, 20)
+check("parked jump opens own tab", tab_with(20) ~= nil and cards() == "", true)
 h.link({url = "tern-orch://pane/10"}, cx)
 check("live pane focus", h.focused, LEAD)
+cx.layout:park(20)
+check("re-parked", cards(), "20")
 h.link({url = "tern-orchestrator://pane/20"}, cx)
 check("parked pane focus", h.focused, 20)
+check("parked pane opens own tab", tab_with(20) ~= nil and cards() == "", true)
 h.focused = LEAD
 h.files["C:/orch/.state/panes/20.json"].delegate_id = "replacement"
 h.link({url = "tern-orch://delegate/claude-20"}, cx)

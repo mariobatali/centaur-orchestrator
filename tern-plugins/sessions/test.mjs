@@ -273,6 +273,14 @@ assert(byKey.a4.p.role == "card-limited" and byKey.r4.kids[1].p.actions.click ==
 assert(string.match(byKey.r4.kids[3].p.actions.click, "^route=4:"))
 local act, value = string.match(child.p.actions.click, "^(%w+)=(%d+)$")
 h.host.event(state, { ev = "action", act = act, value = value, window = "phone" }, cx)
+assert(table.concat(h.ran[#h.ran], " ") == "tern unpark --window phone 2")
+h.host.event(state, { ev = "action", act = "open", value = "1", window = "phone" }, cx)
+assert(table.concat(h.ran[#h.ran], " ") == "tern focus --window phone 1")
+local prev_result = h.route_result
+h.route_result = { status = 1, stdout = "", stderr = "not parked" }
+h.host.event(state, { ev = "action", act = act, value = value, window = "phone" }, cx)
+h.route_result = prev_result
+assert(table.concat(h.ran[#h.ran - 1], " ") == "tern unpark --window phone 2")
 assert(table.concat(h.ran[#h.ran], " ") == "tern focus --window phone 2")
 h.panes[2].state = "idle"
 h.panes[2].last = "review done: 0 ✗, 12 ✓"

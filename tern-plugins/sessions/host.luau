@@ -583,21 +583,56 @@ local function trigger_refresh(state, cx)
 	cx:render()
 end
 
-local function jump(state, pane, cx, window)
-	local argv = { "tern", "focus", tostring(pane) }
-	if type(window) == "string" then
-		argv = { "tern", "focus", "--window", window, tostring(pane) }
-	end
-	local ok, err = pcall(function()
-		tern.process.run(argv, { timeout_ms = 8000 }, function(result, _)
-			if result.status ~= 0 and alive(state) then
-				state.cx:toast("error", "Couldn't jump to that session", clip(result.stderr, 120))
+local function is_parked_pane(state, pane): boolean
+	local key = tostring(pane)
+	for _, a in state.agents or {} do
+		if tostring(a.pane) == key then
+			return a.parked == true
+		end
+		for _, child in a.children or {} do
+			if tostring(child.pane) == key then
+				return child.parked == true
 			end
-		end)
-	end)
-	if not ok then
-		cx:toast("error", "Couldn't run tern focus", clip(tostring(err), 120))
+		end
 	end
+	return false
+end
+
+local function tern_pane_argv(verb, pane, window)
+	if type(window) == "string" then
+		return { "tern", verb, "--window", window, tostring(pane) }
+	end
+	return { "tern", verb, tostring(pane) }
+end
+
+local function jump(state, pane, cx, window)
+	local focus_argv = tern_pane_argv("focus", pane, window)
+	local function run_focus()
+		local ok, err = pcall(function()
+			tern.process.run(focus_argv, { timeout_ms = 8000 }, function(result, _)
+				if result.status ~= 0 and alive(state) then
+					state.cx:toast("error", "Couldn't jump to that session", clip(result.stderr, 120))
+				end
+			end)
+		end)
+		if not ok then
+			cx:toast("error", "Couldn't run tern focus", clip(tostring(err), 120))
+		end
+	end
+	-- A parked card must unpark into its own tab rather than `tern focus`, which splits it into Sessions.
+	if is_parked_pane(state, pane) then
+		local ok = pcall(function()
+			tern.process.run(tern_pane_argv("unpark", pane, window), { timeout_ms = 8000 }, function(result, _)
+				if result.status ~= 0 then
+					run_focus()
+				end
+			end)
+		end)
+		if ok then
+			return
+		end
+	end
+	run_focus()
 end
 
 local function open_usage(state, cx, window)

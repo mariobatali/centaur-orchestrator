@@ -1005,7 +1005,16 @@ if tern.route and tern.route.link then
 			return nil
 		end
 		if pid then
-			cx.layout:focus(pid)
+			if cx.session:tab_of(pid) == nil then
+				local ok = pcall(function()
+					cx.layout:move_to_new_tab(pid, nil, { focus = true })
+				end)
+				if not ok then
+					cx.layout:focus(pid)
+				end
+			else
+				cx.layout:focus(pid)
+			end
 		else
 			cx:toast("info", "Delegate is already closed")
 		end

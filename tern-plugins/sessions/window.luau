@@ -666,6 +666,11 @@ local function check_footers(list: any, now: number)
 		local it = schedule.items[key]
 		local due = it and it.at <= now and (not it.tries_after or it.tries_after <= now)
 		local proof = due and p.checked == it and now >= p.at and now - p.at <= 3
+		-- A slow lookup must never authorize a send or spin up Node every tick.
+		if due and p.checked == it and not proof and now - it.at <= GIVE_UP_S then
+			it.tries_after = now + RETRY_S
+			p.checked, due = nil, false
+		end
 		if not p.busy and (not p.at or now - p.at >= 60 or (due and not proof)) then
 			p.busy = true
 			batch[key] = { probe = p, item = if due then it else nil }
@@ -673,6 +678,7 @@ local function check_footers(list: any, now: number)
 		end
 		a.checking_stop = p.busy
 		local stop = p.stop
+		a.unverified_footer = not stop
 		if stop then
 			a.stop_token, a.last_message = stop.token, stop.text
 			a.stop_checked = proof
@@ -753,15 +759,18 @@ local function publish(cx: any, force: boolean?)
 
 			local it, done, said = schedule.items[key], schedule.handled[key], said_last(a)
 			local recent = recent_resumes[key]
-			if recent and (state == "working" or recent.msg ~= said) then
+			-- Missing evidence is not a new turn. Retain cancellation and cooldown
+			-- until the pane moves on or we can compare real turn identifiers.
+			if recent and not a.unverified_footer and (state == "working" or recent.msg ~= said) then
 				recent_resumes[key] = nil
 			end
-			if done and not a.checking_stop and (state == "working" or (said and done.msg ~= said)) then
+			if done and not a.unverified_footer and (state == "working" or (said and done.msg ~= said)) then
 				schedule.handled[key], done = nil, nil
 				save_schedule()
 			end
-			if it and a.checking_stop and not a.stop_token and str(it.msg) and it.msg:match("^acp:") then
-				-- On startup wait for the first lookup before discarding a saved stop.
+			if it and a.unverified_footer and str(it.msg) and it.msg:match("^acp:")
+				and (a.checking_stop or now < it.at) and (not it.auto or auto_allowed(key, a)) then
+				-- Keep future schedules across failed probes, never send without proof.
 			elseif it and it.auto and ((said and it.msg ~= said) or not auto_allowed(key, a)) then
 				-- The owner moved this chat on, or switched auto-continue off.
 				schedule.items[key], it = nil, nil
@@ -1336,7 +1345,7 @@ local function handle_requests(cx: any)
 			elseif routing_panes[key] and (req.op == "now" or req.op == "arm" or req.op == "arm_in" or req.op == "cancel") then
 				report(cx, id, "warning", "Already routing this session…", nil)
 			elseif (req.op == "now" or req.op == "arm" or req.op == "arm_in" or req.op == "cancel") and a
-				and (req.stop_token ~= a.stop_token or (a.stop_token and not list_fresh)) then
+				and (a.unverified_footer or req.stop_token ~= a.stop_token or (a.stop_token and not list_fresh)) then
 				report(cx, id, "warning", "Session changed", "Refresh Sessions and try again.")
 			elseif req.op == "arm" and a then
 				if not is_agent_limited(a) then
@@ -1377,6 +1386,7 @@ local function handle_requests(cx: any)
 				elseif a.stop_token then
 					-- The scheduler rechecks this exact stop asynchronously before typing.
 					arm(key, os.time(), a.stop_token, false)
+					record("info", "Checking the quota stop before resuming", id)
 					publish(cx, true)
 				elseif not is_agent_limited(a) and (not schedule.items[key] or a.checking_stop) then
 					report(cx, id, "warning", "Not quota-limited", "Open the tab directly to reply to a finished session.")
@@ -1433,7 +1443,7 @@ local function run_schedule(cx: any)
 			changed = true
 		elseif type(it.at) == "number" and now >= it.at and (not it.tries_after or now >= it.tries_after) then
 			if a.stop_token and (it.msg ~= a.stop_token or now - it.at > GIVE_UP_S) then
-				finish_stop(key, a.stop_token)
+				finish_stop(key, it.msg)
 				changed = true
 				continue
 			end

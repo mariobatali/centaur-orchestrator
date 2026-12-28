@@ -149,6 +149,29 @@ do
 	h.tick()
 	check("hidden: one verified resume", #h.asked == 1 and h.asked[1] == "1:continue")
 
+	hidden(true, USED_5H)
+	h.request({ op = "cancel", pane = 1, stop_token = token })
+	h.tick()
+	local original = h.route_reply
+	h.route_reply = {}
+	h.now += 61
+	h.tick()
+	h.tick()
+	h.route_reply = original
+	h.now += 61
+	h.tick()
+	h.tick()
+	check("hidden: transient failure cannot undo cancel", not schedule.items["1"] and schedule.handled["1"] ~= nil)
+
+	hidden(true, USED_5H)
+	h.now = at(23, 12, 42)
+	h.defer_proc = true
+	h.tick()
+	h.now += 5
+	h.flush_procs()
+	h.tick()
+	check("hidden: slow proof backs off", #h.asked == 0 and #h.pending_procs == 0)
+
 	for _, change in { "missing", "changed", "working", "different footer", "delivery", "auto off", "list failed" } do
 		hidden(true, USED_5H)
 		h.now = at(23, 12, 42)
@@ -180,6 +203,9 @@ do
 	h.flush_procs()
 	h.route_reply = {}
 	h.tick()
+	check("hidden: expired proof waits for fresh evidence", #h.asked == 0 and #h.pending_procs == 0)
+	h.now += RETRY_S
+	h.tick()
 	h.flush_procs()
 	h.tick()
 	check("hidden: delayed proof cannot authorize send", #h.asked == 0 and not schedule.items["1"])
@@ -195,14 +221,22 @@ do
 	h.tick()
 	check("hidden: manual now rechecks final event", #h.asked == 0 and not schedule.items["1"])
 	hidden(false, USED_5H)
-	h.request({ op = "now", pane = 1, stop_token = token })
+	h.request({ op = "now", pane = 1, stop_token = token, id = "resume-hidden" })
 	h.tick()
+	check("hidden: manual request acknowledged", done_ids["resume-hidden"] ~= nil)
 	h.tick()
 	check("hidden: verified manual now", #h.asked == 1)
 	hidden(false, USED_5H)
 	h.request({ op = "arm", pane = 1, stop_token = token })
 	h.tick()
 	check("hidden: manual arm binds turn", schedule.items["1"] and schedule.items["1"].msg == token)
+	original = h.route_reply
+	h.route_reply = {}
+	h.now += 61
+	h.tick()
+	h.tick()
+	check("hidden: transient failure preserves future manual arm", schedule.items["1"] and schedule.items["1"].msg == token)
+	h.route_reply = original
 	h.route_reply["1"].token = "acp:chat:next"
 	h.now = at(23, 12, 42)
 	h.tick()

@@ -304,21 +304,28 @@ def omp_subscriptions(
     subs: dict[str, dict[str, Any]] = {}
     if (st_quota := parse_stencil_quota(stencil_raw)) is not None:
         cap = float(panel.OVERFLOW["stencil_week_max"])
-        week = next(
-            (w for w in st_quota["windows"] if w["label"] == "7d" and not w["expired"]), None
-        )
-        if not st_quota["exhausted"] and week and week["used_percent"] >= cap:
+        week = next((w for w in st_quota["windows"] if w["label"] == "7d"), None)
+        reason, problem = "ok", None
+        if st_quota["exhausted"]:
+            reason, problem = "exhausted", f"quota exhausted: {st_quota['exhausted_reason']}"
+        elif week is None:
+            # It may be past the cap already, so nothing is moved there by itself.
+            reason = "unknown"
+            problem = f"7d usage unknown, so left to the owner (helpers stop at {cap:g}%)"
+        elif not week["expired"] and week["used_percent"] >= cap:
             # Not empty: the rest of the week is kept for the owner's own chats.
-            kept = f"7d {week['used_percent']:g}% used, helpers stop at {cap:g}%"
-            st_quota = {**st_quota, "exhausted": True, "exhausted_reason": kept}
-        exhausted = bool(st_quota.get("exhausted"))
-        reason = st_quota.get("exhausted_reason") or st_quota.get("summary")
+            reason = "reserved"
+            problem = (
+                f"helper reserve: 7d {week['used_percent']:g}% used, helpers stop at {cap:g}% "
+                "and the rest is the owner's"
+            )
+            st_quota = {**st_quota, "exhausted": True, "exhausted_reason": problem}
         subs["stencil"] = {
-            "available": not exhausted,
-            "quota_exhausted": exhausted,
+            "available": reason == "ok",
+            "quota_exhausted": reason in ("exhausted", "reserved"),  # closed to helpers
             "quota": st_quota,
-            "reason": "exhausted" if exhausted else "ok",
-            "problem": f"quota exhausted: {reason}" if exhausted else None,
+            "reason": reason,
+            "problem": problem,
         }
     if (oc := read_opencode_spend(budget_path=budget_path, stats_db=stats_db, sync_exe=exe)) is not None:
         subs["opencode"] = oc

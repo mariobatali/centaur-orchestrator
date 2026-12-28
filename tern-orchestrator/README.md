@@ -65,10 +65,16 @@ delegates are at work, where, and what they noted, so leads in T3 and OMP see th
 
 - `delegate_spawn` refuses a provider whose quota is used up, and an effort listed under
   `confirm_efforts` in `core/routes.toml` unless `confirm_effort: true` says the owner approved it.
+  The same model through the omp pass or OpenCode has the same rule. Prepaid OpenCode also needs
+  `confirm_spend: true`. `centaur route` answers `CONFIRM` in the same cases and names the flags.
+- A running job moves to another subscription only when its provider says the window or budget is used
+  up. The result's `transfers` then says from where to where, on what evidence and whether it costs
+  money. A brief throttle, or text that merely mentions limits, stays put and is noted as `quota_stop`.
 - A turn that runs longer than an hour is stopped and reported as failed; `delegate_send` can resume
   it. Set `TERN_ORCH_WALL_TIMEOUT_S` (seconds) where Tern starts to change that.
 - `tern-orch quota --json` gives each provider a `reason`: `ok`, `exhausted`, `no_login` or
-  `probe_failed`. It always exits 0. `centaur route` doesn't cache the last two, which may only be
+  `probe_failed`; the omp pass can also be `reserved` (helpers stop at `stencil_week_max`, the rest is
+  the owner's) or `unknown`. It always exits 0. `centaur route` doesn't cache the last two, which may only be
   true of the sandboxed shell that asked.
 
 ## Compact mode for phones

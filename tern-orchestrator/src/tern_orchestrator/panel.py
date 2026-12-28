@@ -21,8 +21,10 @@ DEFAULT_HANDOFF: dict[str, Any] = {
     "glimmer_model": "llama.cpp/muse-glimmer-30b",
     "glimmer_effort": "medium",
 }
+# Billed per use, whatever `confirm_spend` says. The same as in open_centaur/routes.py.
+PREPAID = ("opencode",)
 # Used when the registry can't be read, so it errs towards not spending.
-DEFAULT_OVERFLOW: dict[str, Any] = {"stencil_week_max": 50.0, "confirm_spend": ("opencode",)}
+DEFAULT_OVERFLOW: dict[str, Any] = {"stencil_week_max": 50.0, "confirm_spend": PREPAID}
 
 
 def main_checkout(root: Path) -> tuple[Path, ...]:
@@ -189,12 +191,25 @@ def load_confirm_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]
     return {name: efforts for name, efforts in found.items() if efforts}
 
 
+def load_slot_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]:
+    """{slot: efforts the owner must approve first}, whichever subscription the slot runs on."""
+    slots = _load_doc(path).get("slots")
+    found: dict[str, tuple[str, ...]] = {}
+    for name, slot in slots.items() if isinstance(slots, dict) else ():
+        efforts = slot.get("confirm_efforts", []) if isinstance(slot, dict) else None
+        if not isinstance(efforts, list):
+            return {}  # `needs_effort_approval` then goes by provider
+        found[str(name)] = tuple(map(str, efforts))
+    return found
+
+
 SLOTS = load_slots()
 FALLBACKS = load_fallbacks()
 HANDOFF = load_handoff()
 TAB_RENAMER = load_tab_renamer()
 OVERFLOW = load_overflow()
 CONFIRM_EFFORTS = load_confirm_efforts()
+SLOT_EFFORTS = load_slot_efforts()
 
 
 def subscription_for(provider: str, model: str | None = None) -> str:
@@ -208,6 +223,31 @@ def subscription_for(provider: str, model: str | None = None) -> str:
         if low.startswith("llama.cpp/"):
             return "glimmer"
     return provider
+
+
+def costs_money(subscription: str) -> bool:
+    return subscription.lower() in {*PREPAID, *OVERFLOW["confirm_spend"]}
+
+
+def needs_effort_approval(provider: str, model: str | None, effort: str | None) -> bool:
+    """Whether the owner must approve this effort first: the rule of the slot behind the model, also
+    when it runs through the omp pass or OpenCode. A model no slot lists gets the provider's strictest
+    rule, and one behind omp the strictest of all."""
+    model = (model or default_model(provider) or "").strip().lower()
+    if subscription_for(provider, model) == "glimmer":  # local and free
+        return False
+    base, _, suffix = model.partition(":")  # omp also takes the effort as `model:max`
+    asked = {effort, suffix}
+    tail = base.rsplit("/", 1)[-1]
+    slot = slot_for(provider, base)
+    if slot in SLOT_EFFORTS and tail in {
+        slot,
+        SLOTS[slot]["model"].lower(),
+        *(fb["model"].lower().rsplit("/", 1)[-1] for fb in FALLBACKS.get(slot, ())),
+    }:
+        return bool(asked & set(SLOT_EFFORTS[slot]))
+    known = CONFIRM_EFFORTS if provider != "omp" else {"": sum(CONFIRM_EFFORTS.values(), ())}
+    return bool(asked & set(known.get(provider if provider != "omp" else "", ())))
 
 
 def slot_for(

@@ -457,7 +457,7 @@ def run(
             attempt.code = prev_code
             break
         active_provider, active_model = next_provider, next_model
-        paid = next_sub.lower() in panel.OVERFLOW["confirm_spend"]
+        paid = panel.costs_money(next_sub)
         cost = "; costs money" if paid else ""
         rerouted = f"{old_sub} -> {next_sub} ({next_model}; handoff: {writer_used}{cost})"
         transfers.append(

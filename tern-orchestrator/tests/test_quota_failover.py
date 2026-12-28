@@ -159,7 +159,8 @@ def test_helpers_leave_the_second_half_of_the_pass_to_the_owner(monkeypatch, use
     sub = handoff_writer.omp_subscriptions(["omp"], stencil_raw=usage(9_000_000_000_000))["stencil"]
     assert sub["available"] is free and sub["quota_exhausted"] is not free
     if used == 0.5:
-        assert "helpers stop at 50%" in sub["problem"]
+        assert "helpers stop at 50%" in sub["problem"] and "exhausted" not in sub["problem"]
+        assert sub["reason"] == "reserved"
     # A week that has already ended no longer counts.
     assert handoff_writer.omp_subscriptions(["omp"], stencil_raw=usage(1_000))["stencil"]["available"]
 
@@ -528,3 +529,111 @@ def test_spawn_does_not_move_a_job_when_the_probe_fails(monkeypatch):
     monkeypatch.setattr(server, "_describe", lambda p: {"available": False, "quota_exhausted": False, "reason": "probe_failed"})
     (is_err, body), = call(("delegate_spawn", {"provider": "codex", "prompt": "hi", "cwd": "C:/x"}))
     assert not is_err and started[0][0][0] == "codex" and not started[0][1]
+
+
+def test_a_pass_whose_week_is_unknown_is_left_alone_but_not_called_exhausted(monkeypatch):
+    monkeypatch.setattr(handoff_writer, "read_opencode_spend", lambda **kw: None)
+    raw = json.dumps({"reports": [{"provider": "stencil", "limits": [
+        {"window": {"id": "5h", "resetsAt": 9_000_000_000_000}, "amount": {"usedFraction": 0.1}}]}]})
+    sub = handoff_writer.omp_subscriptions(["omp"], stencil_raw=raw)["stencil"]
+    assert (sub["available"], sub["quota_exhausted"], sub["reason"]) == (False, False, "unknown")
+    assert "unknown" in sub["problem"] and "exhausted" not in sub["problem"]
+
+
+ROOMY = {"available": True, "quota_exhausted": False}
+SPENT = {"available": False, "quota_exhausted": True, "problem": "quota exhausted: 7d 100% used"}
+
+
+@pytest.fixture
+def launcher(monkeypatch):
+    """`delegate_spawn` with made-up quota and nothing behind it. Returns (ask, started, states)."""
+    started, states = [], {}
+    monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
+    monkeypatch.setattr(jobs, "spawn", lambda *a, **kw: started.append(a) or "x-123456")
+    monkeypatch.setattr(server, "_started", lambda jid, compact: {"delegate_id": jid, "status": "starting"})
+
+    def describe(p):
+        if p.name != "omp":
+            return states.get(p.name, ROOMY)
+        subs = {name: states.get(name, ROOMY) for name in ("stencil", "opencode")}
+        return {"available": True, "quota_exhausted": False, "subscriptions": subs}
+
+    monkeypatch.setattr(server, "_describe", describe)
+
+    def ask(provider, model, effort, **flags):
+        (refused, body), = call(("delegate_spawn", {
+            "provider": provider, "model": model, "effort": effort, "prompt": "hi", "cwd": "C:/x", **flags}))
+        return refused, str(body)
+
+    return ask, started, states
+
+
+HOMES = [
+    (sid, provider, model)
+    for sid, slot in panel.SLOTS.items()
+    for provider, model in ((slot["provider"], slot["model"]), *((f["provider"], f["model"]) for f in panel.FALLBACKS[sid]))
+]
+
+
+@pytest.mark.parametrize("sid, provider, model", HOMES)
+def test_an_effort_needs_the_same_approval_directly_and_wrapped(launcher, sid, provider, model):
+    ask, started, _ = launcher
+    paid = {"confirm_spend": True}  # so that only the effort decides
+    assert not ask(provider, model, "high", **paid)[0]
+    gated = sid in ("astra", "opus", "sonnet")
+    for effort in ("xhigh", "max"):
+        refused, said = ask(provider, model, effort, **paid)
+        assert refused is gated, (model, effort, said)
+        assert not gated or "confirm_effort=true" in said
+        assert not ask(provider, model, effort, confirm_effort=True, **paid)[0]
+
+
+@pytest.mark.parametrize("model", ["stencil/anthropic/claude-opus-9", "stencil/anthropic/claude-opus-5-6:max", "opus"])
+def test_an_omp_model_nobody_listed_is_gated_like_the_strictest(launcher, model):
+    ask, started, _ = launcher
+    effort = "medium" if model.endswith(":max") else "max"
+    assert ask("omp", model, effort)[0] and not started
+    assert not ask("omp", model, effort, confirm_effort=True)[0]
+    assert not ask("omp", "llama.cpp/muse-glimmer-30b", "xhigh")[0]  # local and free
+
+
+def test_a_reroute_does_not_lose_either_approval(launcher):
+    ask, started, states = launcher
+    states.update(claude=SPENT, stencil=SPENT)
+    assert "confirm_effort" in ask("claude", "claude-opus-5-6", "max", confirm_spend=True)[1]
+    assert "confirm_spend" in ask("claude", "claude-opus-5-6", "max", confirm_effort=True)[1]
+    assert not started
+    assert not ask("claude", "claude-opus-5-6", "max", confirm_effort=True, confirm_spend=True)[0]
+    assert started[0][0] == "omp" and started[0][3] == "opencode-zen/claude-opus-5-6"
+
+
+def test_what_the_planner_calls_ready_the_launcher_starts(launcher, monkeypatch):
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
+    from open_centaur import routing
+
+    ask, started, states = launcher
+    subs = ("claude", "codex", "agy", "stencil", "opencode")
+    seen = set()
+    for mask in range(2 ** len(subs)):
+        out = {name for bit, name in enumerate(subs) if mask >> bit & 1}
+        states.clear()
+        states.update({name: SPENT for name in out})
+        reading = {name: {"available": name not in out, "problem": "out" if name in out else None,
+                          "session_used": 1.0, "week_used": 1.0} for name in subs}
+        for task, effort, slices in (("build", None, 1), ("build", None, 3), ("complex", "max", 1), ("plan", "xhigh", 1), ("scan", None, 2)):
+            res = routing.resolve_route(task, quota=reading, requested_effort=effort, slices=slices)
+            seen.add(res["status"])
+            if res["status"] == "blocked":
+                # Gemini alone has no `max`, so it can't take that one.
+                assert out >= set(subs) - ({"agy"} if effort == "max" else set())
+                continue
+            for row in [*res.get("slices", [res]), *res.get("queued", [])]:
+                args = (row["provider"], row["model"], row["effort"])
+                needs = row.get("needs", [])
+                assert (row["status"] == "ok") is (not needs)
+                refused, said = ask(*args, **{flag: True for flag in needs})
+                assert not refused, (sorted(out), row, said)
+                for flag in needs:  # and each flag it names is really required
+                    refused, said = ask(*args, **{f: True for f in needs if f != flag})
+                    assert refused and flag in said
+    assert seen == {"ok", "confirm", "blocked"}

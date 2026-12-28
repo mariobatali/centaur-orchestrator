@@ -533,7 +533,7 @@ do
 	local cx = {
 		session = { pane = function(_, id) return { title = "Pane " .. id } end },
 		agents = { transcript = function(_, id, opts)
-			assert(id == 42 and opts.last == 200)
+			assert(id == 42 and opts.last == 40)
 			return {
 				{ role = "user", text = "ok" },
 				{ role = "owner", text = "  First request\nfor this pane  " },
@@ -1435,6 +1435,55 @@ do
 			h.agents[1].state = "exited"
 			h.tick()
 			check("6 exited: file gone", schedule.routes["1"] == nil and h.files[path] == nil)
+		end },
+		{ "7 route builds hints before pausing or marking routing_panes", function()
+			stopped()
+			local saw_clean = false
+			local huge = string.rep("x", 20000)
+			h.messages = {
+				{ role = "user", text = "first user request with plenty of text " .. huge },
+				{ role = "assistant", text = "middle assistant answer " .. huge },
+				{ role = "user", text = "latest user request about pulsar boss tests " .. huge },
+				{ role = "assistant", text = "latest assistant reply with details " .. huge },
+				{ role = "assistant", text = CLAUDE_5H },
+			}
+			h.on_transcript = function(_, opts)
+				saw_clean = opts.last == 40
+					and routing_panes["1"] == nil
+					and schedule.routes["1"] == nil
+					and schedule.items["1"] ~= nil
+			end
+			route({ ok = true })
+			check("7 hints ran before state mutation", saw_clean and routing_panes["1"] ~= nil and schedule.routes["1"] ~= nil)
+			local hints_path = nil
+			for p in h.files do
+				if string.find(p, "route-hints-1-", 1, true) then hints_path = p end
+			end
+			local hints = hints_path and h.files[hints_path]
+			check("7 hints extracted first/latest/answer", type(hints) == "table" and #hints == 3
+				and string.find(hints[1], "^first user request") ~= nil
+				and string.find(hints[2], "^latest user request") ~= nil
+				and string.find(hints[3], "^latest assistant reply") ~= nil)
+		end },
+		{ "8 routing_panes is set only after process spawn succeeds", function()
+			stopped()
+			local run = tern.process.run
+			local saw_unset = false
+			tern.process.run = function(argv, opts, cb)
+				saw_unset = routing_panes["1"] == nil and schedule.routes["1"] ~= nil
+				return run(argv, opts, cb)
+			end
+			route({ ok = true })
+			tern.process.run = run
+			check("8 unset before spawn, set after async spawn", saw_unset and routing_panes["1"] ~= nil)
+			answer()
+			check("8 cleared on callback", routing_panes["1"] == nil)
+			-- Synchronous completion does not leave routing_panes set.
+			stopped()
+			h.defer_proc = false
+			h.route_reply = { ok = true }
+			ask("route")
+			check("8 sync callback never leaves routing_panes set", routing_panes["1"] == nil)
 		end },
 		{ "1 a later turn can be resumed", function()
 			stopped()

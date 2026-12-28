@@ -35,6 +35,7 @@ local function make_cx()
 			transcript = function(_, pane, opts)
 				check_alive()
 				h.last_count = opts.last
+				if h.on_transcript then h.on_transcript(pane, opts) end
 				return h.messages or {}
 			end,
 			list = function() check_alive(); if h.list_fails then error("busy") end return h.agents end,
@@ -134,7 +135,7 @@ function h.reload(schedule, load)
 	schedule.auto, schedule.items, schedule.handled, schedule.routes = false, {}, {}, {}
 	load()
 end
-function h.reset(now) h.now = now; h.files = {}; h.asked = {}; h.ran = {}; h.closed = {}; h.toasts = {}; h.pending_procs = {}; h.defer_proc = false; h.panes = {}; h.route_reply = nil; h.route_result = nil; h.agents = {} end
+function h.reset(now) h.now = now; h.files = {}; h.asked = {}; h.ran = {}; h.closed = {}; h.toasts = {}; h.pending_procs = {}; h.defer_proc = false; h.panes = {}; h.route_reply = nil; h.route_result = nil; h.agents = {}; h.messages = nil; h.on_transcript = nil end
 `;
 
 // December 2026 in this machine's time zone, from node rather than Luau.

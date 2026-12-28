@@ -1221,26 +1221,63 @@ local function rename_tabs(cx: any, id: string?)
 	publish(cx, true)
 end
 
-local function route_hints(cx: any, a: any): {string}
-	local messages = cx.agents:transcript(a.pane, { last = 200 })
-	local provider = provider_of(str(a.model), str(a.command))
-	local first, latest, answer
-	for _, m in messages do
-		local text = type(m) == "table" and str(m.text)
-		if not text or limits.is_limited(nil, text) or limits.is_stop(provider, text) then
-			continue
+local function utf8_head(s: string, n: number): string
+	if #s <= n then
+		return s
+	end
+	local cut = n
+	while cut > 0 do
+		local b = string.byte(s, cut + 1)
+		if not b or b < 0x80 or b >= 0xC0 then
+			break
 		end
-		local flat = string.gsub(text, "%s+", " "):match("^%s*(.-)%s*$") or ""
+		cut -= 1
+	end
+	return string.sub(s, 1, cut)
+end
+
+local function route_hints(cx: any, a: any): {string}
+	-- Bound transcript work well inside Tern's 50 ms timer-hook budget: slice each message before
+	-- regex/whitespace scanning and stop as soon as we have first user, latest user, and latest reply.
+	local messages = cx.agents:transcript(a.pane, { last = 40 })
+	local provider = provider_of(str(a.model), str(a.command))
+	local function hint_from(m: any): string?
+		local text = type(m) == "table" and str(m.text)
+		if not text then
+			return nil
+		end
+		local head = utf8_head(text, 1024)
+		if limits.is_limited(nil, head) or limits.is_stop(provider, head) then
+			return nil
+		end
+		local flat = string.gsub(head, "%s+", " "):match("^%s*(.-)%s*$") or ""
 		if (utf8.len(flat) or 0) < 16 then
-			continue
+			return nil
 		end
 		-- Keep a literal substring. Display ellipses would prevent a transcript match.
-		local hint = string.sub(flat, 1, (utf8.offset(flat, 121) or (#flat + 1)) - 1):gsub("%s+$", "")
-		if m.role == "user" or m.role == "owner" then
-			first = first or hint
-			latest = hint
-		elseif m.role == "assistant" or m.role == "agent" then
-			answer = hint
+		return string.sub(flat, 1, (utf8.offset(flat, 121) or (#flat + 1)) - 1):gsub("%s+$", "")
+	end
+	local first, latest, answer
+	for i = #messages, 1, -1 do
+		local m = messages[i]
+		local role = type(m) == "table" and m.role
+		if not latest and (role == "user" or role == "owner") then
+			latest = hint_from(m)
+		elseif not answer and (role == "assistant" or role == "agent") then
+			answer = hint_from(m)
+		end
+		if latest and answer then
+			break
+		end
+	end
+	for i = 1, #messages do
+		local m = messages[i]
+		local role = type(m) == "table" and m.role
+		if role == "user" or role == "owner" then
+			first = hint_from(m)
+			if first then
+				break
+			end
 		end
 	end
 	local hints = {}
@@ -1444,14 +1481,10 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 	route_seq += 1
 	local token = route_seq
 	local status_path = DATA .. "/op-route-" .. key .. "-" .. os.time() .. "-" .. token .. ".json"
-	routing_panes[key] = { target = target, token = token, status_file = status_path }
-	local r, saved = pause_for_route(key, a, target, status_path, live_tab_names(cx)[a.pane])
-	if not saved then
-		routing_panes[key] = nil
-		report(cx, id, "error", "Route not started" .. restore_alarm(key, r), "Couldn't save the pause to resume.json.")
-		return
-	end
-	publish(cx, true)
+	-- Prepare argv, tab name, and transcript hints BEFORE mutating routing_panes or schedule:
+	-- Tern aborts any timer hook that exceeds 50 ms mid-function, so mutating before heavy work
+	-- would strand routing_panes with no child process running.
+	local tab_name = live_tab_names(cx)[a.pane]
 	local argv = { tern_orch_exe(), "reroute", "--pane", key, "--to", target, "--status-file", status_path, "--json" }
 	local cwd, model, cmd = str(a.cwd), str(a.model), str(a.command)
 	if cwd then
@@ -1482,9 +1515,19 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 			pcall(tern.fs.remove, path)
 		end
 	end
+	local r, saved = pause_for_route(key, a, target, status_path, tab_name)
+	if not saved then
+		if hints_file then pcall(tern.fs.remove, hints_file) end
+		report(cx, id, "error", "Route not started" .. restore_alarm(key, r), "Couldn't save the pause to resume.json.")
+		return
+	end
 	-- Never close over tick()'s scoped WindowCx inside an async process callback: Tern destructs it
 	-- once the hook returns. Queue UI feedback + forced publish for the next tick(cx).
+	-- Set routing_panes only after tern.process.run returns ok (process is guaranteed spawned), so a
+	-- 50 ms timer-budget abort anywhere earlier can never strand routing_panes without a live process.
+	local finished = false
 	local ok, err = pcall(tern.process.run, argv, { cwd = REPO_ROOT, timeout_ms = ROUTE_TIMEOUT_MS }, function(res)
+		finished = true
 		if hints_file then pcall(tern.fs.remove, hints_file) end
 		if routing_panes[key] and routing_panes[key].token == token then
 			routing_panes[key] = nil
@@ -1534,7 +1577,12 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 			routing_panes[key] = nil
 		end
 		report(cx, id, "error", "Couldn't run tern-orch reroute" .. restore_alarm(key, r), one_line(tostring(err)))
+		return
 	end
+	if not finished then
+		routing_panes[key] = { target = target, token = token, status_file = status_path }
+	end
+	publish(cx, true)
 end
 
 local function clean_parked(cx: any, id: string?): (number, number)

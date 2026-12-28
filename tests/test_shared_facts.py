@@ -436,6 +436,9 @@ class SubscriptionFailoverTests(unittest.TestCase):
         paid = routing.resolve_route("debate", quota=dry)
         self.assertEqual((paid["status"], len(paid["delegates"]), paid["needs"]), ("confirm", 2, ["confirm_spend"]))
         self.assertIn("confirm_spend", route_text.format_cli_route(paid))
+        both = routing.resolve_route("debate", quota=dry, requested_effort="xhigh")
+        self.assertEqual(both["status"], "confirm")
+        self.assertIn("confirm_spend", both["reason"])
 
     def test_planner_and_launcher_read_the_same_approval_rules(self):
         data = routes.load_routes(REPO_ROOT)

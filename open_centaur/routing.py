@@ -194,6 +194,8 @@ def _explorers(
             continue
         if effort in set(spec.get("confirm_efforts") or ()):
             reason = "requires owner headroom confirmation"
+            if "confirm_spend" in approvals(data, sid, effort, binding[2]):
+                reason += f", and {binding[2]} costs the owner money (confirm_spend=true)"
             return _build_confirm(
                 task, sid, spec, effort, runtime, reason, include_provider=(runtime == "t3"), binding=binding
             )

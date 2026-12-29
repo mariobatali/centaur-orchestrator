@@ -58,7 +58,6 @@
 /* Tern pads each bar by a fixed 5px a side, which leaves a hairline at 90 days. */
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .band { padding: 0 1px !important; gap: 0 !important; justify-content: center; }
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .slot { flex: 1 1 100% !important; width: auto !important; max-width: 24px !important; }
-.sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .pc { margin: 0 10px; }
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .lg { display: none; }
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-dot-']::before,
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-part-']::before {

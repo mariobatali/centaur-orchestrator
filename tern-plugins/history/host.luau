@@ -422,9 +422,14 @@ local function chart(s: any, r: any, picked: { any }, metric: string, who: strin
 	if s.narrow then
 		return picture(s, s.range .. "-" .. who .. "-" .. metric .. (if even then "-share" else ""), "Usage over time. " .. (peak or ""), 1080, 480, stamp), peak
 	end
-	return role(node("chart", {
+	local plot = role(node("chart", {
 		kind = "bars", stacked = true, size = "lg", labels = labels, unit = if even then "%" elseif metric == "usd" then "$" else nil, max = if even then 100 else nil, series = series,
-	}), if who == "all" then "history-chart" else "history-chart-" .. who, "chart"), peak
+	}), if who == "all" then "history-chart" else "history-chart-" .. who, "chart")
+	plot.p.grow, plot.p.basis = 1, 0
+	local edge = { w = "1.4ch" } -- the first and last dates are wider than their bars
+	return node("row", { key = "plot" }, {
+		node("spacer", { key = "left", size = "none", min = edge, shrink = 0 }), plot, node("spacer", { key = "right", size = "none", min = edge, shrink = 0 }),
+	}), peak
 end
 
 -- The sections, then the page's headline and the line under it.
@@ -515,7 +520,7 @@ local function content(s: any, r: any, stamp: any?): ({ any }, string?, string?)
 
 	local split = parts[1] + parts[2] + parts[3] + parts[4]
 	if split > 0 then
-		local tokens, names, bar = { "muted", "dim", "accent", "strong" }, { "Input", "Cache read", "Cache write", "Output" }, {}
+		local tokens, names, bar = { "info", "warning", "muted", "success" }, { "Input", "Cache read", "Cache write", "Output" }, {}
 		for i, v in parts do
 			table.insert(bar, { value = v / split, token = tokens[i], label = names[i] })
 		end

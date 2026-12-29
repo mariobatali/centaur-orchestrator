@@ -400,13 +400,14 @@ local function bands(series: { any }, count: number, top: number): any
 	local areas, below = {}, {}
 	for i = 1, count do below[i] = 0 end
 	for _, x in series do
-		for i = 1, count do below[i] += x.values[i] end
-		local points = {}
+		for i = 1, count do below[i] += (x.exact or x.values)[i] end
+		local points: { any } = {}
 		for k = 0, per * count do
 			local at = k / per + 0.5 -- the middle of bar 1 is at 1
 			local i = math.clamp(math.floor(at), 1, count)
 			local t = math.clamp((at - i - BAR / 2) / (1 - BAR), 0, 1)
-			points[k + 1] = below[i] + ((below[i + 1] or below[i]) - below[i]) * t * t * (3 - 2 * t)
+			-- Nothing to join before the first bar or after the last: a point without a value is a gap.
+			points[k + 1] = if at < 1 or at > count then {} else below[i] + ((below[i + 1] or below[i]) - below[i]) * t * t * (3 - 2 * t)
 		end
 		table.insert(areas, 1, { label = x.label, values = points })
 	end
@@ -446,6 +447,10 @@ local function chart(s: any, r: any, picked: { any }, metric: string, who: strin
 		for i in r.bars do
 			sum = 0
 			for _, x in series do sum += x.values[i] end
+			for _, x in series do
+				x.exact = x.exact or {} -- the bars' tooltips want one decimal, the bands have to add up
+				x.exact[i] = if sum > 0 then 100 * x.values[i] / sum else 0
+			end
 			for _, x in series do x.values[i] = if sum > 0 then math.floor(1000 * x.values[i] / sum + 0.5) / 10 else 0 end
 		end
 	end

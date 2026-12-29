@@ -5,7 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 from open_centaur import quota as quota_mod
-from open_centaur.routes import PREPAID, SUPPORTED_RUNTIMES, approvals, load_routes, overflow, parse_ref, validate_routes
+from open_centaur.routes import (
+    PREPAID,
+    SUPPORTED_RUNTIMES,
+    approvals,
+    load_routes,
+    overflow,
+    parse_ref,
+    subscription_for,
+    validate_routes,
+)
 
 Efforts = dict[str, set[str] | list[str] | tuple[str, ...]] | None
 
@@ -57,17 +66,21 @@ def _pick_binding(
     if _slot_excluded(sid, spec, runtime, unavailable):
         return None
     primary_provider, primary_model, _ = _slot_binding(sid, spec, runtime)
-    primary_keys = {str(spec["provider"]).lower(), primary_provider.lower()}
-    if not (primary_keys & unavailable):
+    primary_sub = subscription_for(primary_provider, primary_model)
+    primary_keys = {str(spec["provider"]).lower(), primary_provider.lower(), primary_sub}
+    if not (primary_keys & unavailable) and primary_sub not in skip:
         return primary_provider, primary_model, None, None
     if runtime == "tern" and known_subscriptions:
         for fb in spec.get("fallbacks") or ():
             fb_prov = str(fb["provider"])
             fb_sub = str(fb["subscription"])
             fb_model = str(fb["model"])
-            if fb_sub.lower() not in known_subscriptions or fb_sub.lower() in skip:
+            implied_sub = subscription_for(fb_prov, fb_model)
+            if fb_sub.lower() not in known_subscriptions or implied_sub not in known_subscriptions:
                 continue
-            if {fb_prov.lower(), fb_sub.lower(), fb_model.lower()} & unavailable:
+            if fb_sub.lower() in skip or implied_sub in skip:
+                continue
+            if {fb_prov.lower(), fb_sub.lower(), implied_sub, fb_model.lower()} & unavailable:
                 continue
             if fb_prov in wrappers and effort not in wrappers[fb_prov]["efforts"]:
                 continue

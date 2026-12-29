@@ -185,8 +185,11 @@ def _live_subject(chat: str, here: bool, source_pane: int | None) -> str | None:
 
 def _called_from(chat: str, note: str) -> bool:
     """Whether this very call is saved in that chat, so the tab it runs in is the one being moved."""
-    words = _plain_words(note)
-    return bool(words) and any(c["id"] == chat for c in _listed("--days", "2", "--calling", "chat_handoff", words))
+    caller = jobs.caller_chat_id(jobs._origin_pane())
+    if caller:
+        return caller == chat.lower()
+    needle = _plain_words(note) or chat
+    return any(c["id"] == chat for c in _listed("--days", "2", "--calling", "chat_handoff", needle))
 
 
 def _norm_folder(path: str) -> str:
@@ -463,7 +466,7 @@ def find_chat_for_pane(
                     "— pass --chat <id> to route the right one"
                 )
             pool = both
-        pool = splits.newest(pool)
+        pool = splits.newest(pool, ("Gemini",))
         if len(pool) > 1 and nearby:
             pool = _intersect_chats(pool, nearby) or pool
     else:
@@ -481,7 +484,7 @@ def find_chat_for_pane(
             positive = title_hits
 
         if positive is not None:
-            positive = splits.newest(positive)
+            positive = splits.newest(positive, ("Gemini",))
             pool = _intersect_chats(positive, nearby) if nearby else positive
             if not pool:
                 pool = positive
@@ -518,13 +521,20 @@ def first_of(chat: dict[str, Any]) -> str:
 
 
 def _same_line(one: str, other: str) -> bool:
-    """Whether these are one chat that an app went on with in a second file."""
+    """Whether these are one chat that an app went on with in a second file.
+
+    Only Gemini splits are linear continuations where one conversation stops where the next begins.
+    Claude forks can continue independently side by side, so only the same chat id counts as duplicate.
+    """
     if one == other:
         return True
-    chats = _listed("--days", ALL_DAYS, "--app", one.split("-", 1)[0])
+    app_prefix = one.split("-", 1)[0].lower()
+    if app_prefix != "gemini" or other.split("-", 1)[0].lower() != "gemini":
+        return False
+    chats = _listed("--days", ALL_DAYS, "--app", app_prefix)
     splits = _Splits(chats)
     return any(
-        {one, other} <= {c["id"] for c in splits.below([start])}
+        {one, other} <= {c["id"] for c in splits.moved_on([start])}
         for start in chats if start["id"] in (one, other)
     )
 
@@ -536,8 +546,8 @@ def _recent_moved_conflict(chat_id: str, source_pane: int | None, asked: float |
     for path in (jobs.state_home() / "moved").glob("*.json"):
         doc = jobs.read_record(path)
         moved = str(doc.get("chat"))
-        landed = doc.get("at") if isinstance(doc.get("at"), (int, float)) else 0
-        if (doc.get("pane") == source_pane and (asked is None or landed < int(asked))) or moved.split("-", 1)[0] != chat_id.split("-", 1)[0]:
+        landed = jobs.move_time(doc)[0]
+        if (doc.get("pane") == source_pane and (asked is None or landed < asked)) or moved.split("-", 1)[0] != chat_id.split("-", 1)[0]:
             continue
         at, dest = doc.get("at"), doc.get("to")
         if not isinstance(at, (int, float)) or not 0 <= now - at <= MOVE_DUP_WINDOW_S:
@@ -572,7 +582,16 @@ def _leave_a_card(chat: str, block: int, *, pane_override: int | None = None) ->
     kept = jobs.state_home() / "moved"
     try:
         kept.mkdir(parents=True, exist_ok=True)
-        jobs.write_json(kept / f"{pane}.json", {"pane": pane, "to": block, "chat": chat, "at": int(time.time())})
+        now = time.time()
+        max_seq = 0
+        for existing in kept.glob("*.json"):
+            seq = jobs.read_record(existing).get("seq")
+            if isinstance(seq, int) and not isinstance(seq, bool) and seq > max_seq:
+                max_seq = seq
+        jobs.write_json(
+            kept / f"{pane}.json",
+            {"pane": pane, "to": block, "chat": chat, "at": int(now), "at_exact": now, "seq": max_seq + 1},
+        )
     except OSError:
         return False  # it stays a tab
     return True
@@ -650,6 +669,10 @@ def start(
         note, note_writer = handoff_writer.write_handoff(
             record, slot=to, cwd=str(where), skip_subscriptions=skip, on_status=writer_status
         )
+    target_provider = provider or panel.SLOTS[to]["provider"]
+    target_model = model or panel.SLOTS[to]["model"]
+    # Recheck fresh settings after note generation so a mid-handoff toggle aborts before writing or launching.
+    providers.refuse_if_off(target_provider, target_model)
     # Each cleaned by itself: a note that ends in half a key must not take the owner's message with it.
     note, message = (_centaur("clean", given=text) if text.strip() else "" for text in (note, message))
     text = [INTRO.format(model=old["model"], app=old["app"], chat=old["id"], then=CARRY_ON if message.strip() else CATCH_UP)]
@@ -663,7 +686,11 @@ def start(
         file.write("\n".join(text))
     # One plain line: Tern gives it to a shell, and `centaur chat` finds the chat before this one by it.
     opening = f"Take over chat {old['id']} as the lead: read {path.as_posix()} first, it says what to do. This tab already has its name, so do not rename it."
-    target_model = model or panel.SLOTS[to]["model"]
+    try:
+        providers.refuse_if_off(target_provider, target_model)
+    except DelegateError:
+        path.unlink(missing_ok=True)
+        raise
     if on_status is not None:
         on_status("launch", f"Starting {target_label} ({target_model})…")
     block = tern.new_tab(where, command(to, effort, opening, provider=provider, model=target_model))

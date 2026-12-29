@@ -662,6 +662,56 @@ class SplitTests(Home):
         self.child(column="aaaa-11111111", table="aaaa-11111111")
         self.assertEqual(self.parents()["gemini-22222222"], "")
 
+    def test_saved_parent_ref_blocks_unrelated_gemini_parent(self):
+        opening = "Continue the project"
+        self.gemini("aaaa-11111111", last=6, says=[opening], answered=True)
+        self.gemini("cccc-33333333", last=4, says=[opening, "unrelated C instruction"], answered=False)
+        self.child("bbbb-22222222", first=4, last=6, began=60.0, preview=opening, column="aaaa-11111111", table="aaaa-11111111")
+        self.assertEqual(self.parents()["gemini-22222222"], "")
+        listed = self.find().chats
+        text = chats.handoff(chats.pick(listed, "gemini-22222222"), listed, now=NOW)
+        self.assertNotIn("unrelated C instruction", text)
+        # Column-only and table-only contradictions also block C.
+        for kw in ({"column": "aaaa-11111111"}, {"table": "aaaa-11111111"}, {"column": "aaaa-11111111", "table": "dddd-44444444"}):
+            with self.subTest(**kw):
+                for kept in (self.home / ".gemini").glob("*/conversation_summaries.db"):
+                    kept.unlink()
+                self.gemini("aaaa-11111111", last=6, says=[opening], answered=True)
+                self.gemini("cccc-33333333", last=4, says=[opening, "unrelated C instruction"], answered=False)
+                self.child("bbbb-22222222", first=4, last=6, began=60.0, preview=opening, **kw)
+                self.assertEqual(self.parents()["gemini-22222222"], "")
+
+    def test_old_out_of_window_gemini_logs_are_not_read_for_split_lookup(self):
+        self.parent("aaaa-11111111", last=4)
+        self.child("bbbb-22222222", first=4, last=6, began=60.0)
+        root = self.home / ".gemini" / "antigravity-cli"
+        with contextlib.closing(sqlite3.connect(root / "conversation_summaries.db")) as conn, conn:
+            for i in range(1200):
+                old_at = self.at - (40 * 86400) - i * 10
+                key = f"old-{i:08d}"
+                log = root / "brain" / key / ".system_generated" / "logs" / "transcript_full.jsonl"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("{}\n", encoding="utf-8")
+                conn.execute(
+                    "insert into conversation_summaries values (?,?,?,?,?,0,?)",
+                    (key, "old", self.OPENING, iso(old_at), json.dumps([self.work.as_uri()]), ""),
+                )
+        read_keys = []
+        real_last = chats._last_entry
+
+        def tracked_last(path):
+            read_keys.append(path.parents[2].name)
+            return real_last(path)
+
+        with patch.object(chats, "_last_entry", tracked_last):
+            t0 = time.perf_counter()
+            found = self.find(days=30)
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+        by_id = {c.id: c.parent for c in found.chats}
+        self.assertEqual(by_id["gemini-22222222"], "aaaa-11111111")
+        self.assertFalse(any(k.startswith("old-") for k in read_keys), f"read old logs: {read_keys[:5]}")
+        self.assertLess(elapsed_ms, 1000)
+
     def test_a_message_sent_many_times_is_looked_up_once_each(self):
         self.gemini("aaaa-11111111", last=4, says=[self.OPENING, "x", "wording 0"], answered=False)
         keys = [f"r{n:02}-000000{n:02}" for n in range(1, 13)]

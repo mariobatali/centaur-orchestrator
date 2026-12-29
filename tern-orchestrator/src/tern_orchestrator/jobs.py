@@ -341,18 +341,84 @@ def lead_pane() -> int | None:
 _CHAT = uuid.uuid4().hex  # each chat runs its own MCP server
 
 
-def moved_to(pane: int | None) -> int | None:
-    """The tab that leads this pane's chat now, if the chat was moved there and that tab is still open."""
+def _short_chat_id(prefix: str, raw: str) -> str | None:
+    text = raw.strip().lower()
+    if not text:
+        return None
+    if text.startswith(f"{prefix}-") and len(text.removeprefix(f"{prefix}-")) == 8:
+        return text
+    compact = re.sub(r"[^a-z0-9]", "", text)
+    return f"{prefix}-{compact[-8:]}" if len(compact) >= 8 else None
+
+
+def caller_chat_id(pane: int | None = None) -> str | None:
+    """The saved chat id of the session making this call, when the app exposes it."""
+    if raw := os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        if cid := _short_chat_id("claude", raw):
+            return cid
+    if raw := os.environ.get("CODEX_THREAD_ID"):
+        if cid := _short_chat_id("codex", raw):
+            return cid
+    if pane is not None:
+        try:
+            saved = tern.omp_chats().get(pane)
+        except DelegateError:
+            saved = None
+        if saved is not None:
+            return _short_chat_id("omp", saved.stem)
+    return None
+
+
+def move_time(rec: dict[str, Any]) -> tuple[float, int]:
+    """Comparable timestamp for a moved-chat record: `(float_seconds, seq)`."""
+    exact = rec.get("at_exact")
+    at = rec.get("at")
+    ts = float(exact) if isinstance(exact, (int, float)) and not isinstance(exact, bool) else (
+        float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
+    )
+    seq = rec.get("seq")
+    return (ts, seq if isinstance(seq, int) and not isinstance(seq, bool) else 0)
+
+
+def _same_chat_id(moved_chat: Any, current_chat: str | None) -> bool:
+    """Whether a move record applies to `current_chat`. Unknown identity stays conservative."""
+    if not current_chat or not isinstance(moved_chat, str) or not moved_chat.strip():
+        return True
+    return moved_chat.strip().lower() == current_chat.strip().lower()
+
+
+def moved_to(pane: int | None, *, chat: str | None = None) -> int | None:
+    """The tab that leads this pane's chat now, if the chat was moved there and that tab is still open.
+
+    Follows only moves at or after the previous hop so `A -> B -> A` leaves `A` as the lead and marks
+    `B` as moved away. When `chat` is known, a move recorded for a different chat id is ignored.
+    """
+    if pane is None:
+        return None
+    first = read_record(state_home() / "moved" / f"{pane}.json")
+    to = first.get("to")
+    if not isinstance(to, int) or to == pane:
+        return None
+    if not _same_chat_id(first.get("chat"), chat):
+        return None
+    prev_time = move_time(first)
     seen, at = {pane}, pane
-    while at is not None:
-        to = read_record(state_home() / "moved" / f"{at}.json").get("to")
+    while True:
+        rec = first if at == pane else read_record(state_home() / "moved" / f"{at}.json")
+        to = rec.get("to")
+        if not isinstance(to, int):
+            break
+        cur_time = move_time(rec)
+        if cur_time < prev_time:
+            break  # an older move from before this chat arrived here
         if to == pane:
-            return None  # it came back
-        if not isinstance(to, int) or to in seen:
+            return None  # it came back at or after leaving
+        if to in seen:
             break
         seen.add(to)
+        prev_time = cur_time
         at = to
-    if at is None or at == pane:
+    if at == pane:
         return None
     info = tern.pane_info(at)
     return at if info and info.get("alive", True) else None

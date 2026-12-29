@@ -331,9 +331,11 @@ def test_words_from_both_sides_of_a_gemini_split_are_one_chat(split, pair):
 
 def test_a_claude_parent_that_went_on_is_not_its_copy(split):
     by = split("Claude", b="a")
-    assert handover.find_chat_for_pane(1, hints=[EARLY]) == by["b"]  # said in both: the newest
     by["a"]["text"] += LATE  # after the copy was made, so on this screen is the parent
+    with pytest.raises(DelegateError, match="ambiguous: 2"):
+        handover.find_chat_for_pane(1, hints=[EARLY])  # shared opening cannot pick between independent branches
     assert handover.find_chat_for_pane(1, hints=[LATE]) == by["a"]
+    assert handover.find_chat_for_pane(1, hints=[only("b")]) == by["b"]
     with pytest.raises(DelegateError, match="conflicting transcript hints"):
         by["b"]["text"] += "a line of its own, after the split"
         handover.find_chat_for_pane(1, hints=[LATE, "a line of its own, after the split"])
@@ -453,6 +455,62 @@ def test_a_parent_and_its_child_are_moved_once(split, pair):
     assert handover._recent_moved_conflict("gemini-a", 2) is None
     assert handover._leave_a_card("gemini-a", 9, pane_override=2)
     assert handover._recent_moved_conflict("gemini-c", 1)["to"] == 9
+
+
+def test_independent_claude_branches_route_independently(split, pair, monkeypatch):
+    by = split("Claude", b="a")
+    by["a"]["text"] += " unique parent line"
+    by["b"]["text"] += " unique child line"
+    pair.panes[7] = {"pane": 7, "alive": True}
+    monkeypatch.setattr(handover.handoff_writer, "write_handoff", lambda *a, **kw: ("note", "test"))
+    moved_b = cli._reroute_chat_pane(1, "codex", hints=["unique child line"])["moved"]
+    moved_a = cli._reroute_chat_pane(2, "codex", hints=["unique parent line"])["moved"]
+    assert {moved_a, moved_b} == {by["a"]["id"], by["b"]["id"]}
+    assert len(pair.tabs) == 2
+    with pytest.raises(DelegateError, match="just routed"):
+        cli._reroute_chat_pane(2, "codex", hints=["unique child line"])
+
+
+def test_overlapping_clicks_delayed_in_lookup_open_one_tab(split, pair, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    by = split("Gemini", b="a")
+    pair.panes[7] = {"pane": 7, "alive": True}
+    first_entered = Event()
+    second_done = Event()
+    calls = 0
+
+    def slow_lookup(pane, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            first_entered.set()
+            assert second_done.wait(timeout=5)
+            time.sleep(1.1)
+        return by["b"]
+
+    monkeypatch.setattr(handover, "find_chat_for_pane", slow_lookup)
+    monkeypatch.setattr(handover.handoff_writer, "write_handoff", lambda *a, **kw: ("note", "test"))
+
+    def click(is_first):
+        if not is_first:
+            assert first_entered.wait(timeout=5)
+        try:
+            return cli._reroute_chat_pane(1, "claude")["moved"]
+        except DelegateError as exc:
+            assert "just routed" in str(exc)
+            return None
+        finally:
+            if not is_first:
+                second_done.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(click, True)
+        f2 = pool.submit(click, False)
+        results = [f1.result(), f2.result()]
+    assert results == [None, by["b"]["id"]]
+    assert len(pair.tabs) == 1
 
 
 def test_exited_destination_pane_does_not_block_reroute(pair):

@@ -52,6 +52,8 @@ def test_its_key_stays_out_of_every_worker():
 def desk(monkeypatch, tmp_path):
     """The real tools, with made-up quotas and no real tab or job."""
     monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
     monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("TERN_ORCH_HANDOFFS", str(tmp_path / "handoffs"))
     monkeypatch.setenv("TERN_PANE", "10")
@@ -133,10 +135,53 @@ def test_a_setting_that_names_it_as_another_writer_does_not_run_it(monkeypatch):
     assert handoff_writer._run_omp_writer(["omp"], "OpEnCoDe-Go/claude-opus-5-6:high", "high", "p", ".") is None
 
 
-@pytest.mark.parametrize("model", [["--model", ZEN], ["--model"], []])
+@pytest.mark.parametrize("model", [
+    ["--model", ZEN],
+    ["--model"],
+    [],
+    ["--model", "stencil/a", "--model", "OpenCode-Go/opus:high"],
+    ["--model=stencil/a", "-m", "OpenCode-Go/opus:high"],
+    ["-mOpenCode-Go/opus:high"],
+    ["--model", "stencil/a", "--model"],
+])
 def test_a_command_saved_before_it_was_off_is_not_run(model):
     with pytest.raises(DelegateError, match="switched off"):
         worker._validate_argv("omp", [*providers.find_exe(providers.get("claude")), "-p", *model])
+
+
+def test_conflicting_enabled_model_flags_are_rejected(monkeypatch, tmp_path):
+    file = tmp_path / "routes.toml"
+    monkeypatch.setenv("CENTAUR_ROUTES", str(file))
+    monkeypatch.setitem(panel.OVERFLOW, "off", ())
+    file.write_text("[overflow]\noff = []\n", encoding="utf-8")
+    exe = providers.find_exe(providers.get("claude"))
+    monkeypatch.setattr(providers, "find_exe", lambda p: exe)
+    with pytest.raises(DelegateError, match="conflicting model flags"):
+        worker._validate_argv("omp", [*exe, "-p", "--model", "stencil/a", "--model", "stencil/b"])
+    worker._validate_argv("omp", [*exe, "-p", "--model", "stencil/a", "-m", "stencil/a"])
+
+
+def test_switching_off_during_handoff_aborts_before_launch(monkeypatch, tmp_path):
+    file = tmp_path / "routes.toml"
+    monkeypatch.setenv("CENTAUR_ROUTES", str(file))
+    monkeypatch.setitem(panel.OVERFLOW, "off", ())
+    monkeypatch.setenv("TERN_ORCH_HANDOFFS", str(tmp_path / "handoffs"))
+    monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
+    monkeypatch.setattr(panel, "SLOTS", {"opus": {"provider": "claude", "model": "claude-opus-5-6"}})
+    monkeypatch.setattr(handover, "_centaur", lambda *a, **kw: json.dumps([
+        {"id": "claude-1", "app": "Claude", "title": "t", "model": "m", "folder": str(tmp_path), "at": 1, "mine": True}
+    ]) if a[0] == "chats" else "record")
+    monkeypatch.setattr(tern, "new_tab", lambda *a: pytest.fail("launched OpenCode after toggle"))
+    file.write_text("[overflow]\noff = []\n", encoding="utf-8")
+
+    def toggle_during_note(*a, **kw):
+        file.write_text('[overflow]\noff = ["opencode"]\n', encoding="utf-8")
+        return "note", "test"
+
+    monkeypatch.setattr(handoff_writer, "write_handoff", toggle_during_note)
+    with pytest.raises(DelegateError, match="switched off"):
+        handover.start("opus", chat="claude-1", provider="omp", model=ZEN, auto_note=True)
+    assert not list((tmp_path / "handoffs").glob("handoff-*.md"))
 
 
 def test_switching_it_off_counts_at_once(monkeypatch, tmp_path):
@@ -224,3 +269,73 @@ def test_a_chat_that_leads_is_left_alone(desk, monkeypatch):
 def test_outside_tern_nothing_counts_as_moved(desk, monkeypatch):
     monkeypatch.delenv("TERN_PANE")
     assert not spawn()[0]
+
+
+def test_moved_protection_tracks_chat_identity_and_direction(desk, monkeypatch):
+    started, _, _, open_tabs = desk
+    open_tabs.update({10, 20})
+    assert handover._leave_a_card("claude-11111111", 20, pane_override=10)
+    # Different session reused in pane 10 is allowed.
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "00000000-0000-0000-0000-000022222222")
+    assert not spawn()[0] and len(started) == 1
+    # Same moved session in pane 10 is still refused.
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "00000000-0000-0000-0000-000011111111")
+    assert spawn()[0]
+    # Round-trip 10 -> 20 -> 10 across providers (new chat id in pane 20): pane 10 leads again, pane 20 is refused.
+    assert handover._leave_a_card("codex-99999999", 10, pane_override=20)
+    assert not spawn()[0] and len(started) == 2
+    monkeypatch.setenv("TERN_PANE", "20")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    monkeypatch.setenv("CODEX_THREAD_ID", "00000000-0000-0000-0000-000099999999")
+    failed, said = spawn()
+    assert failed and "leads the work now" in said
+    # Multi-hop cross-provider chain 10 -> 20 -> 30 with closed middle pane 20 still blocks pane 10.
+    open_tabs.discard(20)
+    open_tabs.add(30)
+    assert handover._leave_a_card("codex-99999999", 30, pane_override=20)
+    monkeypatch.delenv("CODEX_THREAD_ID", raising=False)
+    monkeypatch.setenv("TERN_PANE", "10")
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "00000000-0000-0000-0000-000011111111")
+    failed, said = spawn()
+    assert failed and "leads the work now" in said
+
+
+def test_explicit_handoff_with_empty_note_still_protects_old_chat(desk, monkeypatch, tmp_path):
+    started, _, _, open_tabs = desk
+    open_tabs.add(20)
+    monkeypatch.setenv("TERN_PANE", "10")
+    monkeypatch.setattr(panel, "SLOTS", {"opus": {"provider": "claude", "model": "claude-opus-5-6"}})
+    monkeypatch.setattr(handover, "_centaur", lambda *a, **kw: json.dumps([
+        {"id": "claude-11111111", "app": "Claude", "title": "t", "model": "m", "folder": str(tmp_path), "at": 1, "mine": True},
+        {"id": "claude-22222222", "app": "Claude", "title": "t2", "model": "m", "folder": str(tmp_path), "at": 1, "mine": False},
+    ]) if a[0] == "chats" else "record")
+    monkeypatch.setattr(tern, "new_tab", lambda *a: 20)
+    monkeypatch.setattr(tern, "rename", lambda *a: None)
+    monkeypatch.setattr(tern, "tab_name", lambda *a: None)
+    # Case 1: session id matches caller.
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "00000000-0000-0000-0000-000011111111")
+    (failed, out), = call(("chat_handoff", {"to": "opus", "chat": "claude-11111111", "note": ""}))
+    assert not failed and out["this_tab"] != "stays open"
+    failed, said = spawn()
+    assert failed and "leads the work now" in said and not started
+    # Counterfactual: moving a different chat leaves pane 10 unblocked.
+    (jobs.state_home() / "moved" / "10.json").unlink()
+    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "00000000-0000-0000-0000-000022222222")
+    (failed, out), = call(("chat_handoff", {"to": "opus", "chat": "claude-11111111", "note": ""}))
+    assert not failed and out["this_tab"] == "stays open"
+    assert not spawn()[0] and len(started) == 1
+    # Case 2: no env var, resolved via --calling chat_handoff <chat>.
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+    asked = []
+    def centaur_calling(*a, **kw):
+        asked.append(a)
+        if a[0] == "chats":
+            return json.dumps([
+                {"id": "claude-11111111", "app": "Claude", "title": "t", "model": "m", "folder": str(tmp_path), "at": 1, "mine": True}
+            ])
+        return "record"
+    monkeypatch.setattr(handover, "_centaur", centaur_calling)
+    (failed, out), = call(("chat_handoff", {"to": "opus", "chat": "claude-11111111", "note": ""}))
+    assert not failed and out["this_tab"] != "stays open"
+    assert any("--calling" in call_args and "claude-11111111" in call_args for call_args in asked)
+    assert spawn()[0]

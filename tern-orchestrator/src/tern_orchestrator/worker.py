@@ -151,12 +151,40 @@ def _kill_on_close_job(proc: subprocess.Popen) -> ctypes.c_void_p | None:
     return None
 
 
+def _omp_models(argv: list[str]) -> list[str]:
+    models: list[str] = []
+    i = 0
+    while i < len(argv):
+        arg = argv[i]
+        if arg in ("--model", "-m"):
+            if i + 1 >= len(argv):
+                models.append("")
+                break
+            models.append(argv[i + 1])
+            i += 2
+            continue
+        if arg.startswith("--model="):
+            models.append(arg.split("=", 1)[1])
+        elif arg.startswith("-m="):
+            models.append(arg.split("=", 1)[1])
+        elif arg.startswith("-m") and len(arg) > 2:
+            models.append(arg[2:])
+        i += 1
+    return models
+
+
 def _validate_argv(provider: str, argv: Any) -> None:
     if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv):
         raise DelegateError("invalid worker argv")
     cli = providers.get(provider)
     if provider == "omp":  # the command may have been saved before something was switched off
-        providers.refuse_if_off(provider, argv[argv.index("--model") + 1] if "--model" in argv[:-1] else None)
+        models = _omp_models(argv)
+        if not models:
+            providers.refuse_if_off(provider, None)
+        for model in models:
+            providers.refuse_if_off(provider, model)
+        if len({m.lower() for m in models}) > 1:
+            raise DelegateError(f"conflicting model flags in saved worker argv: {', '.join(models)}")
     # Only the repository's fixture, never arbitrary Python or a script named by the spec.
     fixture = Path(__file__).resolve().parents[2] / "tests" / "fake_cli.py"
     if os.environ.get("TERN_ORCH_HOME") and argv[:2] == [sys.executable, str(fixture)]:

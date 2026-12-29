@@ -56,6 +56,20 @@ def approvals(data: dict[str, Any], sid: str, effort: str, subscription: str | N
     return needs
 
 
+def subscription_for(provider: str, model: str | None = None) -> str:
+    """The subscription bucket implied by `(provider, model)`."""
+    prov = provider.strip().lower()
+    if prov == "omp" and model:
+        low = model.strip().lower()
+        if low.startswith("stencil/"):
+            return "stencil"
+        if low.startswith("opencode"):  # opencode-zen/, opencode-go/, opencode/
+            return "opencode"
+        if low.startswith("llama.cpp/"):
+            return "glimmer"
+    return prov
+
+
 def _is_retired(model: str, retired: set[str]) -> bool:
     low = model.lower()
     return low in retired or low.rsplit("/", 1)[-1] in retired
@@ -138,9 +152,17 @@ def validate_routes(data: dict[str, Any]) -> None:
                 for field in ("provider", "subscription", "model"):
                     if not str(fb.get(field, "")).strip():
                         raise ValueError(f"Slot {sid!r} fallback #{idx + 1} missing {field}")
+                fb_prov = str(fb["provider"]).strip()
+                fb_sub = str(fb["subscription"]).strip()
                 fb_model = str(fb["model"]).strip()
                 if _is_retired(fb_model, retired):
                     raise ValueError(f"Slot {sid!r} fallback #{idx + 1} references retired model {fb_model!r}")
+                implied = subscription_for(fb_prov, fb_model)
+                if implied != fb_sub.lower():
+                    raise ValueError(
+                        f"Slot {sid!r} fallback #{idx + 1} subscription {fb_sub!r} does not match "
+                        f"{fb_prov}/{fb_model} (expected {implied!r})"
+                    )
 
         t3_spec = spec.get("t3")
         if t3_spec is not None:

@@ -343,6 +343,23 @@ sync()
 assert(not view().r4.kids[1].p.busy and status()[2].kids == "⚠ Couldn't resume yet · now")
 click("route_toggle=1")
 assert(view().r1.kids[1].p.on and #view().r1.kids > 1)
+-- Finding 13: OpenCode route button is hidden when opencode_off is omitted or true, shown when false.
+local function has_opencode_btn(action_row)
+	for _, btn in action_row.kids do
+		if btn.p and btn.p.key == "rt-opencode" then return true end
+	end
+	return false
+end
+assert(not has_opencode_btn(view().r1) and not has_opencode_btn(view().r4))
+local prev_reqs = #tern.fs.list("data/requests")
+click("route=4:opencode")
+assert(#tern.fs.list("data/requests") == prev_reqs)
+h.kv.agents.opencode_off = false
+sync()
+assert(has_opencode_btn(view().r1) and has_opencode_btn(view().r4))
+h.kv.agents.opencode_off = true
+sync()
+assert(not has_opencode_btn(view().r1) and not has_opencode_btn(view().r4))
 click("route=4:codex")
 busy(view().r4.kids[1], "Handing off to Codex…")
 assert(string.find(status()[2].kids, "Handing off to Codex…", 1, true))

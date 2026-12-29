@@ -481,6 +481,7 @@ local ROUTE_TARGETS = {
 	codex = "Codex",
 	agy = "agy",
 	stencil = "omp pass",
+	opencode = "OpenCode",
 }
 
 -- "11:21 AM", with the date when it isn't soon.
@@ -605,16 +606,56 @@ end
 
 -- Whether auto-continue may type into this chat at all right now. Checked when a resume is armed and
 -- again at the moment it is sent, because hours pass in between.
+-- Whether `[overflow] off` in core/routes.toml leaves OpenCode switched off. Only a single valid
+-- `[overflow]` table containing a single valid `off = []` line turns it on; anything missing or
+-- malformed fails closed (stays off).
+local function opencode_off(): boolean
+	local ok, text = pcall(tern.fs.read, REPO_ROOT .. "/core/routes.toml", 64 * 1024)
+	if not ok or type(text) ~= "string" then
+		return true
+	end
+	local in_overflow = false
+	local overflow_count = 0
+	local off_count = 0
+	local found_enabled = false
+	local normalized = string.gsub(text, "\r\n", "\n")
+	normalized = string.gsub(normalized, "\r", "\n") .. "\n"
+	for line in string.gmatch(normalized, "([^\n]*)\n") do
+		local trimmed = string.match(line, "^%s*(.-)%s*$") or ""
+		if trimmed == "" or string.sub(trimmed, 1, 1) == "#" then
+			continue
+		end
+		if string.sub(trimmed, 1, 1) == "[" then
+			if string.match(trimmed, "^%[overflow%]%s*$") or string.match(trimmed, "^%[overflow%]%s*#") then
+				overflow_count += 1
+				in_overflow = true
+			else
+				in_overflow = false
+			end
+			continue
+		end
+		if in_overflow then
+			local key, rest = string.match(trimmed, "^([%w_%-]+)%s*=%s*(.*)$")
+			if key == "off" then
+				off_count += 1
+				if string.match(rest, "^%[%s*%]$") or string.match(rest, "^%[%s*%]%s*#") then
+					found_enabled = true
+				else
+					found_enabled = false
+				end
+			end
+		end
+	end
+	return not (overflow_count == 1 and off_count == 1 and found_enabled)
+end
+
 -- Whether this chat runs on OpenCode while `[overflow] off` in core/routes.toml says that nothing goes there, which it
 -- does unless the list is empty. Such a chat can still be routed away.
 local function on_switched_off(a: any): boolean
 	if provider_of(str(a.model), str(a.command)) ~= "opencode" then
 		return false
 	end
-	local ok, text = pcall(tern.fs.read, REPO_ROOT .. "/core/routes.toml", 64 * 1024)
-	local section = if ok and type(text) == "string" then string.match("\n" .. text, "\n%[overflow%]([^\n]*\n.*)") else nil
-	section = section and (string.match(section, "^(.-)\n%[") or section)
-	return not (section and string.match(section, "\noff%s*=%s*%[%s*%]"))
+	return opencode_off()
 end
 
 local function auto_allowed(key: string, a: any): boolean
@@ -1033,7 +1074,8 @@ local function publish(cx: any, force: boolean?)
 			parked_cleanable += 1
 		end
 	end
-	table.insert(sig, "P" .. tostring(parked_cleanable))
+	local oc_off = opencode_off()
+	table.insert(sig, "P" .. tostring(parked_cleanable) .. (if oc_off then "O" else "o"))
 	if last_op then
 		table.insert(sig, table.concat({ last_op.level, last_op.text, last_op.body or "", tostring(last_op.at), last_op.id or "" }, ":"))
 	end
@@ -1049,7 +1091,7 @@ local function publish(cx: any, force: boolean?)
 			at = now, status_rev = status_rev, refresh_id = last_refresh_id,
 			last_op = last_op, done_ids = done_ids, auto = schedule.auto, renaming_tabs = renaming_tabs,
 			rename_status = rename_status,
-			parked_cleanable = parked_cleanable, list = out,
+			parked_cleanable = parked_cleanable, opencode_off = oc_off, list = out,
 		})
 		last_write = if ok_write then now else 0
 	end
@@ -1477,6 +1519,10 @@ local function route_session(cx: any, key: string, a: any, target: string, id: s
 		report(cx, id, "warning", "Unknown route target", nil)
 		return
 	end
+	if target == "opencode" and opencode_off() then
+		report(cx, id, "warning", "OpenCode is switched off", "Route targets follow [overflow] off in core/routes.toml.")
+		return
+	end
 	if str(a.state) == "working" then
 		report(cx, id, "warning", "Session is in flight", "Wait until it finishes before routing.")
 		return
@@ -1704,7 +1750,7 @@ local function handle_requests(cx: any)
 			local id = str(req.id)
 			local route = schedule.routes[key]
 			local paused = if route and not route.over then route else nil
-			if req.op == "ask" or req.op == "interrupt" or req.op == "stop" then
+			if (req.op == "ask" and not (a and on_switched_off(a))) or req.op == "interrupt" or req.op == "stop" then
 				local it = schedule.items[key] or (route and route.item)
 				if it and it.auto then -- the owner is busy with this chat, even if it is missing right now
 					-- Without proof the chat shows only a footer. The alarm knows which turn it was.
@@ -1717,11 +1763,15 @@ local function handle_requests(cx: any)
 			elseif req.op == "rename_tabs" then
 				rename_tabs(cx, id)
 			elseif req.op == "ask" and a and str(req.text) then
-				local ok = pcall(function()
-					cx.agents:ask(a.pane, req.text)
-				end)
-				if not ok then
-					cx:toast("warning", "Send failed", "The agent's input isn't ready.")
+				if on_switched_off(a) then
+					report(cx, id, "warning", "OpenCode is switched off", "Route this chat to another model to carry on.")
+				else
+					local ok = pcall(function()
+						cx.agents:ask(a.pane, req.text)
+					end)
+					if not ok then
+						cx:toast("warning", "Send failed", "The agent's input isn't ready.")
+					end
 				end
 			elseif req.op == "interrupt" and a then
 				local ok = pcall(function()
@@ -1925,6 +1975,9 @@ local function run_reroute_wakes(cx: any)
 				local lead = find_agent(tostring(target_pane))
 				if not lead or str(lead.state) == "exited" then
 					reroutes[k] = nil
+					changed = true
+				elseif on_switched_off(lead) then
+					it.tries_after = now + RETRY_S
 					changed = true
 				elseif str(lead.state) ~= "working" then
 					local model_s = if it.model ~= "" then (" (" .. it.model .. ")") else ""

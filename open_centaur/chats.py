@@ -328,13 +328,33 @@ def _codex_chat(key: str, title: str, model: str, folder: str, at: Any, path: st
     return Chat("Codex", str(key), title, model, _plain(folder), max(float(at), source.stat().st_mtime), source)  # its list lags a long turn
 
 
+def _agy_recorded_parents(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """Any parent conversation ids saved by agy itself (column and/or link table)."""
+    recorded: dict[str, set[str]] = {}
+    cols = {row[1] for row in conn.execute("pragma table_info(conversation_summaries)").fetchall()}
+    if "parent_conversation_id" in cols:
+        for child, parent in conn.execute("select conversation_id, parent_conversation_id from conversation_summaries where parent_conversation_id is not null and parent_conversation_id != ''").fetchall():
+            if (c := str(child or "").strip()) and (p := str(parent or "").strip()):
+                recorded.setdefault(c, set()).add(p)
+    has_table = conn.execute("select 1 from sqlite_master where type = 'table' and name = 'conversation_parents'").fetchone()
+    if has_table:
+        for child, parent in conn.execute("select conversation_id, parent_id from conversation_parents").fetchall():
+            if (c := str(child or "").strip()) and (p := str(parent or "").strip()):
+                recorded.setdefault(c, set()).add(p)
+    return recorded
+
+
 def _agy_chats(home: Path, since: float) -> Reads:
     root = home / ".gemini" / "antigravity-cli"
     if not (db := root / "conversation_summaries.db").is_file():
         return
     with _database(db) as conn:
         rows = conn.execute("select conversation_id, title, preview, last_modified_time, workspace_uris from conversation_summaries where nesting_depth = 0").fetchall()
-        splits = _AgySplits({str(key): (_agy_log(root, key), str(preview or ""), folders) for key, _, preview, _, folders in rows})
+        recorded = _agy_recorded_parents(conn)
+        splits = _AgySplits(
+            {str(key): (_agy_log(root, key), str(preview or ""), folders, _stamp(modified)) for key, _, preview, modified, folders in rows},
+            recorded_parents=recorded,
+        )
     for key, title, preview, modified, folders in rows:
         path = _agy_log(root, key)
         if (at := _stamp(modified)) >= since and path.is_file():
@@ -357,15 +377,25 @@ def _agy_chat(key: str, title: str, folders: str, at: float, path: Path, splits:
     return Chat("Gemini", key, title or first, model, _from_uri(where[0]) if where else "", max(at, path.stat().st_mtime), path, parent=parent)
 
 
+_CANDIDATE_PAST_SLACK_S = 3600
+_CANDIDATE_FUTURE_SLACK_S = 3600
+
+
 class _AgySplits:
     """Which chat another one split off from. When the owner sends a message again in other words, agy leaves the chat at
     the first wording and goes on in a new one, whose steps count on from there. Nothing names the parent, so every clue
     has to fit and only one chat may fit them: a wrong parent would hand the next lead somebody else's history."""
 
-    def __init__(self, saved: dict[str, tuple[Path, str, str]]) -> None:
-        self.saved = saved  # by key: the log, the preview and the folders
+    def __init__(self, saved: dict[str, tuple[Path, str, str, float]], *, recorded_parents: dict[str, set[str]] | None = None) -> None:
+        self.saved = saved  # by key: the log, the preview, the folders, and last_modified_time
+        self.recorded_parents = recorded_parents or {}
         self.found: dict[str, str] = {}  # each looked up once, or a message sent ten times takes a thousand looks
-        self.stopped: list[tuple[str, dict[str, Any]]] | None = None  # the chats that end on the owner's words, and those
+        self.last_cache: dict[str, dict[str, Any] | None] = {}
+
+    def _last(self, key: str) -> dict[str, Any] | None:
+        if key not in self.last_cache:
+            self.last_cache[key] = _last_entry(self.saved[key][0])
+        return self.last_cache[key]
 
     def parent(self, key: str, began: dict[str, Any]) -> str:
         if key not in self.found:
@@ -376,13 +406,30 @@ class _AgySplits:
         step, sent = began.get("step_index"), _stamp(began.get("created_at"))
         if not isinstance(step, int) or step <= 0 or not _agy_owner(began):
             return ""
-        if self.stopped is None:  # only looked for once there is a split: it means a look into every log
-            self.stopped = [(other, last) for other, (log, _, _) in self.saved.items() if (last := _last_entry(log)) and _agy_owner(last)]
-        _, preview, folders = self.saved[key]
+        _, preview, folders = self.saved[key][:3]
+        recorded = self.recorded_parents.get(key) or set()
+        if recorded:
+            if len(recorded) > 1:
+                return ""
+            target = next(iter(recorded))
+            if target == key or target not in self.saved:
+                return ""
+            candidates = [target]
+        else:
+            lo = sent - (RESENT + _CANDIDATE_PAST_SLACK_S)
+            hi = sent + _CANDIDATE_FUTURE_SLACK_S
+            candidates = [
+                other for other, (_, _, other_folders, other_mod) in self.saved.items()
+                if other != key and other_folders == folders and lo <= other_mod <= hi
+            ]
         fit = [
-            other for other, last in self.stopped
-            if other != key and last.get("step_index") == step and 0 < sent - _stamp(last.get("created_at")) <= RESENT
-            and self.saved[other][2] == folders and self._opened_with(other, preview)
+            other for other in candidates
+            if self.saved[other][2] == folders
+            and (last := self._last(other))
+            and _agy_owner(last)
+            and last.get("step_index") == step
+            and 0 < sent - _stamp(last.get("created_at")) <= RESENT
+            and self._opened_with(other, preview)
         ]
         if len(fit) > 1:  # sent a third time: each wording but the last is a chat that stopped here, and the latest is the parent
             earlier = {self.parent(other, next(_entries(self.saved[other][0], 1), {})) for other in fit}  # ends, as each was sent before
@@ -391,7 +438,7 @@ class _AgySplits:
 
     def _opened_with(self, key: str, preview: str) -> bool:
         """Whether a chat's opening message is the one in this preview: its first paragraph, or its first 500 characters."""
-        log, own, _ = self.saved[key]
+        log, own = self.saved[key][:2]
         first = next(_entries(log, 1), {})
         if first.get("step_index"):  # it split off too, so its opening is further back, and its own preview still has it
             return bool(preview) and own == preview

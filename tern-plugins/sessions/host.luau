@@ -421,6 +421,7 @@ local function refresh(state, snap)
 	state.rename_status = if type(snap.rename_status) == "string" and snap.rename_status ~= "" then snap.rename_status else nil
 	state.stale = stale(snap)
 	state.auto = snap.auto == true
+	state.opencode_off = snap.opencode_off ~= false
 	state.parked_cleanable = if type(snap.parked_cleanable) == "number" then snap.parked_cleanable else 0
 	state.quota = read_quota() or state.quota
 
@@ -554,7 +555,8 @@ local function poll(state)
 		if running[state.cx.pane] ~= state then return end
 		state.timer = nil
 		local snap = snapshot()
-		if fast or snap.status_rev ~= state.status_rev or stale(snap) ~= state.stale
+		if fast or snap.status_rev ~= state.status_rev or (snap.opencode_off ~= false) ~= state.opencode_off
+			or stale(snap) ~= state.stale
 			or (os.time() - state.last_render_at) * 1000 >= POLL_MS then
 			if not alive(state) then return end
 			if state.opening and (snap.refresh_id == state.opening.id or os.time() - state.opening.at >= PENDING_S) then
@@ -686,12 +688,12 @@ local ROUTE_LABELS = {
 	agy = "agy",
 }
 
-local function route_buttons(a, quota_doc)
+local function route_buttons(a, quota_doc, opencode_off)
 	local p = tostring(a.pane)
 	local now = os.time()
 	local out = {}
 	for _, t in ROUTE_TARGETS do
-		if a.provider ~= t.provider then
+		if a.provider ~= t.provider and not (t.id == "opencode" and opencode_off ~= false) then
 			local used = provider_worst(quota_doc, t.quota_id, now)
 			-- Skip targets currently at 100% exhausted; still allow routing if quota is unknown or <99.5%.
 			if used == nil or used < 0.995 then
@@ -764,7 +766,7 @@ local function action_row(a, state)
 		show_routes_inline = open
 	end
 	if show_routes_inline then
-		for _, c in route_buttons(a, state.quota) do
+		for _, c in route_buttons(a, state.quota, state.opencode_off) do
 			table.insert(kids, c)
 		end
 	end
@@ -990,7 +992,7 @@ tern.block.define("inbox", {
 		end
 		local state = {
 			cx = cx, agents = {}, since = {}, pending = {}, show_legend = true,
-			route_open = {}, quota = read_quota(), stale = false, auto = false, timer = nil,
+			route_open = {}, quota = read_quota(), stale = false, auto = false, opencode_off = true, timer = nil,
 		}
 		running[cx.pane] = state
 		refresh(state, snapshot())
@@ -1059,6 +1061,7 @@ tern.block.define("inbox", {
 			if op == "route" then
 				local pane, target = string.match(ev.value, "^(%d+):([%w_%-]+)$")
 				if not pane or not ROUTE_LABELS[target] then return end
+				if target == "opencode" and state.opencode_off ~= false then return end
 				key, req.pane, req.target = pane, pane, target
 			elseif op == "arm" or op == "now" or op == "cancel" or op == "arm30" then
 				local pane, token = tostring(ev.value):match("^(%d+):(acp:.+)$")

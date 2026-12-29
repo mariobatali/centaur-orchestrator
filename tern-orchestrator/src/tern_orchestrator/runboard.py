@@ -63,11 +63,18 @@ _SECRETS = (
     re.compile(r"(?i)\bbearer\s+[\w.~+/=-]{12,}"),
     re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+(?=@)"),
 )
-_SECRET_PAIR = re.compile(
-    # A name that says it holds one. "unexpected token: name" and "cache_key=v2" are ordinary talk.
-    r"""(?ix)\b((?:[\w-]*(?:secret|passw(?:or)?d|pwd|(?:api|access|private|signing|encryption|account)[_-]?key)[\w-]*
-      |\w+[_-]token|(?-i:[\w-]*[a-z]Token)|[\w-]*(?:access|auth|api|bearer|refresh|session|id)token|token(?=\s*=))["']?\s*[:=]\s*)
-    (?!\[key\ removed\])(?:"[^"]{4,}"|'[^']{4,}'|[^\s"',;]{4,})"""
+_SECRET_PAIRS = (
+    # A name that says it holds a secret, whatever the value looks like.
+    re.compile(
+        r"""(?ix)\b([\w-]*(?:secret|passw(?:or)?d|pwd|(?:api|access|private|signing|encryption|account)[_-]?key
+        |(?:(?:access|auth|api|bearer|refresh|session|id|client|bot)|\w[_-])token(?!s))[\w-]*["']?\s*[:=]\s*)
+        (?!\[key\ removed\])(?:"[^"]{4,}"|'[^']{4,}'|[^\s"',;]{4,})"""
+    ),
+    # "token" is an everyday word in code, so there the value has to look like one: `nextToken = lexer.peek()` stays.
+    re.compile(
+        r"""(?ix)\b([\w-]*token(?:value|string)?["']?\s*[:=]\s*)
+        (["']?)(?=[a-z_.~+/=-]*\d)[\w.~+/=-]{8,}\2(?![\w(\[])"""
+    ),
 )
 
 
@@ -90,7 +97,10 @@ def clean(text: Any) -> str:
 
 
 def _clean_once(text: str) -> str:
-    text = _DASHES.sub("-", unicodedata.normalize("NFKC", text))
+    return " ".join(_scrub(_DASHES.sub("-", unicodedata.normalize("NFKC", text))).split()).lstrip("# ")
+
+
+def _scrub(text: str) -> str:
     # Before the escapes go: an invisible character could hide one of those, or half a key.
     text = _IGNORABLE.sub("", "".join(c for c in text if unicodedata.category(c) not in ("Cf", "Cs")))
     while (bare := _ANSI.sub("", text)) != text:
@@ -99,19 +109,21 @@ def _clean_once(text: str) -> str:
     text = _FILE_LINK.sub(lambda m: m[1] or "", text)
     for secret in _SECRETS:
         text = secret.sub("[key removed]", text)
-    text = _SECRET_PAIR.sub(r"\1[key removed]", text)
-    text = re.sub(r"<(?=[A-Za-z/!?])", "&lt;", " ".join(text.split()))
-    return text.lstrip("# ")
+    for pair in _SECRET_PAIRS:
+        text = pair.sub(r"\1[key removed]", text)
+    return re.sub(r"<(?=[A-Za-z/!?])", "&lt;", text)
 
 
 def _key(text: Any) -> str:
-    """The same for `.\\src\\Parser.py` and `src/parser.py`. What is stored must read back as itself, or two
-    delegates could hold one thing."""
+    """The same for `.\\src\\Parser.py` and `src/parser.py`, and never the same for two files. What is stored must
+    read back as itself, or two delegates could hold one thing."""
     return _settled(_key_once, text) if isinstance(text, str) else ""
 
 
 def _key_once(text: str) -> str:
-    text = re.sub("/+", "/", clean(text).replace("\\", "/")).casefold()
+    # Gentler than `clean`: `a  b.py`, `#1.md` and a full-width digit are names of their own.
+    text = re.sub(r"[\t\n\u2028\u2029]", " ", _scrub(unicodedata.normalize("NFC", text))).strip()
+    text = re.sub("/+", "/", text.replace("\\", "/")).lower()
     # Windows drops the dots and spaces that end a name.
     return posixpath.normpath("/".join(p if p in (".", "..") else p.rstrip(". ") for p in text.split("/"))).rstrip(". ")
 

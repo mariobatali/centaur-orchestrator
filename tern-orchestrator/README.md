@@ -90,7 +90,7 @@ no wall against one that goes looking through `.state/` with a shell.
 
 It is one file per run, `.state/boards/<run>/log.ndjson`, written under a lock that a crash lets go of. Invisible
 characters, escape codes, keys and anything shaped like a tag are taken out when a line is written and again when it is
-read. Boards untouched for a day are deleted when the next one starts. If a delegate dies before it could leave notes, the
+read. That catches the usual shapes of a key, not every one, so don't post them. Boards untouched for a day are deleted when the next one starts. If a delegate dies before it could leave notes, the
 next brief gets what it had posted instead. If the board can't be set up, the delegate starts without it. `TERN_ORCH_BOARD=off` switches the board off.
 
 What it doesn't do: wake a delegate in the middle of one long command, or a lead that is waiting. A question to the

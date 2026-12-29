@@ -215,6 +215,9 @@ KEY = "sk-" + "a1B2" * 6
         ("accessToken=" + "abcd123456", "accessToken=[key removed]"),
         ("authtoken: " + "abcd123456", "authtoken: [key removed]"),
         ('{"slackToken": "' + 'abcd123456"}', '{"slackToken": [key removed]}'),
+        ('{"token": "' + 'abcd123456"}', '{"token": [key removed]}'),
+        ("tokenValue=" + "abcd123456", "tokenValue=[key removed]"),
+        ("const nextToken = lexer.peek(); token: Token2 = next()", "const nextToken = lexer.peek(); token: Token2 = next()"),
         ("API_TOKEN: " + "abcdefgh123456", "API_TOKEN: [key removed]"),
         ("password=" + "hunter2", "password=[key removed]"),
         ("-----BEGIN\tRSA PRIVATE KEY----- abc", "[key removed]"),
@@ -350,7 +353,7 @@ def test_another_repo_or_another_lead_gets_another_board(quick, repo, tmp_path, 
     assert spec(one)["board"] != spec(two)["board"]
     with pytest.raises(DelegateError, match="several repos"):
         jobs.board_of(None)
-    monkeypatch.setattr(jobs, "_team", lambda pane: "someone else")
+    monkeypatch.setattr(jobs, "_CHAT", "another server")
     three = jobs.spawn("claude", "a", str(repo), notes="share")
     assert spec(three)["board"] not in (spec(one)["board"], spec(two)["board"])
     assert jobs.board_of(None) == spec(three)["board"]
@@ -585,6 +588,7 @@ def test_another_chat_cannot_open_the_board_and_a_moved_one_can(quick, repo, mon
     one = jobs.spawn("claude", "a", str(repo), notes="share")
     assert jobs.board_of(one) == spec(one)["board"]
     monkeypatch.setattr(jobs, "lead_pane", lambda: 77)
+    monkeypatch.setattr(jobs, "_CHAT", "another server")
     with pytest.raises(DelegateError, match="another chat"):
         jobs.board_of(one)
     path = jobs.state_home() / "jobs" / one / "job.json"
@@ -697,7 +701,7 @@ def test_a_new_chat_in_the_same_tab_starts_its_own_board(quick, repo, monkeypatc
 
 
 def test_of_two_chats_moved_out_of_a_tab_each_keeps_its_own(quick, repo, monkeypatch):
-    monkeypatch.setattr(jobs, "sure_chat_id", lambda pane: "codex-first")
+    monkeypatch.setattr(jobs, "sure_chat_id", lambda pane: {8: "claude-c", 9: "claude-d"}.get(pane, "codex-first"))
     one = jobs.spawn("claude", "a", str(repo), notes="share")
     path = jobs.state_home() / "jobs" / one / "job.json"
     path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "parent_pane": 5}), "utf-8")
@@ -740,3 +744,75 @@ def test_a_lock_held_for_a_moment_is_waited_for_and_one_held_for_good_is_not(tmp
             with pytest.raises(OSError), jobs._state_lock("boards"):
                 pass
     other.join()
+
+
+# -- and by the third: who counts as the same lead -----------------------------------------------------
+
+
+@pytest.fixture
+def lead(monkeypatch):
+    """Call as some chat: its tab, the id its app gives (or none), and the tool server it started."""
+
+    def become(pane, chat, server):
+        monkeypatch.setattr(jobs, "lead_pane", lambda: pane)
+        monkeypatch.setattr(jobs, "sure_chat_id", lambda pane: chat)
+        monkeypatch.setattr(jobs, "_CHAT", server)
+
+    monkeypatch.setattr(jobs.tern, "pane_info", lambda pane: {"alive": True})
+    return become
+
+
+def share(repo, provider="claude"):
+    delegate = jobs.spawn(provider, "a", str(repo), notes="share")
+    return delegate, spec(delegate)["board"]
+
+
+def prompt_of(delegate):
+    return (jobs.state_home() / "jobs" / delegate / "turn-1" / "prompt.md").read_text("utf-8")
+
+
+def test_a_chat_without_an_id_never_joins_two_others(quick, repo, lead):
+    lead(5, "codex-a", "s1")
+    one, first = share(repo)
+    lead(5, None, "s2")
+    _, middle = share(repo)
+    lead(5, "codex-b", "s3")
+    _, last = share(repo)
+    assert len({first, middle, last}) == 3
+    lead(5, None, "s1")  # the first chat again, before its app has said which it is
+    assert share(repo)[1] == first and jobs.board_of(one) == first
+
+
+def test_posts_of_a_dead_delegate_stay_in_its_chat_and_final_notes_in_its_tab(quick, repo, lead):
+    lead(5, "codex-a", "s1")
+    one, run = share(repo)
+    jobs.open_board(run).post(one, 1, "fail", "only on the board")
+    quick(one, status="failed")
+    lead(5, "codex-b", "s2")
+    assert "only on the board" not in prompt_of(share(repo)[0])
+    lead(5, "codex-a", "s1")
+    assert "only on the board" in prompt_of(share(repo)[0])
+    quick(one, text="NOTES:\n- fact: in the answer")
+    lead(5, "codex-b", "s2")
+    assert "in the answer" in prompt_of(share(repo)[0])  # as it was before there were boards
+
+
+def test_a_moved_chat_goes_on_with_the_same_board(quick, repo, lead):
+    lead(5, "codex-a", "s1")
+    one, run = share(repo)
+    jobs.open_board(run).claim(one, 1, "parser")
+    (jobs._state_dir("moved") / "5.json").write_text(json.dumps({"to": 8, "at": 10, "chat": "codex-a"}))
+    lead(8, "claude-c", "s2")
+    two, joined = share(repo)
+    assert joined == run == jobs.board_of(None)
+    with pytest.raises(DelegateError, match=one):
+        jobs.open_board(run).claim(two, 1, "parser")
+    lead(9, "claude-d", "s3")
+    assert share(repo)[1] != run
+
+
+@pytest.mark.parametrize(("one", "other"), [("a b.py", "a  b.py"), ("#1.md", "1.md"), ("fa\u00df.txt", "fass.txt"), ("\u2460.md", "1.md"), ("a-b", "a\u2013b")])
+def test_two_files_are_two_claims(board, one, other):
+    board.claim(A, 1, one)
+    board.claim(B, 1, other)
+    assert len(board.claims()) == 2

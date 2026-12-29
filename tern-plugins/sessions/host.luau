@@ -981,21 +981,23 @@ local function out_heading(g, i, state)
 	return heading("h-out" .. i, spans, action), action ~= nil
 end
 
--- One 44px line in a menu.
-local function menu_row(key, icon, label, detail, click, tone, off)
+local function sheet_note(key, text, style)
+	return with(ui.text(ui.span(text, style or "muted")), { key = key, role = "sheet-note" })
+end
+
+-- One line in a menu, 44px tall, with an optional quiet second line.
+local function menu_row(key, icon, label, detail, click, tone, off, note)
+	local name = with(ui.text(ui.span(label, if off then "dim" elseif tone == "error" then "error" else "")), { key = "label", grow = 1, wrap = "none" })
+	if note then name = ui.node("col", { key = "text", grow = 1, basis = 0 }, { name, sheet_note("note", note) }) end
 	return ui.node("row", {
 		key = key, role = "sheet-row", gap = "md", align = "center", min = { w = 1, h = TAP_H.h }, max = FULL,
 		title = if type(off) == "string" then off else nil,
 		actions = if off then nil else { click = click },
 	}, {
 		ui.node("icon", { key = "ic", name = icon, tone = if off then "muted" else tone }),
-		with(ui.text(ui.span(label, if off then "dim" elseif tone == "error" then "error" else "")), { key = "label", grow = 1, wrap = "none" }),
+		name,
 		if detail then with(ui.text(ui.span(detail, "muted mono")), { key = "detail", shrink = 0, wrap = "none" }) else nil,
 	})
-end
-
-local function sheet_note(key, text, style)
-	return with(ui.text(ui.span(text, style or "muted")), { key = key, role = "sheet-note" })
 end
 
 -- Everything rare about one chat: its numbers, what can be done to it, where it can go, its helpers.
@@ -1055,8 +1057,8 @@ end
 local function app_sheet(state, auto, renaming)
 	local off = if state.stale then "Paused — open Tern on PC" else nil
 	local body = {
-		menu_row("auto", "clock", "Auto-resume", if auto then "On" else "Off", if auto then "auto=0" else "auto=1", if auto then "accent" else nil, off),
-		sheet_note("auto-why", "Continues chats by itself when their quota is back."),
+		menu_row("auto", "clock", "Auto-resume", if auto then "On" else "Off", if auto then "auto=0" else "auto=1", if auto then "accent" else nil, off,
+			"Continues chats when quota is back"),
 		menu_row("usage", "gauge", "Usage limits", nil, "usage=open"),
 		menu_row("rename_tabs", "tag", if renaming then (state.rename_status or BUSY.rename_tabs) else "Rename tabs", nil, "rename_tabs=1", nil, off or renaming),
 	}
@@ -1182,9 +1184,9 @@ local function sheet(state, auto, renaming)
 	-- Tern pads a popup's title but not its body, so the body brings its own edges to line up with it.
 	local edge = { w = "1.2ch" }
 	body = { ui.node("row", { key = "inset" }, {
-		ui.node("col", { key = "in-left", min = edge, shrink = 0 }, {}),
+		ui.node("spacer", { key = "in-left", size = "none", min = edge, max = edge }),
 		ui.node("col", { key = "body", role = "sheet-body", grow = 1, basis = 0 }, body),
-		ui.node("col", { key = "in-right", min = edge, shrink = 0 }, {}),
+		ui.node("spacer", { key = "in-right", size = "none", min = edge, max = edge }),
 	}) }
 	table.insert(body, ui.button("", {
 		key = "end", icon = "x", variant = "quiet", min = TAP, title = "Close", aria = "Close", actions = { click = "close=1" },

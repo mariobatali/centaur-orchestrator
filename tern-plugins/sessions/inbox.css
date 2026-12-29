@@ -11,8 +11,8 @@
 /* One readable column, centered; the scrollbar stays at the pane's edge and the usage bar lines up with it. */
 .sf-main[data-surface='plugin.inbox.inbox'],
 .sf-dock[data-surface='plugin.inbox.inbox'] {
-	padding-left: max(16px, calc(50% - 400px));
-	padding-right: max(16px, calc(50% - 400px));
+	padding-left: max(8px, calc(50% - 400px));
+	padding-right: max(8px, calc(50% - 400px));
 }
 .sf-main[data-surface='plugin.inbox.inbox'] {
 	padding-top: 14px;

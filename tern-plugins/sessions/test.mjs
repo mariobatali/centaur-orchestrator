@@ -206,7 +206,13 @@ end
 local function view()
 	local res = h.host.view(state)
 	local out = {}
-	for _, item in res.main.kids do out[item.p.key] = item end
+	for _, item in res.main.kids do
+		out[item.p.key] = item
+		if item.p.key == "cards" then
+			for _, card in item.kids do out[card.p.key] = card end
+		end
+	end
+	out._dock = res.dock
 	out._layer = if res.layer and #res.layer.kids > 0 then res.layer else nil
 	return out
 end
@@ -233,6 +239,16 @@ end
 local function busy(btn, label)
 	assert(btn.kind == "button" and btn.label == label and btn.p.busy and btn.p.disabled, label)
 end
+-- A hand-off is a line that wraps, not a button: its text can be long, and Cancel must stay on a phone's screen.
+local function handoff(label)
+	local note = find_key(view().a4, "handoff")
+	assert(note and note.kids[1].kind == "spinner" and find_key(note, "txt").kids == label and find_key(note, "txt").p.wrap ~= "none", label)
+	assert(not find_key(view().a4, "pair"), "no action may start during a hand-off")
+end
+local function refresh_busy()
+	local btn = find_key(view().header, "ref")
+	assert(btn.p.title == "Refreshing…" and btn.p.busy and btn.p.disabled)
+end
 local function notice()
 	local v = view()
 	for _, key in { "stale-note", "active-note", "feedback-note" } do
@@ -243,8 +259,9 @@ end
 
 local byKey = view()
 local rows = h.host.view(state).main.kids
+local cards = byKey.cards.kids
 local seen_keys = {}
-for _, r in rows do
+for _, r in cards do
 	assert(not seen_keys[r.p.key], "dup key " .. tostring(r.p.key))
 	seen_keys[r.p.key] = true
 	assert(r.p.key ~= "a2", "nested delegate must live inside its parent card")
@@ -254,34 +271,50 @@ for _, key in { "a1", "a3", "a4", "a5" } do
 	local card = byKey[key]
 	assert(card and card.kind == "card", key)
 	assert(not (card.p.actions and card.p.actions.click), "outer card must not handle click directly: " .. key)
-	assert(find_key(card, "head").p.actions.click == "open=" .. key:sub(2))
-	assert(find_key(card, "info").p.actions.click == "open=" .. key:sub(2))
+	for _, part in { "av", "top", "m" } do
+		local node = find_key(card, part)
+		if part ~= "m" or node then assert(node.p.actions.click == "open=" .. key:sub(2), key .. " " .. part) end
+	end
+	-- Buttons must not sit inside anything that opens the tab.
+	assert(not find_key(card, "info").p.actions and not find_key(card, "extra").p.actions)
+	assert(not find_key(find_key(card, "top"), "end") and not find_key(find_key(card, "top"), "acts"))
+	-- A long title is cut; the state beside it never leaves the card.
+	local top = find_key(card, "top")
+	assert(top.p.min.w == 1 and top.p.max.w == 1)
+	assert(find_key(top, "title").p.wrap == "none" and find_key(top, "status").p.shrink == 0)
 	assert(not find_key(card, "l"))
 end
--- Header: compact single row with 2 buttons + overflow menu; NO idle manager-status card!
-assert(rows[1].p.key == "header" and rows[2].p.key == "summary")
+-- Header: ONE row with the name, what needs attention, two icon tools and the menu; no summary row, no idle notice.
+assert(rows[1].p.key == "header" and not byKey.summary)
 assert(not byKey["stale-note"] and not byKey["active-note"] and not byKey["feedback-note"])
-local hdr_btns = find_key(byKey.header, "hdr-btns").kids
-assert(#hdr_btns == 3 and hdr_btns[1].label == "Refresh" and hdr_btns[2].label == "Usage" and hdr_btns[3].kind == "menu")
-local hdr_menu = hdr_btns[3]
+local hdr_pair = find_key(byKey.header, "tools")
+local hdr_menu = find_key(byKey.header, "more")
+assert(hdr_pair and hdr_pair.kind == "buttons" and hdr_pair.p.variant == "joined")
+assert(#hdr_pair.kids == 2 and hdr_pair.kids[1].p.title == "Refresh" and hdr_pair.kids[2].p.title == "Usage Limits" and hdr_menu.kind == "menu")
+assert(hdr_pair.kids[1].p.actions.click == "refresh=all" and hdr_pair.kids[2].p.actions.click == "usage=open")
+assert(table.concat(find_key(byKey.header, "tally").kids):find("1 needs you  1 limited", 1, true))
 assert(menu_pick(hdr_menu, "auto").checked == false)
 assert(menu_pick(hdr_menu, "rename_tabs").label == "Rename tabs")
 assert(menu_pick(hdr_menu, "clean_parked").label == "Clean parked (2)")
 assert(menu_pick(hdr_menu, "legend").checked == false)
+-- Dock status bar carries Live/Paused, Auto-resume toggle, scheduled count, and low-priority key hints.
+local dock_bar = find_key(byKey._dock, "bar")
+assert(dock_bar and dock_bar.kind == "status")
+assert(find_key(dock_bar, "sync").p.text == "Live" and find_key(dock_bar, "auto").p.text == "Auto-resume off")
+assert(find_key(dock_bar, "auto").p.actions.click == "auto=1")
+assert(find_key(dock_bar, "keys").p.side == "right" and find_key(dock_bar, "keys").p.priority < find_key(dock_bar, "auto").p.priority)
 -- Legend starts collapsed; toggles from overflow menu and Hide button.
 assert(not byKey.legend)
 click("legend", { checked = true })
 local legend = view().legend
 assert(legend and legend.p.role == "legend" and find_key(legend, "end").label == "Hide")
 assert(legend.kids[3].kids:find("● running", 1, true))
-assert(legend.kids[3].kids:find("↩ moved lead", 1, true))
 local icons = find_key(legend, "icons").kids
-for i, name in { "bell", "clock", "play", "check" } do
+for i, name in { "bell", "clock", "warn", "corner-down-right" } do
 	local pair = icons[i].kids
 	assert(pair[1].kind == "icon" and pair[1].p.name == name)
-	assert(pair[2].kids == ({ "Needs you", "Out of quota", "Working", "Done" })[i])
+	assert(pair[2].kids == ({ "Needs you", "Scheduled", "Route unclear", "Moved chat" })[i])
 end
-assert(icons[5].kids == "⏰ Scheduled resume")
 click(find_key(legend, "end").p.actions.click)
 assert(not view().legend)
 click("legend=toggle")
@@ -291,6 +324,12 @@ assert(not view().legend)
 -- Idle/waiting lead card puts Route inside a compact card-head ⋯ menu (no floating action row).
 assert(find_key(byKey.a1, "end").kind == "menu" and not find_key(byKey.a1, "acts"))
 assert(menu_pick(find_key(byKey.a1, "end"), "route_toggle=").id == "route_toggle=1")
+-- Provider avatars replace generic card icons, with live status dots on urgent/working cards.
+assert(find_key(byKey.a1, "av").kind == "avatar" and find_key(byKey.a1, "av").p.status == nil)
+assert(find_key(byKey.a3, "av").p.status == "accent" and find_key(byKey.a4, "av").p.status == "error" and find_key(byKey.a5, "av").p.status == "warning")
+-- Quiet vs urgent: only sessions that need the owner get a toned frame.
+assert(byKey.a1.p.mark == "quiet" and byKey.a1.p.tone == "muted" and byKey.a3.p.mark == "quiet")
+assert(byKey.a4.p.mark == "urgent" and byKey.a4.p.tone == "error" and byKey.a5.p.mark == "urgent" and byKey.a5.p.tone == "warning")
 -- Rename tabs via menu item (menu sends act without value).
 h.host.event(state, { ev = "action", act = "rename_tabs" }, cx)
 assert(h.toast == "Renaming agent tabs…" and h.files["data/requests/" .. h.now .. "-" .. 1 .. ".json"].op == "rename_tabs")
@@ -304,15 +343,17 @@ assert(notice() == "Renaming 3 tabs with gemini-helium…")
 assert(menu_pick(find_key(view().header, "more"), "rename_tabs").label == "Renaming 3 tabs with gemini-helium…")
 h.host.event(state, { ev = "action", act = "rename_tabs" }, cx)
 assert(h.toast == "Already renaming tabs…" and #tern.fs.list("data/requests") == 1)
--- Helper row lives INSIDE parent card a1.
-assert(find_key(byKey.a1, "del-count").kids == "Waiting on 1")
+-- Helper row lives INSIDE parent card a1, on one line that can't overflow. A lead with helpers running isn't "Done".
+assert(find_key(byKey.a1, "status").kids[1] == "Waiting on 1")
 local child = find_key(byKey.a1, "a2")
-assert(child and child.p.role == "delegate-row" and child.kids[2].kids == "opus · review")
+assert(child and child.kind == "row" and child.p.role == "delegate-row" and child.p.max.w == 1)
+assert(find_key(child, "glyph").p.name == "activity" and find_key(child, "label").kids == "review" and find_key(child, "model").kids == "opus")
 assert(byKey.a3.p.role == "card-working" and byKey.a5.p.role == "card-waiting_input")
--- Out-of-quota card keeps actions INSIDE the card on ONE row: <= 2 buttons + ⋯ menu!
+-- Out-of-quota card keeps actions INSIDE the card on ONE row: joined pair + ⋯ menu!
 local a4_acts = find_key(byKey.a4, "acts").kids
-assert(#a4_acts == 3 and a4_acts[1].p.actions.click == "arm=4" and a4_acts[2].p.actions.click == "route_toggle=4" and a4_acts[3].kind == "menu")
-assert(menu_pick(a4_acts[3], "now=").id == "now=4")
+assert(#a4_acts == 2 and a4_acts[1].kind == "buttons" and a4_acts[1].p.variant == "joined" and a4_acts[2].kind == "menu")
+assert(a4_acts[1].kids[1].p.actions.click == "arm=4" and a4_acts[1].kids[2].p.actions.click == "route_toggle=4")
+assert(menu_pick(a4_acts[2], "now=").id == "now=4")
 assert(find_key(byKey.a4, "acts").p.wrap ~= true)
 -- Parked delegate card unparks into its own tab (falls back to focus if unpark fails).
 local act, value = string.match(child.p.actions.click, "^(%w+)=(%d+)$")
@@ -331,13 +372,14 @@ h.panes[2].state = "idle"
 h.panes[2].last = "review done: 0 ✗, 12 ✓"
 sync()
 local done = view()
-assert(find_key(done.a1, "del-count").kids == "1 helper")
-assert(find_key(done.a1, "a2").p.role == "delegate-row")
+assert(find_key(done.a1, "status").kids[1] == "Done")
+assert(find_key(find_key(done.a1, "a2"), "glyph").p.name == "check")
 -- Failed delegate pops out as its own card with error line and single Route button.
 h.panes[2].last = "✗ failed: sandbox error"
 sync()
 local failed = view()
-assert(failed.a2.p.role == "card-idle")
+assert(failed.a2.p.role == "card-idle" and failed.a2.p.mark == "urgent" and failed.a2.p.tone == "error")
+assert(find_key(failed.a2, "status").kids[1] == "Failed" and find_key(failed.a2, "av").p.status == "error")
 assert(find_key(failed.a2, "l").kids == "✗ failed: sandbox error")
 assert(find_key(failed.a2, "acts").kids[1].p.actions.click == "route_toggle=2")
 assert(h.tones["✗ failed: sandbox error"] == "error")
@@ -348,16 +390,18 @@ snap.rename_status = nil
 sync()
 assert(not menu_pick(find_key(view().header, "more"), "rename_tabs").disabled)
 click("auto", { checked = true })
-assert(find_key(view().header, "auto").label == "Auto")
+assert(find_key(view()._dock, "auto").p.text == "Auto-resume on")
 assert(menu_pick(find_key(view().header, "more"), "auto").checked == true)
 assert(notice() == "Saving auto-resume…")
 snap.auto = true
 sync()
 assert(not notice())
+-- The bottom bar switches it too, always to the opposite of what it shows.
+assert(find_key(view()._dock, "auto").p.actions.click == "auto=0")
 click("auto", { checked = false })
 h.now += 10
 sync()
-assert(find_key(view().header, "auto").label == "Auto")
+assert(find_key(view()._dock, "auto").p.text == "Auto-resume on")
 click("clean_parked")
 assert(notice() == "Cleaning parked…")
 snap.parked_cleanable = 0
@@ -370,10 +414,10 @@ click("arm=4")
 busy(find_key(view().a4, "acts").kids[1], "Scheduling…")
 h.panes[4].resume_at = h.now + 100
 sync()
-assert(find_key(view().summary, "s").kids[#find_key(view().summary, "s").kids]:find("⏰ 1", 1, true))
+assert(find_key(view()._dock, "armed").p.text == "1 scheduled")
 local sched_acts = find_key(view().a4, "acts").kids
-assert(#sched_acts == 3 and sched_acts[1].label == "Resume now" and sched_acts[2].label == "Route" and sched_acts[3].kind == "menu")
-assert(menu_pick(sched_acts[3], "cancel=").id == "cancel=4")
+assert(#sched_acts == 2 and sched_acts[1].kind == "buttons" and sched_acts[1].kids[1].label == "Resume now" and sched_acts[1].kids[2].label == "Route" and sched_acts[2].kind == "menu")
+assert(menu_pick(sched_acts[2], "cancel=").id == "cancel=4")
 -- Menu emits full id as ev.act with nil value; host splits on "=".
 h.host.event(state, { ev = "action", act = "cancel=4" }, cx)
 busy(find_key(view().a4, "acts").kids[1], "Cancelling…")
@@ -397,7 +441,7 @@ assert(find_key(view()._layer, "route-sheet"))
 click("route_close=1")
 assert(not view()._layer)
 click("route=4:codex")
-busy(find_key(view().a4, "acts").kids[1], "Handing off to Codex…")
+handoff("Handing off to Codex…")
 assert(string.find(notice(), "Handing off to Codex…", 1, true))
 local n = #tern.fs.list("data/requests")
 click("now=4")
@@ -409,7 +453,7 @@ h.now += 12
 snap.at = h.now - 4
 sync()
 assert(not state.pending["4"] and state.timer.ms == 2000)
-busy(find_key(view().a4, "acts").kids[1], "Handing off to Codex · summary by gemini-helium…")
+handoff("Handing off to Codex · summary by gemini-helium…")
 assert(string.find(notice(), "Handing off to Codex · summary by gemini-helium…", 1, true))
 click("arm=4")
 click("route=4:agy")
@@ -418,9 +462,9 @@ assert(#tern.fs.list("data/requests") == n)
 h.panes[4].resume_at = h.now + 100
 sync()
 local rt_acts = find_key(view().a4, "acts").kids
-assert(rt_acts[2].label == "Cancel resume")
-click(rt_acts[2].p.actions.click)
-assert(#tern.fs.list("data/requests") == n + 1 and #find_key(view().a4, "acts").kids == 1)
+assert(#rt_acts == 1 and rt_acts[1].label == "Cancel resume")
+click(rt_acts[1].p.actions.click)
+assert(#tern.fs.list("data/requests") == n + 1 and not find_key(view().a4, "acts") and find_key(view().a4, "handoff"))
 state.pending["4"] = nil
 h.panes[4].resume_at = nil
 h.panes[4].routing_to = nil
@@ -436,7 +480,7 @@ local pending = state.pending.refresh
 assert(idle.cancelled and state.timer.ms == 2000 and pending.wait_desktop)
 assert(h.files["data/requests/" .. pending.id .. ".json"].op == "refresh")
 assert(h.files["data/../quota/refresh-request"] == tostring(h.now))
-busy(find_key(view().header, "ref"), "Refreshing…")
+refresh_busy()
 assert(notice() == "Refreshing…")
 assert(h.host.key(state, { text = "r" }, cx))
 click("refresh=all")
@@ -465,6 +509,7 @@ h.files["data/../quota/kv.json"] = { codex = { reading = { windows = ROOM } } }
 step(10)
 assert(renders == before + 2 and notice() == "Route to Codex failed: offline: login expired · now")
 assert(view()["quota-strip"].kids[1].p.actions.click == "usage=open")
+assert(find_key(view()["quota-strip"].kids[1], "ring").kind == "meter" and find_key(view()["quota-strip"].kids[1], "ring").p.style == "ring")
 snap.last_op = { text = "Gave up", level = "warning", body = "Input unavailable", at = h.now }
 snap.status_rev += 1
 step(10)
@@ -472,7 +517,7 @@ assert(notice() == "Gave up: Input unavailable · 10s ago")
 
 h.stats_mode = "defer"
 assert(h.host.key(state, { text = "r" }, cx))
-busy(find_key(view().header, "ref"), "Refreshing…")
+refresh_busy()
 assert(state.timer.ms == 2000 and state.pending.refresh.wait_desktop)
 -- CF3: an unrelated heartbeat (snap.at bump without matching refresh_id) must not confirm refresh.
 snap.at = h.now + 1
@@ -517,7 +562,7 @@ snap.at = h.now - 150
 step(0)
 assert(not state.stale)
 step(1)
-assert(state.stale and find_key(view().header, "stale").tone == "warning")
+assert(state.stale and find_key(view()._dock, "sync").p.text == "Paused" and find_key(view()._dock, "sync").p.tone == "warning")
 local stale_menu = find_key(view().header, "more")
 assert(menu_pick(stale_menu, "auto").disabled ~= nil and menu_pick(stale_menu, "rename_tabs").disabled ~= nil)
 assert(menu_pick(stale_menu, "legend").disabled == nil)
@@ -553,7 +598,9 @@ local function card(token)
 			if type(it) == "table" and it.id and it.id:match("^now=") then return it.id end
 		end
 	end
-	return acts.kids[1].p.actions.click
+	local first = acts.kids[1]
+	if first.kind == "buttons" then first = first.kids[1] end
+	return first.p.actions.click
 end
 local old = card("acp:chat:old")
 local current = card("acp:chat:current")
@@ -566,10 +613,11 @@ assert(req.stop_token == "acp:chat:current" and req.pane == "4" and req.op == "n
 -- An alarm on hold after an unclear route says so, isn't counted as scheduled, and waits for the owner.
 h.panes[4].route_held, h.panes[4].resume_at = true, h.now + 100
 card("acp:chat:held")
-assert(not find_key(view().summary, "s").kids[#find_key(view().summary, "s").kids]:find("⏰", 1, true))
-assert(find_key(view().a4, "held").kids:match("^⚠ Route unclear · resume .+ on hold$"))
+assert(not find_key(view()._dock, "armed"))
+local held_note = find_key(view().a4, "held")
+assert(held_note and held_note.kids[1].p.name == "warn" and held_note.kids[2].kids[1] == "Route unclear")
 local held_acts = find_key(view().a4, "acts").kids
-assert(#held_acts == 3 and held_acts[1].label == "Resume now" and held_acts[2].label == "Cancel" and held_acts[3].kind == "menu")
+assert(#held_acts == 2 and held_acts[1].kind == "buttons" and held_acts[1].kids[1].label == "Resume now" and held_acts[1].kids[2].label == "Cancel" and held_acts[2].kind == "menu")
 h.panes[4].route_held, h.panes[4].resume_at = nil, nil
 -- The hold can always be cancelled: with its proof gone, with no alarm, and when the proof changes under the click.
 h.panes[4].route_held = true
@@ -588,7 +636,8 @@ h.panes[4].route_held, h.panes[4].limited = nil, was
 -- A card whose turn went to another chat has no buttons, because every one would be refused.
 h.panes[4].moved = true
 assert(card("acp:chat:moved") == nil)
-assert(find_key(view().a4, "moved").kids:match("^↩ Moved to another chat"))
+local moved_note = find_key(view().a4, "moved")
+assert(moved_note and moved_note.kids[1].p.name == "corner-down-right" and moved_note.kids[2].kids[1]:match("^Moved to another chat"))
 assert(not find_key(view().a4, "acts"))
 h.panes[4].moved = nil
 -- A click on a card that is gone, because its chat was handed off.

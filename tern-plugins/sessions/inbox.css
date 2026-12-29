@@ -1,29 +1,41 @@
-/* Phone ignores plugin CSS, so host.luau uses native Tern elements for layout and sizing.
-   Desktop keeps only lightweight polish here; keep the OMP tab tile fix below intact. */
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='card-head-link'],
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='card-info'],
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row'] {
-	cursor: pointer;
-}
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='card-info'] {
+/* The phone app ignores plugin CSS, so host.luau does the layout with Tern's own elements and this
+   sheet only polishes the desktop. The font is used once Atkinson Hyperlegible is installed on the PC:
+   Tern reads installed fonts only and skips @font-face, so shipping the file here would do nothing. */
+.sf-main[data-surface='plugin.inbox.inbox'],
+.sf-dock[data-surface='plugin.inbox.inbox'],
+.sf-layer[data-surface='plugin.inbox.inbox'] {
+	--sans: 'Atkinson Hyperlegible', 'Atkinson Hyperlegible Next', 'Geist', -apple-system, 'SF Pro Text', system-ui, sans-serif;
+	font-family: var(--sans);
 	font-variant-numeric: tabular-nums;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row'] {
-	padding: 2px 4px;
+/* One readable column, centered; the scrollbar stays at the pane's edge. */
+.sf-main[data-surface='plugin.inbox.inbox'] {
+	padding: 16px max(20px, calc(50% - 380px)) 24px;
+}
+/* Only what needs you is a raised card. The rest is flat until you point at it. */
+.sf-main[data-surface='plugin.inbox.inbox'] .sf-card[data-mark='quiet'] {
+	background: transparent;
+	box-shadow: inset 0 0 0 1px var(--l1);
+	transition: background-color 140ms ease;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] .sf-card[data-mark='quiet']:hover {
+	background: color-mix(in srgb, var(--t1) 4%, transparent);
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='quota-cell'] {
+	padding: 3px 7px;
+	margin: 0 0 0 -7px;
 	border-radius: 6px;
 }
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row'] {
+	border-radius: 3px;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='quota-cell']:hover,
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row']:hover {
-	background: color-mix(in srgb, var(--t1) 5%, transparent);
+	background: color-mix(in srgb, var(--t1) 7%, transparent);
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='quota-strip'] {
-	padding: 0 2px 2px;
-}
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='inbox-header'] {
-	padding: 2px 2px 0;
-}
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='inbox-summary'] {
-	padding: 0 2px;
-	font-variant-numeric: tabular-nums;
+/* The hover plate reaches past the text without moving it off the card's right edge. */
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row']:hover {
+	box-shadow: 0 0 0 4px color-mix(in srgb, var(--t1) 7%, transparent);
 }
 
 /* OMP tabs: only when a Nerd Font session glyph (.tn-dk-g / .g) overrides Tern's native tile-omp,

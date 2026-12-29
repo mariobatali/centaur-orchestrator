@@ -148,11 +148,13 @@ test('phone pictures: one per range, app and measure, with bar heights that matc
 		const file = drawBars([[[3, 1], [4, 1]], [[3, 0], [4, 1]], [[3, 0], [4, 0]]], even, 300, 109), at = file.indexOf('IDAT');
 		const px = zlib.inflateSync(file.subarray(at + 4, at + 4 + file.readUInt32BE(at - 4)));
 		const column = (x, ink) => Array.from({ length: 109 }, (_, y) => px[y * 301 + 1 + x]).filter((v) => v === ink).length;
-		// Halfway between two bars there is only band (11 and 12 are the see-through codex and claude), halfway in height too.
-		return [column(50, 3), column(50, 4), column(150, 3), column(150, 4), column(250, 4), column(100, 11), column(100, 12), column(100, 3) + column(100, 4), column(5, 11)];
+		// Halfway between two bars there is only band (11 and 12 are the see-through codex and claude), halfway in height too:
+		// the middle lies between two pixels, so they are added up.
+		const middle = (ink) => column(99, ink) + column(100, ink);
+		return [column(50, 3), column(50, 4), column(150, 3), column(150, 4), column(250, 4), middle(11), middle(12), middle(3) + middle(4), column(5, 11)];
 	};
-	assert.deepEqual(heights(false), [50, 50, 0, 50, 0, 25, 50, 0, 0]);
-	assert.deepEqual(heights(true), [50, 50, 0, 100, 0, 25, 75, 0, 0], 'shares fill the height, an empty day stays empty');
+	assert.deepEqual(heights(false), [50, 50, 0, 50, 0, 50, 100, 0, 0]);
+	assert.deepEqual(heights(true), [50, 50, 0, 100, 0, 50, 150, 0, 0], 'shares fill the height, an empty day stays empty');
 });
 
 test('parseDay validates strict local YYYY-MM-DD dates and rejects rollover or malformed inputs', () => {

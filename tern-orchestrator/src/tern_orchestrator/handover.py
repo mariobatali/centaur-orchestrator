@@ -21,6 +21,7 @@ from typing import Any
 from . import DelegateError, handoff_writer, jobs, panel, providers, tern
 
 MOVE_DUP_WINDOW_S = 300
+MOVES_KEPT = 20  # earlier chats remembered per pane
 ALL_DAYS = "36500"  # what split off yesterday can go back to a chat from long ago
 KEEP_S = 7 * 86400
 ACTIVE_S = 180  # a chat that is calling us wrote something this recently
@@ -186,10 +187,12 @@ def _live_subject(chat: str, here: bool, source_pane: int | None) -> str | None:
 def _called_from(chat: str, note: str) -> bool:
     """Whether this very call is saved in that chat, so the tab it runs in is the one being moved."""
     caller = jobs.caller_chat_id(jobs._origin_pane())
-    if caller:
-        return caller == chat.lower()
     needle = _plain_words(note) or chat
-    return any(c["id"] == chat for c in _listed("--days", "2", "--calling", "chat_handoff", needle))
+    saved_in = {c["id"].lower() for c in _listed("--days", "2", "--calling", "chat_handoff", needle)}
+    # The app's own id can be the chat before a `/clear`, so alone it only counts when the call isn't found elsewhere.
+    if caller and (not saved_in or caller in saved_in):
+        return caller == chat.lower()
+    return chat.lower() in saved_in
 
 
 def _norm_folder(path: str) -> str:
@@ -583,6 +586,10 @@ def _leave_a_card(chat: str, block: int, *, pane_override: int | None = None) ->
     try:
         kept.mkdir(parents=True, exist_ok=True)
         now = time.time()
+        # Another chat may have been moved out of this pane before, and it can still be opened again here.
+        last = jobs.read_record(kept / f"{pane}.json")
+        older = last.pop("earlier", None)
+        earlier = [m for m in [last, *(older if isinstance(older, list) else [])] if isinstance(m, dict) and m.get("chat") not in (None, chat)]
         max_seq = 0
         for existing in kept.glob("*.json"):
             seq = jobs.read_record(existing).get("seq")
@@ -590,7 +597,7 @@ def _leave_a_card(chat: str, block: int, *, pane_override: int | None = None) ->
                 max_seq = seq
         jobs.write_json(
             kept / f"{pane}.json",
-            {"pane": pane, "to": block, "chat": chat, "at": int(now), "at_exact": now, "seq": max_seq + 1},
+            {"pane": pane, "to": block, "chat": chat, "at": int(now), "at_exact": now, "seq": max_seq + 1, "earlier": earlier[:MOVES_KEPT]},
         )
     except OSError:
         return False  # it stays a tab

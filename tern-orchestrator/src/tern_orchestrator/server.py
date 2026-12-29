@@ -629,7 +629,7 @@ ConfirmMoved = Annotated[
 def _moved_lead() -> str | None:
     """Why the chat that is calling isn't the lead any more. A timer it set for itself can still wake it."""
     pane = jobs.lead_pane()
-    to = jobs.moved_to(pane, chat=jobs.caller_chat_id(pane))
+    to = jobs.moved_to(pane, chat=jobs.sure_chat_id(pane))
     if to is None:
         return None
     with contextlib.suppress(DelegateError):

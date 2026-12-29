@@ -46,7 +46,8 @@ def desk(tmp_path, monkeypatch):
     Desk.asked, Desk.tabs, Desk.names, Desk.wrote = [], [], [], ["claude-1"]
     monkeypatch.setenv("TERN_ORCH_HANDOFFS", str(tmp_path / "handoffs"))
     monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
-    monkeypatch.delenv("TERN_PANE", raising=False)
+    for name in ("TERN_PANE", "CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):  # the tests may run inside an agent's chat
+        monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(panel, "SLOTS", SLOTS)
     monkeypatch.setattr(handover, "_centaur", centaur)
     monkeypatch.setattr(tern, "new_tab", lambda cwd, argv: Desk.tabs.append((cwd, argv)) or 7)
@@ -327,6 +328,13 @@ def test_words_from_both_sides_of_a_gemini_split_are_one_chat(split, pair):
     assert handover.find_chat_for_pane(1, title=by["a"]["title"]) == by["b"]
     pair.panes[1]["args"] = ["acp", "--typed=agy"]  # nor without a launch to go by
     assert handover.find_chat_for_pane(1, hints=[EARLY, only("b")], title=by["a"]["title"]) == by["b"]
+
+
+def test_the_opening_two_claude_branches_share_picks_neither(split, pair):
+    split("Claude", b="a")
+    pair.panes[1]["args"] = ["acp", "--typed=claude"]  # no launch to go by, only what is on screen
+    with pytest.raises(DelegateError, match="ambiguous: 2"):
+        handover.find_chat_for_pane(1, hints=[EARLY])
 
 
 def test_a_claude_parent_that_went_on_is_not_its_copy(split):

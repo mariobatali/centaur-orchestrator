@@ -66,8 +66,8 @@ delegates are at work, where, and what they noted, so leads in T3 and OMP see th
 - `delegate_spawn` refuses a provider whose quota is used up, and an effort listed under
   `confirm_efforts` in `core/routes.toml` unless `confirm_effort: true` says the owner approved it.
   The same model through the omp pass or OpenCode has the same rule. Prepaid OpenCode is off unless
-  `[overflow] off` in `core/routes.toml` is `[]`: nothing is sent there, whatever is confirmed. Switched
-  on, it needs `confirm_spend: true`. `centaur route` answers `CONFIRM` in the same cases and names the flags.
+  `[overflow] off` in `core/routes.toml` is `[]`: nothing is sent there, whatever is confirmed. The Sessions
+  page follows that after `centaur sync-rules`. Switched on, it needs `confirm_spend: true`. `centaur route` answers `CONFIRM` in the same cases and names the flags.
 - A running job moves to another subscription only when its provider says the window or budget is used
   up. The result's `transfers` then says from where to where, on what evidence and whether it costs
   money. A limit that passes within 15 minutes, or text that merely mentions limits, stays put and is
@@ -75,6 +75,7 @@ delegates are at work, where, and what they noted, so leads in T3 and OMP see th
 - `delegate_spawn` refuses the omp pass when its weekly usage can't be read, as `centaur route` does.
 - A chat that was moved to another tab can't start or direct delegates while that tab is open, unless
   `confirm_moved: true` says the owner came back to it. A timer the old chat set for itself outlives the move.
+  A new Claude or Codex chat in that old tab leads its own work. For an app that doesn't say which chat is calling, confirm.
 - A turn that runs longer than an hour is stopped and reported as failed; `delegate_send` can resume
   it. Set `TERN_ORCH_WALL_TIMEOUT_S` (seconds) where Tern starts to change that.
 - `tern-orch quota --json` gives each provider a `reason`: `ok`, `exhausted`, `no_login` or

@@ -96,51 +96,150 @@ local function wants_update(app: any): boolean
 	return app.can_update == true and app.behind ~= false
 end
 
-local function row(app: any): any
-	local have, latest = app.have or "", app.latest or ""
-	local text = if app.behind and have ~= "" then `{have} → {latest}` elseif app.behind then latest else have
-	if app.behind == false then
-		text ..= " · up to date"
-	end
-	local kids = {
-		ui.text({ ui.span(app.name, "strong"), ui.span("  " .. text, if app.behind then "warning" else "muted") }),
-	}
-	if (app.note or "") ~= "" then
-		table.insert(kids, ui.text(ui.span(app.note, "muted")))
-	end
+-- Page parts -----------------------------------------------------------------
+-- The phone app ignores updates.css, so everything that holds the page together is a prop here: sizes come in
+-- lines and cells, dividers are Tern's own rules. The same look as the Sessions page (../sessions).
+
+local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb
+local TAP = { w = "6.2ch", h = TAP_H.h }
+local ACT = { w = "14ch", h = TAP_H.h } -- one width, so the buttons share a rail
+
+local function text(key: string, spans: any, props: any?): any
+	local n = ui.text(spans)
+	n.p = n.p or {}
+	n.p.key = key
+	for k, v in props or {} do n.p[k] = v end
+	return n
+end
+
+local function sub(key: string, spans: any): any
+	return text(key, spans, { role = "ledger-sub" })
+end
+
+local function heading(key: string, title: string, about: string?): any
+	local spans = { ui.span(title, "title strong") }
+	if about then table.insert(spans, ui.span("  " .. about, "muted")) end
+	return ui.node("row", { key = key, role = "ledger-head", align = "center", min = { h = "2.1lines" } }, {
+		text("label", spans, { grow = 1, basis = 0 }),
+	})
+end
+
+local function row_divider(key: string): any
+	return ui.node("rule", { key = key, role = "ledger-div", max = { h = "0.55lines" } })
+end
+
+local function section_divider(key: string): any
+	return ui.node("rule", { key = key, role = "ledger-sec-div", max = { h = "1.1lines" } })
+end
+
+-- What it is and what is known about it, then its button or its version on the right edge.
+local function ledger_row(key: string, what: { any }, side: any?, height: string?): any
+	local kids = { ui.node("col", { key = "what", grow = 1, basis = 0 }, what) }
+	if side then table.insert(kids, side) end
+	return ui.node("row", { key = key, role = "ledger-row", gap = "md", align = "center", min = { h = height or "2.4lines" } }, kids)
+end
+
+local function app_row(app: any): any
+	local have, latest, note = app.have or "", app.latest or "", app.note or ""
+	local button: any = nil
 	if app.behind and (app.link or "") ~= "" then
-		table.insert(kids, ui.button("Download on this phone", { key = "get", icon = "download", variant = "primary", actions = { click = "get" } }))
+		button = ui.button("Download", { key = "get", icon = "download", variant = "default", min = ACT, shrink = 0,
+			title = "Download on this phone", actions = { click = "get" } })
 	elseif app.can_update and app.behind ~= false then
-		local label = if app.behind then "Update" else "Check and update"
-		table.insert(kids, ui.button(label, { key = "up", disabled = applying(), actions = { click = "up:" .. app.id } }))
+		button = ui.button("Update", { key = "up", variant = "default", min = ACT, shrink = 0, disabled = applying(),
+			title = if app.behind then nil else "Check and update", actions = { click = "up:" .. app.id } })
 	end
-	return ui.card(nil, kids, { key = app.id })
+
+	local version = if have ~= "" then have else latest
+	local about, side = {}, button
+	if app.behind then
+		if have ~= "" then table.insert(about, ui.span(have .. " → ", "muted")) end
+		table.insert(about, ui.span(latest, "warning strong"))
+	elseif version ~= "" and button then
+		table.insert(about, ui.span(version, "muted"))
+	elseif version ~= "" then -- no button, so the right edge is free for it
+		side = text("version", ui.span(version, "muted"), { shrink = 0, wrap = "none", role = "ledger-sub" })
+	end
+	if note ~= "" then
+		table.insert(about, ui.span((if #about > 0 then " · " else "") .. note, "muted"))
+	end
+
+	local what = { text("name", ui.span(app.name, "strong"), { role = "ledger-title" }) }
+	if #about > 0 then table.insert(what, sub("about", about)) end
+	if button and (app.link or "") ~= "" then
+		table.insert(what, sub("where", ui.span("Downloads on the device you tap", "muted")))
+	end
+	return ledger_row(app.id, what, side, if button or #about > 0 then nil else "1.8lines")
+end
+
+local function add_group(kids: { any }, key: string, title: string?, apps: { any })
+	if #apps == 0 then return end
+	if title then
+		table.insert(kids, section_divider(key .. "-sec"))
+		table.insert(kids, heading(key, title))
+	end
+	for i, app in apps do
+		if i > 1 then table.insert(kids, row_divider("div-" .. app.id)) end
+		table.insert(kids, app_row(app))
+	end
 end
 
 local function view(): any
-	local at = get("checked", "number")
+	local at, failed = get("checked", "number"), get("failed", "string")
+	local waiting, manual, unsure, current = {}, {}, {}, {}
+	for _, app in get("apps", "table") or {} do
+		local here = (app.link or "") ~= "" or app.can_update
+		table.insert(if app.behind == false then current elseif not app.behind then unsure elseif here then waiting else manual, app)
+	end
+	for _, app in manual do -- the ones with a button come first
+		table.insert(waiting, app)
+	end
+
+	-- The headline is the answer. An old list says nothing about today, so a failed check can't say "up to date".
+	local title = if #waiting == 1 then "1 update waiting" elseif #waiting > 1 then `{#waiting} updates waiting`
+		elseif #current > 0 and #unsure == 0 and not failed then "Everything is up to date"
+		elseif #current > 0 and not failed then "No updates waiting" else "Updates"
 	local status = if checking then "Checking…" elseif applying() then "Updating…" elseif at then os.date("Checked %b %d, %H:%M", at) else ""
-	local kids = {
-		ui.text({ ui.span("Updates", "title"), ui.span("   " .. status, "muted") }),
-		ui.node("row", { key = "bar", gap = "sm" }, {
-			ui.button("Check now", { key = "check", busy = checking, actions = { click = "check" } }),
-			ui.button(if auto() then "Automatic: on" else "Automatic: off", {
-				key = "auto", on = auto(), title = "Update Claude Code, Codex and Antigravity by themselves while idle", actions = { click = "auto" },
+	local kids: { any } = {
+		ui.node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", min = TAP_H }, {
+			ui.node("col", { key = "head", grow = 1, basis = 0 }, {
+				text("title", ui.span(title, "title strong")),
+				sub("status", ui.span(status, if applying() and not checking then "accent" else "muted")),
 			}),
+			ui.button("Check now", { key = "check", icon = "repeat", variant = "default", min = ACT, shrink = 0, busy = checking, actions = { click = "check" } }),
 		}),
 	}
-	local failed = get("failed", "string")
 	if failed then
-		table.insert(kids, ui.card("Couldn't check", { ui.text(failed) }, { key = "failed", tone = "error" }))
+		table.insert(kids, ui.node("row", { key = "failed", gap = "sm", align = "start" }, {
+			ui.node("icon", { key = "ic", name = "warn", tone = "error" }),
+			text("why", { ui.span("Couldn't check  ", "strong error"), ui.span(failed, "") }, { grow = 1, basis = 0 }),
+		}))
 	end
-	for _, app in get("apps", "table") or {} do
-		table.insert(kids, row(app))
+	if #waiting > 0 then
+		table.insert(kids, ui.node("spacer", { key = "head-gap", size = "xs" }))
 	end
+	add_group(kids, "waiting", nil, waiting)
+	add_group(kids, "unsure", "Can't tell", unsure)
+	add_group(kids, "current", "Up to date", current)
+
+	table.insert(kids, section_divider("auto-sec"))
+	table.insert(kids, ledger_row("automatic", {
+		text("name", ui.span("Automatic updates", "strong"), { role = "ledger-title" }),
+		sub("note", ui.span("Claude Code, Codex and Antigravity, while idle", "muted")),
+	}, ui.button(if auto() then "On" else "Off", {
+		key = "auto", variant = "default", on = auto(), min = ACT, shrink = 0,
+		title = "Update Claude Code, Codex and Antigravity by themselves while idle", actions = { click = "auto" },
+	})))
+
 	local said = get("said", "string")
 	if said then
-		table.insert(kids, ui.card("Last update", { ui.text(said) }, { key = "said" }))
+		local when, what = string.match(said, "^([^\n]*)\n(.*)$")
+		table.insert(kids, section_divider("said-sec"))
+		table.insert(kids, heading("said", "Last update", when))
+		table.insert(kids, text("said-text", ui.span(what or said, if string.find(said, "Not updated: ", 1, true) then "error" else "")))
 	end
-	return { main = ui.col(kids) }
+	-- One child, because Tern spaces the page root's own children far apart.
+	return { main = ui.col({ ui.node("col", { key = "ledger", role = "ledger", gap = "xs" }, kids) }) }
 end
 
 tern.block.define("page", {

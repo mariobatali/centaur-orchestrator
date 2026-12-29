@@ -185,6 +185,7 @@ local function active_row(f: any): any
 		ui.button("Save", { key = "save", icon = "download", variant = "default", min = ACT, shrink = 0, actions = { click = "save:" .. f.token } })) }
 	local kind = string.lower(string.match(f.path, "%.(%w+)$") or "")
 	if table.find(PICTURES, kind) then
+		table.insert(kids, ui.node("spacer", { key = "above", size = "xs" }))
 		table.insert(kids, ui.node("media", { key = "picture", path = f.path, max = { h = "14lines" } }))
 		table.insert(kids, ui.node("spacer", { key = "gap", size = "sm" }))
 	end

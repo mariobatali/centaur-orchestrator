@@ -186,7 +186,7 @@ class Board:
             self._room(entries, by)
             if ref and not any(e.seq == ref for e in entries):
                 raise DelegateError(f"there is no #{ref} on this board")
-            return self._append(by, turn, op="post", kind=kind, text=text, ref=ref)
+            return self._append(by, turn, op="post", kind=kind, text=text, ref=ref or None)
 
     def claims(self, entries: Iterable[Entry] | None = None) -> dict[str, Entry]:
         """Who holds what now. A claim ends with its time, its release, or its holder's turn."""

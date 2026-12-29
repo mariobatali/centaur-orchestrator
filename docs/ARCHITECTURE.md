@@ -47,8 +47,9 @@
 
 ## Project Memory & Coordination Scopes
 
-Coordination works at two distinct scopes:
+Coordination works at three distinct scopes:
 - **Per-project delegate board (automatic, zero setup):** `tern-orchestrator` scopes `NOTES:` (`fact:` / `fail:` / `done:`) automatically by git common dir (or folder) and injects recent relevant notes into every `share` delegate on that project — even brand-new repos not listed in `machine.json`. Direct `centaur status <dir>` and `centaur brief --repo <dir>` likewise work on any repo immediately.
+- **Live board of one run (automatic):** `share` delegates at work at the same time, for one lead on one repo, post findings and claim pieces of work while they work, across `claude`, `codex` and `agy`. The lead reads and steers with `delegate_board`. Judges and isolated explorers are started without it. See [`tern-orchestrator/README.md`](../tern-orchestrator/README.md#the-live-board).
 - **Workspace-wide dashboard (`machine.json` allowlist):** `centaur status` (with no arguments), generated `MACHINE.md` tables, and round cleanup read an explicit repo list from the profile's `machine.json` so archive/scratch folders are skipped and every tracked repo has an explicit `push` policy (`auto`, `ask`, or `never`).
 
 Memory is git-only. Durable taste rules, lessons, and decisions live in each repo's `AGENTS.md` and commit history. Agents catch up with `centaur brief`, then `delegate_status` (Tern), `t3_thread_search`/`t3_thread_read` (T3), and `git log`.

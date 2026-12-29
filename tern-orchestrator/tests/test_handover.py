@@ -280,6 +280,239 @@ def test_conflicting_hints_clear_contradiction_unknown_app_and_path_words(pair):
     assert handover._guess_app("pwsh -NoLogo", "") is None
 
 
+FILE = "handoff-claude-12345678-0a1b2c3d.md"
+EARLY, LATE = "make the figure look cooler please", "now the same thing but in dark blue"
+
+
+@pytest.fixture
+def split(pair):
+    """`split(app, child=parent, ...)` saves chats that split from each other. Pane 1 was opened from FILE, which `a` read."""
+
+    def make(app, **links):
+        pair.chats = [chat(f"{app.lower()}-{n}", app, ago=ago) for ago, n in enumerate(reversed(["a", *links]))]
+        by = {c["id"][-1]: c for c in pair.chats}
+        for n, c in by.items():
+            c["key"], c["parent"], c["text"] = f"key-{n}", f"key-{links[n]}" if links.get(n) else "", f"only {n} says this line"
+        by["a"]["text"] += f" read /handoffs/{FILE} first {EARLY}"
+        for n in links:
+            if app == "Claude" and links[n]:  # a Claude child is a copy
+                by[n]["text"] += " " + by[links[n]]["text"]
+        pair.panes[1] = {"cwd": ".", "args": ["acp", f"--typed={dict(Gemini='agy').get(app, app.lower())}", f"read /handoffs/{FILE} first"]}
+        return by
+
+    return make
+
+
+def only(n):
+    return f"only {n} says this line"
+
+
+@pytest.mark.parametrize("app", ["Gemini", "Claude"])
+def test_a_route_follows_a_split_to_the_chat_on_screen(split, app):
+    by = split(app, b="a", c="b")
+    by["b"]["text"] += LATE
+    assert handover.find_chat_for_pane(1, hints=[only("c")]) == by["c"]  # through both splits
+    # The tab keeps the title it had before the split, and that names the parent.
+    assert handover.find_chat_for_pane(1, hints=[only("c")], title=by["a"]["title"]) == by["c"]
+    assert handover.find_chat_for_pane(1, title=by["c"]["title"]) == by["c"]
+    by["c"]["parent"] = "key-gone"
+    assert handover.find_chat_for_pane(1, hints=[only("b"), LATE]) == by["b"]
+
+
+def test_words_from_both_sides_of_a_gemini_split_are_one_chat(split, pair):
+    by = split("Gemini", b="a")
+    # The panel sends the first and the latest message it sees. Only the parent's file has the first.
+    assert handover.find_chat_for_pane(1, hints=[EARLY, only("b")]) == by["b"]
+    assert handover.find_chat_for_pane(1, hints=[EARLY]) == by["b"]  # the parent stopped there for good
+    assert handover.find_chat_for_pane(1, title=by["a"]["title"]) == by["b"]
+    pair.panes[1]["args"] = ["acp", "--typed=agy"]  # nor without a launch to go by
+    assert handover.find_chat_for_pane(1, hints=[EARLY, only("b")], title=by["a"]["title"]) == by["b"]
+
+
+def test_a_claude_parent_that_went_on_is_not_its_copy(split):
+    by = split("Claude", b="a")
+    by["a"]["text"] += LATE  # after the copy was made, so on this screen is the parent
+    with pytest.raises(DelegateError, match="ambiguous: 2"):
+        handover.find_chat_for_pane(1, hints=[EARLY])  # shared opening cannot pick between independent branches
+    assert handover.find_chat_for_pane(1, hints=[LATE]) == by["a"]
+    assert handover.find_chat_for_pane(1, hints=[only("b")]) == by["b"]
+    with pytest.raises(DelegateError, match="conflicting transcript hints"):
+        by["b"]["text"] += "a line of its own, after the split"
+        handover.find_chat_for_pane(1, hints=[LATE, "a line of its own, after the split"])
+
+
+@pytest.mark.parametrize("app", ["Gemini", "Claude"])
+def test_two_splits_side_by_side_are_not_chosen_between(split, app):
+    by = split(app, b="a", c="a")
+    with pytest.raises(DelegateError, match="ambiguous"):
+        handover.find_chat_for_pane(1, hints=[EARLY])
+    for n in "bc":
+        by[n]["text"] += " " + LATE
+    with pytest.raises(DelegateError, match="ambiguous: 2"):
+        handover.find_chat_for_pane(1, hints=[LATE])
+    assert handover.find_chat_for_pane(1, hints=[LATE, only("b")]) == by["b"]
+
+
+@pytest.mark.parametrize("app", ["Gemini", "Claude"])
+def test_a_chat_that_did_not_split_from_the_launch_is_still_refused(split, pair, app):
+    by = split(app, b="a", c="")  # c: after /clear
+    for live in ({"hints": [only("c")]}, {"title": by["c"]["title"]}):
+        with pytest.raises(DelegateError, match="contradicts launch"):
+            handover.find_chat_for_pane(1, **live)
+    with pytest.raises(DelegateError, match="conflicting transcript hints"):
+        handover.find_chat_for_pane(1, hints=[only("b"), only("c")])
+    with pytest.raises(DelegateError, match="contradicts launch"):
+        handover.find_chat_for_pane(1, hints=[only("b")], title=by["c"]["title"])
+    with pytest.raises(DelegateError, match="launch flags conflict"):
+        handover.find_chat_for_pane(1, command="--resume key-c")
+    by["a"]["parent"] = "key-b"  # each says it came from the other, so neither is proof
+    by["b"]["text"] = only("b")
+    with pytest.raises(DelegateError, match="contradicts launch"):
+        handover.find_chat_for_pane(1, hints=[only("b")])
+
+
+def test_opened_from_the_child_with_words_only_the_parent_has(split, pair):
+    for app, flag in (("Claude", "--resume"), ("Gemini", "--conversation-id")):
+        by = split(app, b="a")
+        by["a"]["text"] += LATE
+        pair.panes[1]["args"] = pair.panes[1]["args"][:2] + [flag, "key-b"]
+        if app == "Gemini":  # said before the split, which this file doesn't have
+            assert handover.find_chat_for_pane(1, hints=[LATE]) == by["b"]
+        else:  # its copy would have them, had they been said before
+            with pytest.raises(DelegateError, match="contradicts launch"):
+                handover.find_chat_for_pane(1, hints=[LATE])
+
+
+@pytest.mark.parametrize("app", ["Gemini", "Claude"])
+def test_two_launch_ids_must_be_one_line(split, pair, app):
+    by = split(app, b="a", d=None)
+    for n, c in by.items():
+        c["key"] = f"key-{n * 4}"
+    by["b"]["parent"] = by["a"]["key"]
+    for flags in ([by["a"], by["d"]], [by["d"], by["a"]]):
+        pair.panes[1]["args"] = ["acp", "--resume", flags[0]["key"], "--session-id", flags[1]["key"]]
+        with pytest.raises(DelegateError, match="launch flags conflict"):
+            handover.find_chat_for_pane(1, hints=[only("b")])
+    for flags in ([by["a"], by["b"]], [by["b"], by["a"]]):
+        pair.panes[1]["args"] = ["acp", "--resume", flags[0]["key"], "--session-id", flags[1]["key"]]
+        assert handover.find_chat_for_pane(1, hints=[only("b")]) == by["b"]
+
+
+@pytest.mark.parametrize("panes, chosen", [((1, 2), ("a", "b")), ((1, 1), ("a", "b")), ((1, 1), ("b", "b"))])
+def test_one_line_is_moved_once_however_the_clicks_fall(split, pair, monkeypatch, panes, chosen):
+    """From two tabs, or twice from one: whoever waited for the lock finds that the move it asked for is done."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    by = split("Gemini", b="a")
+    pair.panes[7] = {"alive": True}  # the tab a move opens
+    picks = iter([by[n] for n in chosen])
+    monkeypatch.setattr(handover, "find_chat_for_pane", lambda *a, **kw: next(picks))
+    monkeypatch.setattr(handover.handoff_writer, "write_handoff", lambda *a, **kw: time.sleep(0.5) or ("note", "test"))
+
+    def route(pane):
+        try:
+            return cli._reroute_chat_pane(pane, "claude")["moved"]
+        except DelegateError as exc:
+            assert "just routed" in str(exc)
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        done = list(threads.map(route, panes))
+    assert len(pair.tabs) == 1 and done.count(None) == 1
+
+
+def test_a_chat_and_its_split_share_one_lock(split):
+    by = split("Gemini", b="a", c="b", d="a")
+    assert {handover.first_of(by[n]) for n in "abcd"} == {by["a"]["id"]}
+    by["c"]["parent"] = "key-gone"
+    assert handover.first_of(by["c"]) == by["c"]["id"]
+
+
+
+def test_a_launch_alone_never_picks_a_parent_over_its_child(split, pair):
+    """A launch says where a pane began. A Gemini parent ended where its child begins, so the chat is the child. A Claude
+    parent may be the one on this screen and its copy in another tab, and only the owner can tell."""
+    by = split("Gemini", b="a", c="b")
+    assert handover.find_chat_for_pane(1) == by["c"]
+    split("Gemini", b="a", c="a")
+    with pytest.raises(DelegateError, match="ambiguous: 2"):
+        handover.find_chat_for_pane(1)
+    by = split("Claude", b="a")
+    pair.panes[1]["args"] = ["acp", "--resume", "claude:key-aaaa"]
+    by["a"]["key"] = by["b"]["parent"] = "key-aaaa"
+    for folder in (".", "elsewhere"):
+        by["b"]["folder"] = folder
+        with pytest.raises(DelegateError, match="ambiguous: 2.*claude-b.*--chat"):
+            handover.find_chat_for_pane(1)
+
+
+def test_a_parent_and_its_child_are_moved_once(split, pair):
+    split("Gemini", b="a", c="b", d="a")
+    pair.panes[9] = {"pane": 9}
+    assert handover._leave_a_card("gemini-c", 9, pane_override=2)
+    assert handover._recent_moved_conflict("gemini-a", 1)["to"] == 9
+    assert handover._recent_moved_conflict("gemini-b", 1)["to"] == 9
+    assert handover._recent_moved_conflict("gemini-d", 1) is None  # another branch, so another chat
+    assert handover._recent_moved_conflict("gemini-a", 2) is None
+    assert handover._leave_a_card("gemini-a", 9, pane_override=2)
+    assert handover._recent_moved_conflict("gemini-c", 1)["to"] == 9
+
+
+def test_independent_claude_branches_route_independently(split, pair, monkeypatch):
+    by = split("Claude", b="a")
+    by["a"]["text"] += " unique parent line"
+    by["b"]["text"] += " unique child line"
+    pair.panes[7] = {"pane": 7, "alive": True}
+    monkeypatch.setattr(handover.handoff_writer, "write_handoff", lambda *a, **kw: ("note", "test"))
+    moved_b = cli._reroute_chat_pane(1, "codex", hints=["unique child line"])["moved"]
+    moved_a = cli._reroute_chat_pane(2, "codex", hints=["unique parent line"])["moved"]
+    assert {moved_a, moved_b} == {by["a"]["id"], by["b"]["id"]}
+    assert len(pair.tabs) == 2
+    with pytest.raises(DelegateError, match="just routed"):
+        cli._reroute_chat_pane(2, "codex", hints=["unique child line"])
+
+
+def test_overlapping_clicks_delayed_in_lookup_open_one_tab(split, pair, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    by = split("Gemini", b="a")
+    pair.panes[7] = {"pane": 7, "alive": True}
+    first_entered = Event()
+    second_done = Event()
+    calls = 0
+
+    def slow_lookup(pane, **kwargs):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            first_entered.set()
+            assert second_done.wait(timeout=5)
+            time.sleep(1.1)
+        return by["b"]
+
+    monkeypatch.setattr(handover, "find_chat_for_pane", slow_lookup)
+    monkeypatch.setattr(handover.handoff_writer, "write_handoff", lambda *a, **kw: ("note", "test"))
+
+    def click(is_first):
+        if not is_first:
+            assert first_entered.wait(timeout=5)
+        try:
+            return cli._reroute_chat_pane(1, "claude")["moved"]
+        except DelegateError as exc:
+            assert "just routed" in str(exc)
+            return None
+        finally:
+            if not is_first:
+                second_done.set()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        f1 = pool.submit(click, True)
+        f2 = pool.submit(click, False)
+        results = [f1.result(), f2.result()]
+    assert results == [None, by["b"]["id"]]
+    assert len(pair.tabs) == 1
+
+
 def test_exited_destination_pane_does_not_block_reroute(pair):
     assert handover._leave_a_card("claude-1", 9, pane_override=2)
     pair.panes[9] = {"pane": 9, "exited": True, "live": False, "alive": False}

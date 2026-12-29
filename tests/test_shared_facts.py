@@ -297,7 +297,49 @@ class MachineTests(unittest.TestCase):
 
 
 
+class OpenCodeOffTests(unittest.TestCase):
+    """As it ships: `[overflow] off` names OpenCode, so it is never offered, whatever its budget says."""
+
+    def test_no_task_is_ever_sent_there_or_offers_to_be(self):
+        dry = {**{p: OUT for p in ("claude", "codex", "agy", "stencil")}, "opencode": opencode()}
+        for task in routes.load_routes(REPO_ROOT)["tasks"]:
+            for q in (dry, fleet(codex=OUT, stencil=OUT, opencode=opencode()), {**dry, "claude": reading(session=96)}):
+                for effort in (None, "high", "xhigh"):
+                    for slices in (1, 3):
+                        res = routing.resolve_route(task, quota=q, requested_effort=effort, slices=slices, author_family="openai")
+                        said = json.dumps(res) + route_text.format_cli_route(res)
+                        self.assertNotIn("opencode", said.lower(), (task, effort, slices))
+                        self.assertNotIn("confirm_spend", said)
+        self.assertEqual(routing.resolve_route("build", quota=dry)["status"], "blocked")
+
+    def test_it_is_off_unless_the_list_says_otherwise(self):
+        for table in ({}, {"overflow": {}}, {"overflow": {"stencil_week_max": 40}}):
+            self.assertEqual(routes.overflow(table)["off"], ("opencode",))
+        self.assertEqual(routes.overflow({"overflow": {"off": []}})["off"], ())
+        self.assertEqual(routes.overflow({"overflow": {"off": ["Stencil"]}})["off"], ("stencil", "opencode"))
+        with self.assertRaisesRegex(ValueError, "unknown subscriptions: opencod"):
+            routes.validate_routes({**routes.load_routes(REPO_ROOT), "overflow": {"off": ["opencod"]}})
+        self.assertIn("opencode", routes.load_routes(REPO_ROOT)["overflow"]["off"])
+
+    def test_the_launcher_reads_the_switch_the_same_way(self):
+        panel = launcher_panel()
+        with tempfile.TemporaryDirectory() as tmp:
+            file = Path(tmp) / "routes.toml"
+            for text, off in (("[overflow]\noff = []\n", ()), ("[overflow]\n", ("opencode",)), ("[overflow]\noff = ['stencil']\n", ("stencil", "opencode")), ("[overflow]\noff = true\n", ("opencode",)), ("", ("opencode",)), ("not toml [", ("opencode",)), ('[overflow]\noff = "x"\n', ("opencode",))):
+                file.write_text(text, encoding="utf-8")
+                self.assertEqual(panel.load_overflow(file)["off"], off, text)
+            self.assertEqual(panel.load_overflow(Path(tmp) / "gone.toml")["off"], ("opencode",))
+
+
 class SubscriptionFailoverTests(unittest.TestCase):
+    def setUp(self):
+        # OpenCode ships switched off (above). These cover it for someone who turned it on.
+        data = routes.load_routes(REPO_ROOT)
+        data["overflow"]["off"] = []
+        on = patch.object(routing, "load_routes", lambda: data)
+        on.start()
+        self.addCleanup(on.stop)
+
     def test_exhausted_primary_routes_to_stencil_then_next_slot_then_opencode(self):
         # agy exhausted -> neon reroutes to stencil (same model)
         q1 = fleet(
@@ -504,7 +546,7 @@ class SubscriptionFailoverTests(unittest.TestCase):
                 self.assertEqual(panel.costs_money(fb["subscription"]), "confirm_spend" in routes.approvals(data, sid, "low", fb["subscription"]))
 
     def test_routes_validation_checks_overflow(self):
-        for section in ({"stencil_week_max": 0}, {"stencil_week_max": "50"}, {"confirm_spend": "opencode"}):
+        for section in ({"stencil_week_max": 0}, {"stencil_week_max": "50"}, {"confirm_spend": "opencode"}, {"off": "opencode"}, {"off": [1]}):
             with self.subTest(section=section), self.assertRaises(ValueError):
                 routes.validate_routes({**routes.load_routes(REPO_ROOT), "overflow": section})
 

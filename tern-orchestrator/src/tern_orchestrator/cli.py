@@ -716,6 +716,8 @@ def _resolve_reroute_target(target: str, current_slot: str | None) -> tuple[str,
     from . import panel
 
     t = target.strip().lower()
+    if panel.is_off(t):
+        raise DelegateError(f"{_REROUTE_LABELS.get(t, t)} is switched off ([overflow] off in core/routes.toml)")
     if t not in _REROUTE_TARGETS:
         raise DelegateError(f"unknown target {target!r}; use one of: {', '.join(_REROUTE_TARGETS)}")
     if t == "claude":
@@ -822,6 +824,8 @@ def _reroute_chat_pane(
 ) -> dict[str, Any]:
     from . import handoff_writer, handover
 
+    # Capture request time before lookup so a slower overlapping click is still rejected as duplicate.
+    asked = time.time()
     target_label = _REROUTE_LABELS.get(target.strip().lower(), target)
     if chat is None:
         handoff_writer.write_status_file(
@@ -831,11 +835,12 @@ def _reroute_chat_pane(
         pane, cwd=cwd, model=model, command=command, title=title, hints=hints
     )
     chat_id = saved["id"]
-    # Hold through publication of the moved card. Separate chats can still route concurrently.
-    lock = "route-" + re.sub(r"[^a-zA-Z0-9-]", "_", chat_id)
+    # Hold through publication of the moved card. Linear Gemini splits share a lock; independent forks do not.
+    lock_id = handover.first_of(saved) if saved.get("app") == "Gemini" else chat_id
+    lock = "route-" + re.sub(r"[^a-zA-Z0-9-]", "_", lock_id)
     try:
         with jobs._state_lock(lock):
-            if chat is None and (conflict := handover._recent_moved_conflict(chat_id, pane)):
+            if chat is None and (conflict := handover._recent_moved_conflict(chat_id, pane, asked)):
                 raise DelegateError(
                     f"chat {chat_id} was just routed from pane {conflict['pane']} to pane {conflict['to']}; "
                     f"pass --chat {chat_id} to force"

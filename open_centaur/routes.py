@@ -36,6 +36,8 @@ def overflow(data: dict[str, Any]) -> dict[str, Any]:
     """`[overflow]` with its defaults. tern-orchestrator's `panel.load_overflow` must read it the same way."""
     raw = data.get("overflow") or {}
     return {
+        # Only an empty list turns what is prepaid on, so a list that names something else doesn't.
+        "off": tuple(dict.fromkeys([*(str(x).lower() for x in off), *PREPAID])) if (off := raw.get("off", PREPAID)) else (),
         "stencil_week_max": float(raw.get("stencil_week_max", 50)),
         "confirm_spend": tuple(str(x).lower() for x in raw.get("confirm_spend", PREPAID)),
     }
@@ -52,6 +54,20 @@ def approvals(data: dict[str, Any], sid: str, effort: str, subscription: str | N
     if subscription and subscription.lower() in overflow(data)["confirm_spend"]:
         needs.append("confirm_spend")
     return needs
+
+
+def subscription_for(provider: str, model: str | None = None) -> str:
+    """The subscription bucket implied by `(provider, model)`."""
+    prov = provider.strip().lower()
+    if prov == "omp" and model:
+        low = model.strip().lower()
+        if low.startswith("stencil/"):
+            return "stencil"
+        if low.startswith("opencode"):  # opencode-zen/, opencode-go/, opencode/
+            return "opencode"
+        if low.startswith("llama.cpp/"):
+            return "glimmer"
+    return prov
 
 
 def _is_retired(model: str, retired: set[str]) -> bool:
@@ -78,9 +94,13 @@ def validate_routes(data: dict[str, Any]) -> None:
     cap = spill.get("stencil_week_max", 50)
     if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap <= 100:
         raise ValueError("[overflow] stencil_week_max must be a percentage from 1 to 100")
-    ask = spill.get("confirm_spend", [])
-    if not isinstance(ask, list) or not all(isinstance(x, str) and x.strip() for x in ask):
-        raise ValueError("[overflow] confirm_spend must be a list of subscriptions")
+    for key in ("confirm_spend", "off"):
+        names = spill.get(key, [])
+        if not isinstance(names, list) or not all(isinstance(x, str) and x.strip() for x in names):
+            raise ValueError(f"[overflow] {key} must be a list of subscriptions")
+    known = {str(fb.get("subscription")).lower() for s in slots.values() for fb in s.get("fallbacks") or () if isinstance(fb, dict)}
+    if unknown := [x for x in spill.get("off", []) if x.lower() not in known | set(PREPAID)]:
+        raise ValueError(f"[overflow] off names unknown subscriptions: {', '.join(unknown)}")
 
     for name, spec in data.get("wrappers", {}).items():
         efforts = spec.get("efforts")
@@ -132,9 +152,17 @@ def validate_routes(data: dict[str, Any]) -> None:
                 for field in ("provider", "subscription", "model"):
                     if not str(fb.get(field, "")).strip():
                         raise ValueError(f"Slot {sid!r} fallback #{idx + 1} missing {field}")
+                fb_prov = str(fb["provider"]).strip()
+                fb_sub = str(fb["subscription"]).strip()
                 fb_model = str(fb["model"]).strip()
                 if _is_retired(fb_model, retired):
                     raise ValueError(f"Slot {sid!r} fallback #{idx + 1} references retired model {fb_model!r}")
+                implied = subscription_for(fb_prov, fb_model)
+                if implied != fb_sub.lower():
+                    raise ValueError(
+                        f"Slot {sid!r} fallback #{idx + 1} subscription {fb_sub!r} does not match "
+                        f"{fb_prov}/{fb_model} (expected {implied!r})"
+                    )
 
         t3_spec = spec.get("t3")
         if t3_spec is not None:

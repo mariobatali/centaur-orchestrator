@@ -474,30 +474,46 @@ def _team(pane: int | None) -> str:
     return f"{_origin_window() or ''}/{pane}" if pane is not None else _CHAT
 
 
+def _lead() -> dict[str, Any]:
+    """Who is calling, for the job it gives out or follows up. `lead_server` only for a server that has one chat."""
+    global _SHARED
+    pane = lead_pane()
+    chat = sure_chat_id(pane)
+    _SHARED = _SHARED or (chat or "").startswith("omp-")
+    return {"lead_pane": pane, "lead_chat": chat, "lead_server": None if _SHARED else _CHAT}
+
+
+_SHARED = False  # OMP's chats all use one server: then an unknown id says nothing about who is calling
+
+
 def _same_lead(a: dict[str, Any], b: dict[str, Any], homes: dict[Any, int | None]) -> bool:
-    """Whether one chat gave out both jobs. The only place that decides it for the board.
+    """Whether one chat leads both jobs. The only place that decides it for the board.
 
     The app's own id for the chat settles it. An app that gives none is known by its tab and the tool server it
-    started, which is one per chat. A chat that was moved to another tab is still the same lead. `homes` saves asking Tern twice.
+    started, which is one per chat. A chat that was moved to another tab is still the same lead. When neither says
+    who it was, it is not the same. `homes` saves asking Tern twice.
     """
     ids = a.get("lead_chat"), b.get("lead_chat")
     if all(ids):
         if ids[0] == ids[1]:
             return True
-    elif a.get("lead_server") and (a["lead_server"], a.get("parent_pane")) == (b.get("lead_server"), b.get("parent_pane")):
+    elif a.get("lead_server") and (a["lead_server"], a.get("lead_pane")) == (b.get("lead_server"), b.get("lead_pane")):
         return True
 
     def home(job: dict[str, Any]) -> int | None:
         """The tab its lead was moved to, if it was."""
-        pane, chat = job.get("parent_pane"), job.get("lead_chat")
+        pane, chat, server = job.get("lead_pane"), job.get("lead_chat"), job.get("lead_server")
         if not isinstance(pane, int):
             return None
-        if (pane, chat) not in homes:
-            homes[pane, chat] = moved_to(pane, chat=chat)
-        return homes[pane, chat]
+        if (pane, chat, server) not in homes:
+            if not chat and server:  # the move names the chat by an id that its app never told us
+                left = moves(state_home() / "moved" / f"{pane}.json")
+                chat = next((m.get("chat") for m in left if m.get("server") == server), None)
+            homes[pane, job.get("lead_chat"), server] = moved_to(pane, chat=chat) if chat else None
+        return homes[pane, job.get("lead_chat"), server]
 
     at = home(a), home(b)
-    return (at[0] is not None and at[0] in (b.get("parent_pane"), at[1])) or (at[1] is not None and at[1] == a.get("parent_pane"))
+    return (at[0] is not None and at[0] in (b.get("lead_pane"), at[1])) or (at[1] is not None and at[1] == a.get("lead_pane"))
 
 
 def _siblings(job: dict[str, Any]) -> list[tuple[Path, dict[str, Any], bool]]:
@@ -511,7 +527,9 @@ def _siblings(job: dict[str, Any]) -> list[tuple[Path, dict[str, Any], bool]]:
             and other.get("notes") in ("share", "blind")
             and other.get("repo") == job["repo"]
         ):
-            same = _same_lead(other, job, homes)
+            same = False
+            with suppress(DelegateError, *_DAMAGED):
+                same = _same_lead(other, job, homes)
             if same or other.get("team") == job["team"]:
                 found.append((job_dir, other, same))
     return found
@@ -584,34 +602,31 @@ def _run_for(job: dict[str, Any], siblings: list[tuple[Path, dict[str, Any], boo
         return None, []
     with suppress(DelegateError, *_DAMAGED):
         beside = [
-            (run, d, other)
+            (run, d, other, same)
             for d, other, same in siblings
-            if same and other.get("notes") == "share" and (run := _live_run(d))
+            if other.get("notes") == "share" and (run := _live_run(d))
         ]
-        if beside:
-            run = beside[0][0]
-            return run, [_mate(d, other) for its, d, other in beside if its == run]
+        strange = {run for run, _, _, same in beside if not same}  # a doubt about one of them is a doubt about the board
+        if run := next((run for run, *_ in beside if run not in strange), None):
+            return run, [_mate(d, other) for its, d, other, _ in beside if its == run]
         runboard.prune(state_home() / "boards", live_runs)
         return f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}", []
     return None, []
 
 
 def live_runs(lead: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
-    """The boards in use, with one of the delegates on each. `lead`: only those of that chat (`_lead`)."""
+    """The boards in use, with one of the delegates on each. `lead`: only those where it leads everyone (`_lead`)."""
     homes: dict[Any, int | None] = {}
     found: dict[str, dict[str, Any]] = {}
+    others: set[str] = set()
     for job_dir in (state_home() / "jobs").glob("*-*"):
-        if run := _live_run(job_dir):
-            job = read_record(job_dir / "job.json")
-            if lead is None or _same_lead(job, lead, homes):
+        with suppress(DelegateError, *_DAMAGED):
+            if run := _live_run(job_dir):
+                job = read_record(job_dir / "job.json")
+                if lead is not None and not _same_lead(job, lead, homes):
+                    others.add(run)
                 found[run] = job
-    return found
-
-
-def _lead(pane: int | None = None) -> dict[str, Any]:
-    """Who is calling, as every job it gives out remembers it."""
-    pane = lead_pane() if pane is None else pane
-    return {"parent_pane": pane, "lead_chat": sure_chat_id(pane), "lead_server": _CHAT}
+    return {run: job for run, job in found.items() if run not in others}
 
 
 def from_repo_root(delegate_id: str, key: str) -> str:
@@ -909,7 +924,8 @@ def spawn(
         raise DelegateError(f"cwd must be an existing absolute folder: {cwd}")
     folder = folder.resolve()
     exe = providers.find_exe(p)
-    lead = lead_pane()
+    caller = _lead()
+    lead = caller["lead_pane"]
 
     delegate_id = f"{provider}-{secrets.token_hex(3)}"
     tree = gitinfo.add_worktree(folder, worktree_home(), delegate_id) if worktree else None
@@ -926,10 +942,11 @@ def spawn(
             "cwd": str(run_in),
             "worktree": tree,
             "git": gitinfo.snapshot(run_in, read_only=access == "read"),
+            "parent_pane": lead,
             "parent_window": _origin_window(),
             "notes": notes,
             "team": _team(lead),
-            **_lead(lead),
+            **caller,
             "repo": gitinfo.repo_key(folder),
             "pane": None,
             "created_at": time.time(),
@@ -948,6 +965,7 @@ def spawn(
 
 
 def send(delegate_id: str, prompt: str) -> None:
+    caller = _lead()  # asks Tern: not under the lock
     with _state_lock():
         job_dir = _job_dir(delegate_id)
         job = read_json(job_dir / "job.json")
@@ -964,6 +982,9 @@ def send(delegate_id: str, prompt: str) -> None:
         exe = providers.find_exe(providers.get(job["provider"]))
         # Unknown means now: better to miss a note than to repeat them all.
         last = read_record(_turns(job_dir)[-1] / "spec.json").get("started_at", time.time())
+        if any(job.get(k) != v for k, v in caller.items()):  # who follows it up leads it now
+            job |= caller
+            write_json(job_dir / "job.json", job)
         turn = _start_turn(
             job, exe, prompt, number=state["turn"] + 1, resume=state["session_id"], since=last
         )

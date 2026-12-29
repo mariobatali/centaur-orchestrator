@@ -218,6 +218,9 @@ KEY = "sk-" + "a1B2" * 6
         ('{"token": "' + 'abcd123456"}', '{"token": [key removed]}'),
         ("tokenValue=" + "abcd123456", "tokenValue=[key removed]"),
         ("const nextToken = lexer.peek(); token: Token2 = next()", "const nextToken = lexer.peek(); token: Token2 = next()"),
+        ("Authorization: Basic " + "dXNlcjpwYXNz", "Authorization: [key removed]"),
+        ("sent Cookie: sessionid=" + "abc123; theme=dark" + " and got 403", "sent Cookie: [key removed] and got 403"),
+        ("authorization: the caller checks it", "authorization: the caller checks it"),
         ("API_TOKEN: " + "abcdefgh123456", "API_TOKEN: [key removed]"),
         ("password=" + "hunter2", "password=[key removed]"),
         ("-----BEGIN\tRSA PRIVATE KEY----- abc", "[key removed]"),
@@ -592,7 +595,7 @@ def test_another_chat_cannot_open_the_board_and_a_moved_one_can(quick, repo, mon
     with pytest.raises(DelegateError, match="another chat"):
         jobs.board_of(one)
     path = jobs.state_home() / "jobs" / one / "job.json"
-    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "parent_pane": 5}), "utf-8")
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "lead_pane": 5, "lead_chat": "codex-a"}), "utf-8")
     monkeypatch.setattr(jobs, "moved_to", lambda pane, chat=None: 77 if pane == 5 else None)
     assert jobs.board_of(one) == spec(one)["board"]
 
@@ -704,7 +707,7 @@ def test_of_two_chats_moved_out_of_a_tab_each_keeps_its_own(quick, repo, monkeyp
     monkeypatch.setattr(jobs, "sure_chat_id", lambda pane: {8: "claude-c", 9: "claude-d"}.get(pane, "codex-first"))
     one = jobs.spawn("claude", "a", str(repo), notes="share")
     path = jobs.state_home() / "jobs" / one / "job.json"
-    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "parent_pane": 5}), "utf-8")
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "lead_pane": 5}), "utf-8")
     monkeypatch.setattr(jobs.tern, "pane_info", lambda pane: {"alive": True})
     moved = jobs._state_dir("moved") / "5.json"
     moved.write_text(json.dumps({"to": 9, "at": 20, "chat": "codex-second", "earlier": [{"to": 8, "at": 10, "chat": "codex-first"}]}))
@@ -816,3 +819,67 @@ def test_two_files_are_two_claims(board, one, other):
     board.claim(A, 1, one)
     board.claim(B, 1, other)
     assert len(board.claims()) == 2
+
+
+# -- and by the fourth ----------------------------------------------------------------------------------
+
+
+def test_someone_in_doubt_keeps_the_others_off_the_board(quick, repo, lead):
+    lead(5, "claude-a", "s1")
+    one, run = share(repo)
+    lead(5, None, "s1")
+    assert share(repo)[1] == run  # same tab, same server: the app has just not said it yet
+    lead(5, "claude-b", "s1")
+    assert share(repo)[1] != run
+    with pytest.raises(DelegateError, match="another chat"):
+        jobs.board_of(one)
+    assert jobs.board_of(None) != run
+
+
+def test_omp_chats_share_a_server_so_an_unknown_one_is_nobody(quick, repo, lead, monkeypatch):
+    monkeypatch.setattr(jobs, "_SHARED", False)
+    lead(5, "omp-a", "s1")
+    _, run = share(repo)
+    lead(5, None, "s1")
+    assert share(repo)[1] != run
+
+
+def test_a_move_takes_along_only_the_chat_that_moved(quick, repo, lead):
+    lead(5, None, "s1")
+    one, first = share(repo)
+    lead(5, None, "s2")
+    two, second = share(repo)
+    (jobs._state_dir("moved") / "5.json").write_text(json.dumps({"to": 8, "at": 10, "chat": "gemini-b", "server": "s2"}))
+    lead(8, "claude-c", "s3")
+    assert jobs.board_of(two) == second == jobs.board_of(None)
+    with pytest.raises(DelegateError, match="another chat"):
+        jobs.board_of(one)
+
+
+@pytest.mark.parametrize("old", [{}, {"lead_pane": 5, "lead_chat": "codex-a", "lead_server": "s1"}])
+def test_whoever_follows_a_delegate_up_leads_it(quick, repo, lead, old):
+    """Also one saved before leads were recorded."""
+    lead(5, "codex-a", "s1")
+    one = jobs.spawn("claude", "a", str(repo), notes="share")
+    path = jobs.state_home() / "jobs" / one / "job.json"
+    saved = json.loads(path.read_text("utf-8"))
+    path.write_text(json.dumps({k: v for k, v in saved.items() if not k.startswith("lead_")} | old), "utf-8")
+    quick(one, session_id="s")
+    lead(6, "claude-b", "s2")
+    two, run = share(repo)
+    jobs.send(one, "more")
+    assert spec(one, 2)["board"] == run == jobs.board_of(one)
+    assert json.loads(path.read_text("utf-8"))["parent_pane"] == saved["parent_pane"]
+
+
+def test_a_record_with_a_senseless_lead_does_not_stop_a_spawn(quick, repo, lead):
+    lead(5, "codex-a", "s1")
+    one, run = share(repo)
+    path = jobs.state_home() / "jobs" / one / "job.json"
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "lead_chat": [], "lead_server": {}, "lead_pane": 7}), "utf-8")
+    assert share(repo)[1] not in (None, run) and jobs.board_of(None)
+
+
+def test_quoting_the_boards_words_loses_nothing():
+    ask = f"Change this sentence: {teamnotes.BESIDE}\nThen run the tests.\n\nAnd commit."
+    assert teamnotes.without_board(ask) == ask

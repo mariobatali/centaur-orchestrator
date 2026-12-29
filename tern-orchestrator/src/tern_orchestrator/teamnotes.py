@@ -84,11 +84,7 @@ def _dedupe_known(known: str, seen: set[str]) -> str:
 
 def without_board(prompt: str) -> str:
     """The brief for a CLI that takes over a job and has no board."""
-    start = prompt.rfind(BESIDE)
-    if start < 0:
-        return prompt
-    end = prompt.find("\n\n", start)
-    return prompt[:start].rstrip() + (prompt[end:] if end >= 0 else "")
+    return re.sub(r"\n*" + re.escape(BESIDE) + r"(?:\n- [^\n]*)+", "", prompt)
 
 
 def brief(prompt: str, notes: list[Note], mode: str, known: str = "", mates: Iterable[str] = ()) -> tuple[str, int]:

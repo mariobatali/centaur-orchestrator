@@ -61,12 +61,14 @@ _SECRETS = (
         r"|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|tskey-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)"
     ),
     re.compile(r"(?i)\bbearer\s+[\w.~+/=-]{12,}"),
+    re.compile(r"(?i)(?<=authorization: )(?:basic|digest|token|negotiate|apikey)\s+[\w.~+/=-]{6,}"),
+    re.compile(r"(?i)(?<=cookie: )[\w-]+=[^\s;]+(?:;\s*[\w-]+=[^\s;]+)*"),
     re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+(?=@)"),
 )
 _SECRET_PAIRS = (
     # A name that says it holds a secret, whatever the value looks like.
     re.compile(
-        r"""(?ix)\b([\w-]*(?:secret|passw(?:or)?d|pwd|(?:api|access|private|signing|encryption|account)[_-]?key
+        r"""(?ix)\b([\w-]*(?:secret|passw(?:or)?d|pwd|(?:api|access|private|signing|encryption|account)[_-]?key|sess(?:ion)?[_-]?id
         |(?:(?:access|auth|api|bearer|refresh|session|id|client|bot)|\w[_-])token(?!s))[\w-]*["']?\s*[:=]\s*)
         (?!\[key\ removed\])(?:"[^"]{4,}"|'[^']{4,}'|[^\s"',;]{4,})"""
     ),
@@ -115,7 +117,8 @@ def _scrub(text: str) -> str:
 
 
 def _key(text: Any) -> str:
-    """The same for `.\\src\\Parser.py` and `src/parser.py`, and never the same for two files. What is stored must
+    """The same for `.\\src\\Parser.py` and `src/parser.py`, and not for two files
+    (but for one name in two Unicode spellings, which is a slip far more often than a second file). What is stored must
     read back as itself, or two delegates could hold one thing."""
     return _settled(_key_once, text) if isinstance(text, str) else ""
 

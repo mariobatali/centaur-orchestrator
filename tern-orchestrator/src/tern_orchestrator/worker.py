@@ -25,10 +25,12 @@ from typing import Any
 
 from . import DelegateError, gitinfo, handoff_writer, panel, providers, surface, tern
 from .jobs import (
+    NOTES_FLAG,
     WORKER_FLAG,
     _process_birth,
     _state_lock,
     _turns,
+    board_link,
     read_json,
     read_record,
     tab_label,
@@ -224,6 +226,7 @@ def run(
     def _env_for(target_provider: str) -> dict[str, str]:
         e = providers.strip_env(target_provider)
         e[WORKER_FLAG] = "1"
+        e[NOTES_FLAG] = job.get("notes", "off")
         e.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         return e
 
@@ -381,6 +384,7 @@ def run(
             access=job["access"],
             resume=parsed["session_id"],
             in_git=job["git"] is not None,
+            board=board_link(job, spec.get("board"), turn_num),
         )
         return "a blocked command ended the run; resuming it once", argv
 

@@ -1,4 +1,4 @@
-"""The MCP server: seven tools over stdio."""
+"""The MCP server: eight tools over stdio."""
 
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import DelegateError, handoff_writer, handover, jobs, panel, providers, tern
+from . import DelegateError, handoff_writer, handover, jobs, panel, providers, runboard, tern
 
 server = MCPServer(
     "tern-orchestrator",
@@ -575,6 +575,9 @@ LANE_RULES = [
     "the next brief (`team_notes` says how many). Spawn adds what the wiki and agents in T3 and OMP "
     "know about the task too (`earlier_notes`). Spawn every judge and every isolated explorer with "
     "notes=\"blind\", and don't retell them the notes yourself.",
+    "Delegates that share and work on one repo at the same time also have a live board: what one finds reaches the "
+    "others while they work, and they claim pieces so two don't do the same. delegate_board reads it and posts to all of "
+    "them, for a correction that shouldn't wait. A run's board ends with it; what must last goes in NOTES.",
     "Read the full status before you act on a partial result, and leave failed delegates open.",
     "Delegates open as cards in Tern's Parked panes, not as tabs, and your tab's title counts them. If the "
     "owner asks where they are: Ctrl+Shift+Up on the PC, `Parked for later` on a phone. A chat you moved with chat_handoff ends up there too, under the new tab.",
@@ -916,6 +919,31 @@ def delegate_send(
     _refuse_moved_lead(confirm_moved)
     jobs.send(delegate_id, prompt)
     return _started(delegate_id, compact)
+
+
+@tool(annotations=_MUTATING)
+def delegate_board(
+    op: Literal["read", "post", "release"],
+    text: Annotated[str, Field(description=f"For post, one line of at most {runboard.MAX_CHARS} characters")] = "",
+    kind: Annotated[Literal["fact", "fail", "question", "done"], Field(description="For post")] = "fact",
+    ref: Annotated[int, Field(description="post: the # it answers. release: the # of the claim to end")] = 0,
+    since: Annotated[int, Field(description="For read: page through everything after this #")] = -1,
+    delegate_id: Annotated[str | None, Field(description="Whose board. Only needed when delegates are at work in several repos")] = None,
+    confirm_moved: ConfirmMoved = False,
+) -> str:
+    """The live board that your running `share` delegates on one repo write to while they work. Read it when the owner asks
+    how it goes; post to tell all of them something without stopping them. They see it after their next tool call."""
+    if jobs.WORKER_FLAG in os.environ:
+        raise DelegateError("this agent is itself a delegate; its own board tool is called `board`")
+    if op != "read":
+        _refuse_moved_lead(confirm_moved)
+    run = jobs.board_of(delegate_id)
+    there = jobs.open_board(run)
+    if op == "read":
+        return there.read(runboard.LEAD, jobs.mates(run), since if since >= 0 else None)
+    if op == "post":
+        return f"posted as #{there.post(runboard.LEAD, 0, kind, text, max(ref, 0)).seq}"
+    return f"released {there.release(runboard.LEAD, 0, ref=max(ref, 0), text=text).key}"
 
 
 @tool(annotations=_IDEMPOTENT_MUTATING)

@@ -36,6 +36,7 @@ def overflow(data: dict[str, Any]) -> dict[str, Any]:
     """`[overflow]` with its defaults. tern-orchestrator's `panel.load_overflow` must read it the same way."""
     raw = data.get("overflow") or {}
     return {
+        "off": tuple(str(x).lower() for x in raw.get("off", PREPAID)),
         "stencil_week_max": float(raw.get("stencil_week_max", 50)),
         "confirm_spend": tuple(str(x).lower() for x in raw.get("confirm_spend", PREPAID)),
     }
@@ -78,9 +79,10 @@ def validate_routes(data: dict[str, Any]) -> None:
     cap = spill.get("stencil_week_max", 50)
     if isinstance(cap, bool) or not isinstance(cap, (int, float)) or not 0 < cap <= 100:
         raise ValueError("[overflow] stencil_week_max must be a percentage from 1 to 100")
-    ask = spill.get("confirm_spend", [])
-    if not isinstance(ask, list) or not all(isinstance(x, str) and x.strip() for x in ask):
-        raise ValueError("[overflow] confirm_spend must be a list of subscriptions")
+    for key in ("confirm_spend", "off"):
+        names = spill.get(key, [])
+        if not isinstance(names, list) or not all(isinstance(x, str) and x.strip() for x in names):
+            raise ValueError(f"[overflow] {key} must be a list of subscriptions")
 
     for name, spec in data.get("wrappers", {}).items():
         efforts = spec.get("efforts")

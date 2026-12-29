@@ -481,7 +481,6 @@ local ROUTE_TARGETS = {
 	codex = "Codex",
 	agy = "agy",
 	stencil = "omp pass",
-	opencode = "OpenCode",
 }
 
 -- "11:21 AM", with the date when it isn't soon.

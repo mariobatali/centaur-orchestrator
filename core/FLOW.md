@@ -43,7 +43,7 @@ T3 Code (`centaur route <task> --runtime t3`): **`neon`**=`antigravity/gemini-4-
 
 - **Precedence:** `Safety/Quota Gates` → `Repo AGENTS.md override` → table row → ambiguous/mixed intent is `plan` (`neon` high).
 - **Options:** always pass the effort and options `centaur route` prints. In T3, `access=read` is only an instruction: say "read-only" in the brief and check `git status` afterwards.
-- **Hard gates:** besides the Tern go below, ask first only for `confirm_efforts` in `routes.toml` (above `high` on `astra`, `opus`, `sonnet`; even if requested), paid OpenCode, `astra` `priority` without headroom, 4+ delegates, or destructive/public actions.
+- **Hard gates:** besides the Tern go below, ask first only for `confirm_efforts` in `routes.toml` (above `high` on `astra`, `opus`, `sonnet`; even if requested), `astra` `priority` without headroom, 4+ delegates, or destructive/public actions. OpenCode is off.
 - **Neon quota:** no double-Neon. `helium` high does routine judging; `neon` high is for planning and 1 final verdict; ≤4–6 Neon turns/milestone.
 - **Briefs** stand alone: paths, goal, taste rules, verify command, counterfactual. Commit WIP before worktree delegates and base them on the active branch.
 - **Team notes:** in T3 and OMP, end each brief with what `centaur brief --delegate "<its task>"` prints: earlier delegates' `NOTES` and the wiki's notes on that task, often nothing. Tern adds both itself. Never in a judge's or an isolated explorer's.

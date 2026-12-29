@@ -18,7 +18,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import DelegateError, handoff_writer, jobs, panel, tern
+from . import DelegateError, handoff_writer, jobs, panel, providers, tern
 
 MOVE_DUP_WINDOW_S = 300
 KEEP_S = 7 * 86400
@@ -49,7 +49,7 @@ The owner moved it here from {model} ({app}). They are with you in this tab, so 
 CARRY_ON = "Then do the owner's next message. It is at the very end."
 CATCH_UP = "Then tell the owner in a few lines where things stand and what you would do next, and wait for them."
 CARD = "becomes a card under the new tab when your answer is done, still open"
-NEXT = "The tab is open, but nothing here shows that the new lead has started. Tell the owner to look at it, and stop working on this chat."
+NEXT = "The tab is open, but nothing here shows that the new lead has started. Tell the owner to look at it, delete any timer you set for yourself, and stop working on this chat."
 
 
 def folder() -> Path:
@@ -530,6 +530,7 @@ def start(
         raise DelegateError(f"no model called {to!r}; use one of: {', '.join(panel.SLOTS)}")
     if effort not in EFFORTS:
         raise DelegateError(f"effort is one of: {', '.join(EFFORTS)}")
+    providers.refuse_if_off(provider or panel.SLOTS[to]["provider"], model or panel.SLOTS[to]["model"])
     if chat:
         old = chat_by_id(chat)
         here = _called_from(chat, note)

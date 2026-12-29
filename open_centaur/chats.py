@@ -35,6 +35,7 @@ OWNER, ANSWER, OLDER = 4_000, 6_000, 1_200  # one owner message, one of the last
 FULL_ANSWERS = 3
 SHOWN = 8  # matches of --find
 EDGE = 256 * 1024  # read from each end of a big file to list it
+RESENT = 1800  # seconds in which a message counts as sent again, in other words
 _SECRET = re.compile(
     r"sk-[A-Za-z0-9_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|github_pat_\w{20,}|glpat-[\w-]{15,}|xox[abprs]-[\w-]{10,}|AKIA[0-9A-Z]{16}|tskey-[\w-]{10,}"
     r"|AIza[\w-]{30,}|GOCSPX-[\w-]{20,}|ya29\.[\w-]{20,}|(?:hf|npm)_[A-Za-z0-9]{20,}|eyJ[\w-]{10,}\.eyJ[\w-]{10,}\.[\w-]{10,}"
@@ -66,6 +67,7 @@ class Chat:
     at: float
     source: Path
     project: str = ""  # the repo's main folder, where the app knows it: a chat's own worktree may be gone
+    parent: str = ""  # the key of the chat this one split off from, only where that is proven
 
     @property
     def id(self) -> str:
@@ -289,7 +291,10 @@ def _claude_chats(home: Path, since: float) -> Reads:
 
 def _claude_chat(path: Path, at: float) -> Chat | None:
     folder = entry_point = title = given = model = asked = ""
+    copied_from = set()  # a split chat starts with a copy of the other one's lines, each marked with whose it was
     for e in _entries(path, EDGE):
+        if isinstance(fork := e.get("forkedFrom"), dict):
+            copied_from.add(str(fork.get("sessionId") or ""))
         folder = folder or str(e.get("cwd") or "")
         entry_point = entry_point or str(e.get("entrypoint") or "")
         title, given = str(e.get("aiTitle") or title), str(e.get("customTitle") or given)
@@ -299,7 +304,8 @@ def _claude_chat(path: Path, at: float) -> Chat | None:
             asked = asked or (_claude_owner(e) or "")
     if entry_point == "sdk-cli" or not (asked or title):  # `claude -p`: a delegate or a script
         return None
-    return Chat("Claude", path.stem, given or title or asked, model, folder, at, path)
+    parent = copied_from.pop() if len(copied_from) == 1 else ""
+    return Chat("Claude", path.stem, given or title or asked, model, folder, at, path, parent=parent if parent != path.stem else "")
 
 
 def _codex_chats(home: Path, since: float) -> Reads:
@@ -328,20 +334,84 @@ def _agy_chats(home: Path, since: float) -> Reads:
         return
     with _database(db) as conn:
         rows = conn.execute("select conversation_id, title, preview, last_modified_time, workspace_uris from conversation_summaries where nesting_depth = 0").fetchall()
+        splits = _AgySplits({str(key): (_agy_log(root, key), str(preview or ""), folders) for key, _, preview, _, folders in rows}, _agy_named(conn))
     for key, title, preview, modified, folders in rows:
-        path = root / "brain" / str(key) / ".system_generated" / "logs" / "transcript_full.jsonl"
+        path = _agy_log(root, key)
         if (at := _stamp(modified)) >= since and path.is_file():
-            yield partial(_agy_chat, str(key), title or preview or "", folders, at, path)
+            yield partial(_agy_chat, str(key), title or preview or "", folders, at, path, splits)
 
 
-def _agy_chat(key: str, title: str, folders: str, at: float, path: Path) -> Chat | None:
+def _agy_log(root: Path, key: Any) -> Path:
+    return root / "brain" / str(key) / ".system_generated" / "logs" / "transcript_full.jsonl"
+
+
+def _agy_chat(key: str, title: str, folders: str, at: float, path: Path, splits: _AgySplits) -> Chat | None:
     where = json.loads(folders or "[]")
-    first, model = "", ""
+    first, model, began = "", "", None
     for e in _entries(path, EDGE):
+        began = e if began is None else began
         first, model = first or (_agy_owner(e) or ""), str(e.get("model") or model)
     if not first or _BRIEFED.search(first):
         return None
-    return Chat("Gemini", key, title or first, model, _from_uri(where[0]) if where else "", max(at, path.stat().st_mtime), path)
+    parent = splits.parent(key, began or {})
+    return Chat("Gemini", key, title or first, model, _from_uri(where[0]) if where else "", max(at, path.stat().st_mtime), path, parent=parent)
+
+
+def _agy_named(conn: sqlite3.Connection) -> dict[str, set[str]]:
+    """The parents agy itself has saved. It has places for them that a split has so far left empty, and older ones lack."""
+    named: dict[str, set[str]] = {}
+    for query in ("select conversation_id, parent_conversation_id from conversation_summaries", "select conversation_id, parent_id from conversation_parents"):
+        with contextlib.suppress(sqlite3.Error):
+            for key, parent in conn.execute(query):
+                if parent:
+                    named.setdefault(str(key), set()).add(str(parent))
+    return named
+
+
+class _AgySplits:
+    """Which chat another one split off from. When the owner sends a message again in other words, agy leaves the chat at
+    the first wording and goes on in a new one, whose steps count on from there. Nothing names the parent, so every clue
+    has to fit and only one chat may fit them: a wrong parent would hand the next lead somebody else's history."""
+
+    def __init__(self, saved: dict[str, tuple[Path, str, str]], named: dict[str, set[str]]) -> None:
+        self.saved, self.named = saved, named  # by key: the log, the preview and the folders
+        self.stopped: list[tuple[str, dict[str, Any]]] | None = None  # the chats that end on the owner's words, and those
+
+    def parent(self, key: str, began: dict[str, Any]) -> str:
+        if named := self.named.get(key):
+            return next(iter(named & self.saved.keys() - {key}), "") if len(named) == 1 else ""
+        step, sent = began.get("step_index"), _stamp(began.get("created_at"))
+        if not isinstance(step, int) or step <= 0 or not _agy_owner(began):
+            return ""
+        if self.stopped is None:  # only looked for once there is a split: it means a look into every log
+            self.stopped = [(other, last) for other, (log, _, _) in self.saved.items() if (last := _last_entry(log)) and _agy_owner(last)]
+        _, preview, folders = self.saved[key]
+        fit = [
+            other for other, last in self.stopped
+            if other != key and last.get("step_index") == step and 0 <= sent - _stamp(last.get("created_at")) <= RESENT
+            and self.saved[other][2] == folders and self._opened_with(other, preview)
+        ]
+        return fit[0] if len(fit) == 1 else ""
+
+    def _opened_with(self, key: str, preview: str) -> bool:
+        """Whether a chat's opening message is the one in this preview: its first paragraph, or its first 500 characters."""
+        log, own, _ = self.saved[key]
+        first = next(_entries(log, 1), {})
+        if first.get("step_index"):  # it split off too, so its opening is further back, and its own preview still has it
+            return bool(preview) and own == preview
+        said, start = _agy_owner(first) or "", preview.strip()
+        rest = said[len(start):]
+        return bool(start) and said.startswith(start) and (not rest or len(preview) >= 500 or rest[: len(rest) - len(rest.lstrip())].count("\n") > 1)
+
+
+def _last_entry(path: Path) -> dict[str, Any] | None:
+    """The end of a saved chat. Not one longer than 64 KB, which would make a listing slow."""
+    with contextlib.suppress(OSError), path.open("rb") as file:
+        file.seek(max(0, os.fstat(file.fileno()).st_size - 64 * 1024))
+        for raw in reversed(file.read().splitlines()):
+            for entry in _entry(raw):
+                return entry
+    return None
 
 
 # How tern-orchestrator and FLOW.md end a delegate's brief. agy doesn't mark a chat that a program started.
@@ -704,12 +774,29 @@ def _source(everything: list[Part], chats: list[Chat], but: frozenset[str]) -> C
     return named[0] if len(named) == 1 else None
 
 
+def _split_from(chat: Chat, everything: list[Part], chats: list[Chat], but: frozenset[str]) -> Chat | None:
+    """The chat this one split off from, if what was said there isn't in this one's own file (Claude copies it)."""
+    named = [c for c in chats if chat.parent and (c.app, c.key) == (chat.app, chat.parent) and c.id not in but]
+    if len(named) != 1:
+        return None
+    with contextlib.suppress(ValueError):
+        first, before = (next(((p.text, p.at) for p in said if p.kind == "owner"), None) for said in (everything, parts(named[0])))
+        if first == before:
+            return None
+    return named[0]
+
+
 def handoff(
     chat: Chat, chats: list[Chat], *, budget: int = BUDGET, now: float | None = None,
-    inside: Callable[[str], bool] = lambda folder: False, _seen: frozenset[str] = frozenset(),
+    inside: Callable[[str], bool] = lambda folder: False, _seen: frozenset[str] = frozenset(), _resent: float = 0.0,
 ) -> str:
-    """What the next lead reads to carry on with this chat, in at most `budget` characters. Git is only read `inside`."""
+    """What the next lead reads to carry on with this chat, in at most `budget` characters. Git is only read `inside`.
+
+    `_resent`: when the chat that split off from this one began. It did with this one's last message in other words, so
+    the first wording is left out, or the owner would seem to have asked twice."""
     now, everything = time.time() if now is None else now, parts(chat)
+    if _resent and everything and everything[-1].kind == "owner" and 0 <= _resent - everything[-1].at <= RESENT:
+        del everything[-1]
     if (handed := _handed_over(everything)) is not None:
         del everything[handed]
     if not any(p.kind != "did" for p in everything):
@@ -750,12 +837,14 @@ def handoff(
     did = [p for p in everything[start:] if p.kind == "did"]
     if not _seen:
         add("did", "\n## What was done" + (" since the summary" if summaries else ""), _work(did, 25 if stopped else 12, left // (5 if stopped else 10)))
-    if (source := _source(everything, chats, _seen | {chat.id})) and len(_seen) < 3:
+    split = _split_from(chat, everything, chats, _seen | {chat.id})
+    if (source := split or _source(everything, chats, _seen | {chat.id})) and len(_seen) < 3:
         share = min(EARLIER, left // (8 if summaries else 3))
-        before = f"This chat took over from {source.id}: `centaur chat {source.id}`"
+        before = f"This chat {'split off' if split else 'took over'} from {source.id}: `centaur chat {source.id}`"
+        resent = next((p.at for p in everything if p.kind == "owner"), 0.0) if split else 0.0
         if share >= 2000:
             with contextlib.suppress(ValueError):
-                before = handoff(source, chats, budget=share, now=now, _seen=_seen | {chat.id})
+                before = handoff(source, chats, budget=share, now=now, _seen=_seen | {chat.id}, _resent=resent)
         add("before", "", [before])
     if summaries:
         add("asked", "\nThe owner's messages before that, shortened:", _fit([f"- {_line(p.text, 200)}" for p in everything[:began] if p.kind == "owner"], left // 8, last=True))

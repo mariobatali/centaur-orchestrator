@@ -284,7 +284,7 @@ def _dispatch(argv: list[str]) -> int:
             and (not needles or chats.contains_text(c, needles))
         ]
         if args.json:
-            print(json.dumps([{"id": c.id, "key": c.key, "app": c.app, "title": c.title, "model": c.model, "folder": chats.clean(c.folder), "at": c.at, "mine": c.key == mine} for c in listed]))
+            print(json.dumps([{"id": c.id, "key": c.key, "app": c.app, "title": c.title, "model": c.model, "folder": chats.clean(c.folder), "at": c.at, "parent": c.parent, "mine": c.key == mine} for c in listed]))
             print("\n".join(found.unread), end="", file=sys.stderr)
         else:
             print("\n".join([chats.line(c, mine=mine) for c in listed[:30]] + found.unread) or "no chats found")

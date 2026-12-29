@@ -261,11 +261,53 @@ def _intersect_chats(base: list[dict[str, Any]], other: list[dict[str, Any]]) ->
     return [c for c in base if c["id"] in ids]
 
 
+def _key(chat: dict[str, Any]) -> tuple[str, str]:
+    return chat.get("app") or "", chat.get("key") or chat["id"]
+
+
+class _Splits:
+    """Which chats split off from which, by the parents `centaur chats` has proven.
+
+    A Gemini parent stopped for good where its child begins, so what points at it points at the child too. A Claude child
+    is a copy, and its parent can go on beside it in another tab: there, only what is on screen tells the two apart.
+    """
+
+    def __init__(self, chats: list[dict[str, Any]]) -> None:
+        self.chats = chats
+        by_key = {_key(c): c for c in chats}
+        self.above: dict[tuple[str, str], list[tuple[str, str]]] = {}  # nearest first
+        for start in by_key:
+            line, at = [start], start
+            while (parent := by_key[at].get("parent")) and (at := (at[0], parent)) in by_key:
+                if at in line:  # a loop proves nothing
+                    line = [start]
+                    break
+                line.append(at)
+            self.above[start] = line[1:]
+
+    def below(self, hits: list[dict[str, Any]], apps: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        """These chats and all that split off from them, or only those of some apps."""
+        keys = {_key(c) for c in hits}
+        return [c for c in self.chats if _key(c) in keys or ((not apps or c.get("app") in apps) and keys.intersection(self.above[_key(c)]))]
+
+    def moved_on(self, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return self.below(hits, ("Gemini",))
+
+    def newest(self, hits: list[dict[str, Any]], apps: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        """Without the chats another one of these split off from. Two that split off side by side both stay."""
+        older = {up for c in hits if not apps or c.get("app") in apps for up in self.above[_key(c)]}
+        return [c for c in hits if _key(c) not in older]
+
+
 def find_chat_for_pane(
     pane: int, *, cwd: str = "", model: str = "", command: str = "", title: str = "",
     hints: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Identify the saved chat for a live pane using positive evidence. Never guess by recency."""
+    """Identify the saved chat for a live pane using positive evidence. Never guess by recency.
+
+    An app can go on with a chat in a second file. The launch then names the first and the screen the second, which
+    counts as one chat only along proven splits, and its newest file is the one meant.
+    """
     live = tern.pane_info(pane) or {}
     cwd = live.get("cwd") or cwd
     command = "\n".join(filter(None, (live.get("command"), " ".join(live.get("args") or []), command)))
@@ -290,6 +332,7 @@ def find_chat_for_pane(
     all_chats = [c for c in _listed(*query) if not app or c.get("app") == app]
     if not all_chats:
         raise DelegateError(f"no saved chat found for pane {pane}" + (f" in {cwd}" if cwd else ""))
+    splits = _Splits(all_chats)
     folder = _norm_folder(cwd)
     nearby = [c for c in all_chats if folder and _norm_folder(c.get("folder") or "") == folder]
 
@@ -339,9 +382,10 @@ def find_chat_for_pane(
     if clean_hints:
         together = containing(all_chats, *clean_hints)
         if together:
-            hint_hits = together
+            hint_hits = splits.moved_on(together)
         elif len(clean_hints) > 1:
-            per = [m for h in clean_hints if (m := containing(all_chats, h))]
+            # The first message on screen can be in the parent's file and the latest in the child's.
+            per = [splits.moved_on(m) for h in clean_hints if (m := containing(all_chats, h))]
             if per:
                 common = per[0]
                 for group in per[1:]:
@@ -373,10 +417,21 @@ def find_chat_for_pane(
                 prefixes.append(c)
         if len(prefixes) == 1:
             title_hits = prefixes
+    if title_hits is not None:
+        title_hits = splits.moved_on(title_hits)
+
+    def titled(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # A tab keeps its title through a split, so beside a hint the title may still be the parent's.
+        return _intersect_chats(candidates, title_hits) or (_intersect_chats(candidates, splits.below(title_hits)) if hint_hits is not None else [])
 
     # 3. Combine launch and live evidence; refuse contradictions (e.g. after /clear) and folder drift.
-    if launch_hits is not None:
-        pool = launch_hits
+    if launch_hits is not None and hint_hits is None and title_hits is None:
+        # The launch only says where the pane began, so a parent is never picked while it has a child.
+        if len(launch_hits) > 1 and nearby:
+            launch_hits = _intersect_chats(launch_hits, nearby) or launch_hits
+        pool = splits.newest(splits.below(launch_hits), ("Gemini",))
+    elif launch_hits is not None:
+        pool = splits.below(launch_hits)
         if hint_hits is not None:
             both = _intersect_chats(pool, hint_hits)
             if not both:
@@ -386,19 +441,20 @@ def find_chat_for_pane(
                 )
             pool = both
         if title_hits is not None:
-            both = _intersect_chats(pool, title_hits)
+            both = titled(pool)
             if not both:
                 raise DelegateError(
                     f"live title for pane {pane} contradicts launch {launch_label} (e.g. after /clear) "
                     "— pass --chat <id> to route the right one"
                 )
             pool = both
+        pool = splits.newest(pool)
         if len(pool) > 1 and nearby:
             pool = _intersect_chats(pool, nearby) or pool
     else:
         positive: list[dict[str, Any]] | None = None
         if hint_hits is not None and title_hits is not None:
-            positive = _intersect_chats(hint_hits, title_hits)
+            positive = titled(hint_hits)
             if not positive:
                 raise DelegateError(
                     f"live transcript and title for pane {pane} matched different chats "
@@ -410,6 +466,7 @@ def find_chat_for_pane(
             positive = title_hits
 
         if positive is not None:
+            positive = splits.newest(positive)
             pool = _intersect_chats(positive, nearby) if nearby else positive
             if not pool:
                 pool = positive
@@ -424,7 +481,7 @@ def find_chat_for_pane(
                     f"cannot determine app for pane {pane} without transcript hints or title "
                     "— pass --chat <id> to route the right one"
                 )
-            pool = nearby
+            pool = splits.below(nearby)
 
     if len(pool) == 1:
         return pool[0]
@@ -436,18 +493,29 @@ def find_chat_for_pane(
     )
 
 
+def _same_line(one: str, other: str) -> bool:
+    """Whether these are one chat that an app went on with in a second file."""
+    if one == other:
+        return True
+    chats = _listed("--days", "30", "--app", one.split("-", 1)[0])
+    splits = _Splits(chats)
+    return any({one, other} <= {c["id"] for c in splits.below([start])} for start in chats if start["id"] in (one, other))
+
+
 def _recent_moved_conflict(chat_id: str, source_pane: int | None) -> dict | None:
+    """A move of this chat from another pane moments ago. Its parent and its child count as this chat."""
     now = time.time()
     for path in (jobs.state_home() / "moved").glob("*.json"):
         doc = jobs.read_record(path)
-        if doc.get("chat") != chat_id or doc.get("pane") == source_pane:
+        moved = str(doc.get("chat"))
+        if doc.get("pane") == source_pane or moved.split("-", 1)[0] != chat_id.split("-", 1)[0]:
             continue
         at, dest = doc.get("at"), doc.get("to")
         if not isinstance(at, (int, float)) or not 0 <= now - at <= MOVE_DUP_WINDOW_S:
             continue
         if isinstance(dest, int) and isinstance(doc.get("pane"), int):
             dest_info = tern.pane_info(dest)
-            if dest_info and dest_info.get("alive", True):
+            if dest_info and dest_info.get("alive", True) and _same_line(chat_id, moved):
                 return doc
     return None
 

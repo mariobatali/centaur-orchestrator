@@ -4,7 +4,7 @@ A **Session Manager** inside Tern (desktop and phone) for live agents,
 context/token usage, and scheduling or auto-continuing sessions that run out of
 quota mid-turn.
 
-<img src="../../docs/plugins/sessions.png" width="320" alt="The page on a phone, with made-up projects: a chat that needs you, one that resumes when Codex has quota again, one working with helpers and one done, each with a menu button, and quota used at the bottom.">
+<img src="../../docs/plugins/sessions.png" width="320" alt="The page on a phone, with made-up projects: a chat that needs you, one that resumes when Codex has quota again, one working with helpers and one done, each with a menu button, and quota left at the bottom.">
 
 Choose **Rename tabs** in the **⋯** menu or **Session Manager: Rename all agent tabs**
 in the command palette. A subscription model (or local Glimmer) uses recent chat
@@ -79,7 +79,7 @@ Your own plugin's page can join them: write `plugin-data/inbox/pages/<id>.json` 
   - Everything is checked again right before sending. Moving the chat on yourself,
     cancelling, or switching the toggle off drops the resume.
   - Each stop is resumed once.
-  - Claude and Codex chats only. Gemini's error wording isn't known yet, and delegate
+  - Claude and Codex chats only. Antigravity's error wording isn't known yet, and delegate
     tabs are left to their lead.
 - **Route pauses a scheduled resume**, so only one chat carries on. If the route lands, the
   resume is dropped, and late **Resume** or **Route** clicks on the old turn are refused. If it

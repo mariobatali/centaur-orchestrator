@@ -356,9 +356,10 @@ local function quota_bar(doc, out, auto)
 		if g.provider then called_out[g.provider] = true end
 	end
 	local now = os.time()
-	local cells = {}
+	local cells, any_read = {}, false
 	for _, id in { "claude", "codex", "antigravity", "stencil" } do
 		local worst_used, worst_label, worst_reset, worst_pill = provider_worst(doc, id, now, true)
+		any_read = any_read or worst_used ~= nil
 		if worst_used ~= nil and not called_out[id] then
 			if #cells == 0 then table.insert(cells, with(ui.text(ui.span("Left", "muted")), { key = "left", shrink = 0 })) end
 			local pct_i = math.floor(worst_used * 100 + 0.5)
@@ -368,7 +369,7 @@ local function quota_bar(doc, out, auto)
 				tip = tip .. " · resets " .. when(worst_reset)
 			end
 			-- The icon stays calm: only the number carries the level.
-			local val_tok = if pct_i >= 90 then "strong error mono" elseif pct_i >= 75 then "strong warning mono" else "strong mono"
+			local val_tok = if worst_used >= 0.9 then "strong error mono" elseif worst_used >= 0.75 then "strong warning mono" else "strong mono"
 			table.insert(cells, ui.node("row", {
 				key = "q-" .. id,
 				role = "quota-cell",
@@ -382,7 +383,7 @@ local function quota_bar(doc, out, auto)
 			}))
 		end
 	end
-	if #cells == 0 then
+	if #cells == 0 and not any_read then
 		table.insert(cells, ui.text(ui.span("No quota read yet", "muted")))
 	end
 	table.insert(cells, ui.node("row", { key = "gap", grow = 1 }))
@@ -689,7 +690,7 @@ end
 local PAGES = {
 	usage = { label = "Limits", icon = "gauge", program = "quota.usage", signal = "quota/open-usage" },
 	history = { label = "History", icon = "chart", program = "history.usage", signal = "history/open" },
-	downloads = { label = "Downloads", icon = "download", program = "saves.page", signal = "saves/open" },
+	downloads = { label = "Downloads", icon = "download", program = "saves.page", signal = "saves/show" },
 	updates = { label = "Updates", icon = "package", program = "updates.page", signal = "updates/open" },
 }
 local function open_page(id, state, cx, window)

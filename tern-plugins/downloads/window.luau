@@ -32,20 +32,17 @@ local function name_tabs(cx: any)
 	end
 end
 
--- send_file.py leaves this file empty, so the page is there once something was sent. That never takes the owner's
--- view. The Sessions menu writes in it: someone tapped Downloads and wants to see it.
+-- send_file.py leaves `open`, so the page is there once something was sent. That never takes the owner's view.
+-- The Sessions menu leaves `show`: someone tapped Downloads and wants to see it. Two files, so neither hides the other.
 local signal = tern.plugin.data .. "/open"
+local show = tern.plugin.data .. "/show"
 local function watch(cx: any)
 	if cx then
 		pcall(name_tabs, cx)
-		local asked = nil
-		if tern.fs.exists(signal) then
-			local read, words = pcall(tern.fs.read, signal, 64)
-			asked = if pcall(tern.fs.remove, signal) then (if read then words else "") else nil
-		end
-		if asked and asked ~= "" then
+		if tern.fs.exists(show) and pcall(tern.fs.remove, show) then
 			open_page(cx)
-		elseif asked then
+		end
+		if tern.fs.exists(signal) and pcall(tern.fs.remove, signal) then
 			local open = false
 			for _, pane in cx.session:panes() do
 				open = open or pane.block == "saves.page"

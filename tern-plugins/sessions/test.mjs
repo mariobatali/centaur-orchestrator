@@ -745,6 +745,16 @@ do
 	end
 	assert(table.concat(seen, ", ") == "q-claude provider-anthropic 54%, q-codex provider-openai 25%, q-antigravity provider-google 78%, q-stencil app-omp 10%", table.concat(seen, ", "))
 	assert(find_key(find_key(strip, "go"), "ic").p.name == "gauge" and words(find_key(strip, "go")) == "Limits" and words(find_key(strip, "left")) == "Left")
+	-- The level is the real figure's, not the rounded one's, and "nothing read" is only said when that is so.
+	state.quota = { claude = used(0.746), codex = used(0.896) }
+	h.tones = {}
+	view()
+	assert(h.tones["25%"] == "strong mono" and h.tones["10%"] == "strong warning mono", "levels like Usage Limits")
+	state.quota = {}
+	assert(words(view()._dock):find("No quota read yet", 1, true))
+	state.quota = { claude = { reading = { windows = { { label = "5h", used = 1, resets = h.now + 3600 } } } } }
+	state.agents = { { pane = 1, name = "Held", provider = "claude", state = "limited", since = h.now, reset = h.now + 3600, children = {} } }
+	assert(words(view()._dock) == "Limits", "a heading already says it is out: " .. words(view()._dock))
 	state.quota, state.agents = kept, chats
 end
 snap.last_op = { text = "Gave up", level = "warning", body = "Input unavailable", at = h.now }

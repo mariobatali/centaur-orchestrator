@@ -86,13 +86,21 @@ local function look()
 	end
 end
 
+local learned = 0 -- how often an address came in
 local function run_send(args: string, done: (boolean, any, string?) -> ())
+	local before = learned
 	local cmd = `uv run --offline --no-project python '{SCRIPT}' {args}; exit $LASTEXITCODE`
 	local ok, why = pcall(tern.process.run, { "pwsh", "-NoLogo", "-Command", cmd },
 		{ cwd = tern.plugin.data, timeout_ms = 60000 }, function(r)
 			local good, doc = pcall(tern.json.decode, string.match(r.stdout or "", "{.*}") or "")
 			if r.status == 0 and good and type(doc) == "table" then
-				address, devices, trouble = tostring(doc.address or ""), doc.devices or {}, nil
+				local found = tostring(doc.address or "")
+				-- A look that began before the server was up must not wipe the address another run found meanwhile.
+				if found ~= "" or learned == before then
+					address, devices = found, doc.devices or {}
+				end
+				if found ~= "" then learned += 1 end
+				trouble = nil
 				done(true, doc, nil)
 			else
 				local err = string.sub(string.match(r.stderr or "", "[^\r\n]+") or "the file server didn't answer", 1, 200)

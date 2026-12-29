@@ -612,7 +612,10 @@ local function resources(kids: { any })
 	end
 	table.insert(kids, heading("pc", ui.span("This PC", "title strong"),
 		ui.span(if metrics.at then "updated " .. ago(metrics.at) .. " ago" else "Checking…", "muted")))
-	if metrics.err then table.insert(kids, problem("pc-error", metrics.err)) end
+	if metrics.err then
+		table.insert(kids, problem("pc-error", metrics.err))
+		table.insert(kids, ui.node("spacer", { key = "pc-gap", size = "xs" }))
+	end
 	local cpu, gpu, vram = {}, {}, {}
 	degrees(cpu, m.cpu_temp_c, "")
 	if type(m.gpu_name) == "string" then table.insert(gpu, (string.gsub(m.gpu_name, "^AMD Radeon ", ""))) end
@@ -753,6 +756,7 @@ local function quota(kids: { any }, p: Provider)
 	table.insert(kids, heading(p.id, name, ui.span(if p.busy then "Refreshing…"
 		elseif reading then "updated " .. ago(reading.at) .. " ago" else "No reading yet", "muted"), p.icon))
 	if p.err then table.insert(kids, problem(p.id .. "-error", p.err)) end
+	if p.err and reading then table.insert(kids, ui.node("spacer", { key = p.id .. "-gap", size = "xs" })) end
 	for i, w in (if reading then reading.windows else {}) do
 		if i > 1 then table.insert(kids, row_divider(p.id .. "-div" .. i)) end
 		table.insert(kids, window_row(p.id .. i, w))

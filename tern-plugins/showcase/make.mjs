@@ -19,10 +19,9 @@ const FROM = iso(Date.now() - 20 * DAY), TO = iso(Date.now() - 7 * DAY);
 
 const SHOTS = [
 	{ name: 'sessions', folder: 'sessions', block: 'inbox.inbox', wait: 14000 },
-	{ name: 'sessions-legend', folder: 'sessions', block: 'inbox.inbox', wait: 14000, scroll: 4000 },
 	{ name: 'limits', folder: 'limits', block: 'quota.usage' },
 	{ name: 'history', folder: 'history', block: 'history.usage' },
-	{ name: 'history-custom', folder: 'history', block: 'history.usage', view: 'custom' },
+	{ name: 'history-custom', folder: 'history', block: 'history.usage', view: 'custom', wait: 5000 },
 	{ name: 'downloads', folder: 'downloads', block: 'saves.page' },
 	{ name: 'updates', folder: 'updates', block: 'updates.page' },
 ];
@@ -92,15 +91,15 @@ function stage(shot) {
 	fs.writeFileSync(toml, fs.readFileSync(toml, 'utf8').replace(/^styles = .*\r?\n/m, '').replace(/^window = .*$/m, '$&\nstyles = ["demo.css"]'));
 	fs.writeFileSync(path.join(to, 'demo.css'), '.tv-bar { display: none !important; }\n* { scrollbar-width: none !important; }\n.sf-card { max-width: 100%; }\n'); // no desktop scrollbar
 	const scenario = path.join(TMP, `${shot.name}.txt`);
-	fs.writeFileSync(scenario, [`size ${W} ${H} ${SCALE}`, 'ready', `plugins load "${slash(to)}"`, `plugins run plugin.${id}.demo`, 'wait 1500', ...(shot.wait ? [`wait ${shot.wait}`] : []),
-		...(shot.scroll ? [`move ${W / 2} ${H / 2}`, `wheel 0 ${shot.scroll}`, 'wait 800'] : []), `move ${W - 2} ${H - 2}`, 'wait 300', `shot ${shot.name}`, ''].join('\n'));
+	fs.writeFileSync(scenario, [`size ${W} ${H} ${SCALE}`, 'ready', `plugins load "${slash(to)}"`, 'wait 1500', `plugins load "${slash(to)}"`, `plugins run plugin.${id}.demo`, 'wait 1500', ...(shot.wait ? [`wait ${shot.wait}`] : []),
+		`move ${W - 2} ${H - 2}`, 'wait 300', `shot ${shot.name}`, ''].join('\n'));
 	return scenario;
 }
 
 // Frames ---------------------------------------------------------------------
 
 const PAGES = [
-	{ id: 'sessions', name: 'sessions', says: 'who needs you, who is out of quota', shots: ['sessions', 'sessions-legend'] },
+	{ id: 'sessions', name: 'sessions', says: 'who needs you, who is out of quota', shots: ['sessions'] },
 	{ id: 'limits', name: 'usage limits', says: 'what is left, and when it resets', shots: ['limits'] },
 	{ id: 'history', name: 'usage history', says: 'cost and tokens over time', shots: ['history', 'history-custom'] },
 	{ id: 'downloads', name: 'downloads', says: 'save what your agents made', shots: ['downloads'] },
@@ -143,9 +142,18 @@ function main() {
 	const home = path.join(TMP, 'home'), raw = path.join(TMP, 'raw');
 	for (const d of ['local', 'roaming']) fs.mkdirSync(path.join(home, d), { recursive: true });
 	const env = { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'local'), APPDATA: path.join(home, 'roaming'), XDG_CONFIG_HOME: home, XDG_DATA_HOME: home };
-	execFileSync('tern', ['shot', ...shots.map(stage), '--out', raw, '--theme', 'dark', '--flat'], { env, cwd: TMP, timeout: 300_000, stdio: 'pipe', maxBuffer: 1 << 26 });
-	const missing = shots.filter((s) => !fs.existsSync(path.join(raw, `${s.name}-dark.png`)));
-	if (missing.length) throw new Error(`tern drew no ${missing.map((s) => s.name).join(', ')}`);
+	// Tern can miss the command that opens a page while the plugin is still loading, and then draws an empty tab.
+	const blank = (s) => {
+		const layout = path.join(raw, `${s.name}-dark.layout.json`);
+		return !fs.existsSync(layout) || !JSON.parse(fs.readFileSync(layout, 'utf8')).elements.some((e) => e.visible && e.path.includes('sf-main'));
+	};
+	let left = shots;
+	for (let tries = 0; left.length && tries < 4; tries++) {
+		execFileSync('tern', ['shot', ...left.map(stage), '--out', raw, '--theme', 'dark', '--flat'], { env, cwd: TMP, timeout: 300_000, stdio: 'pipe', maxBuffer: 1 << 26 });
+		left = left.filter(blank);
+		if (left.length) console.log(`blank: ${left.map((s) => s.name).join(', ')}`);
+	}
+	if (left.length) throw new Error(`tern drew no ${left.map((s) => s.name).join(', ')}`);
 	frames(raw, only.length ? shots.map((s) => s.name) : []);
 	fs.rmSync(TMP, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
 	console.log(`drew ${shots.length} screens into ${path.relative(process.cwd(), OUT)}`);

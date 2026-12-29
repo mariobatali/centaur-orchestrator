@@ -4,7 +4,7 @@ A **Session Manager** inside Tern (desktop and phone) for live agents,
 context/token usage, and scheduling or auto-continuing sessions that run out of
 quota mid-turn.
 
-<img src="../../docs/plugins/sessions.png" width="640" alt="Two phone screens with made-up projects: agents that need you, are out of quota or are working, with Route and Resume buttons, and the legend at the bottom.">
+<img src="../../docs/plugins/sessions.png" width="320" alt="The page on a phone, with made-up projects: a chat that needs you, one that resumes when Codex has quota again, one working with helpers and one done, each with a menu button, and quota used at the bottom.">
 
 Choose **Rename tabs** in the **⋯** menu or **Session Manager: Rename all agent tabs**
 in the command palette. A subscription model (or local Glimmer) uses recent chat

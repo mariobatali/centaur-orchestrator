@@ -7,7 +7,7 @@ Each limit is one row: how much is **left** (the bar and the big figure), when i
 widget bar shows. Yellow means 75% used, red 90%. The layout uses Tern's own elements because the phone app ignores
 `quota.css`, which only polishes the desktop. The font is used if Atkinson Hyperlegible is installed.
 
-<img src="../../docs/plugins/limits.png" width="320" alt="The page on a phone, with made-up numbers: machine meters, then Claude, Codex and Antigravity with 5-hour and 7-day bars and reset times.">
+<img src="../../docs/plugins/limits.png" width="320" alt="The page on a phone, with made-up numbers: Claude, Codex, Antigravity and the omp pass with 5-hour and 7-day bars and reset times, then this PC's meters.">
 
 Open it from the palette (**Usage Limits: Open**). **History** opens the Usage History plugin (`../history`).
 Link it once: `tern plugin link <this repo>\tern-plugins\limits`

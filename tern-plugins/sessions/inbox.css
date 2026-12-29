@@ -8,35 +8,80 @@
 	font-family: var(--sans);
 	font-variant-numeric: tabular-nums;
 }
-/* One readable column, centered; the scrollbar stays at the pane's edge. */
+/* One readable column, centered; the scrollbar stays at the pane's edge and the usage bar lines up with it. */
+.sf-main[data-surface='plugin.inbox.inbox'],
+.sf-dock[data-surface='plugin.inbox.inbox'] {
+	padding-left: max(16px, calc(50% - 400px));
+	padding-right: max(16px, calc(50% - 400px));
+}
 .sf-main[data-surface='plugin.inbox.inbox'] {
-	padding: 16px max(20px, calc(50% - 380px)) 24px;
+	padding-top: 14px;
+	padding-bottom: 24px;
+	container: ledger / inline-size;
 }
-/* Only what needs you is a raised card. The rest is `bare` in host.luau; here it gets a hairline and a hover. */
-.sf-main[data-surface='plugin.inbox.inbox'] .sf-card[data-mark='quiet'] {
-	background: transparent;
-	border-radius: var(--r-card);
-	box-shadow: inset 0 0 0 1px var(--l1);
-	transition: background-color 140ms ease;
+/* A ledger: hairlines, no boxes. The hover plate reaches a little past the text on both sides. */
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row'] {
+	position: relative;
+	border-top: 1px solid color-mix(in srgb, var(--t1) 7%, transparent);
 }
-.sf-main[data-surface='plugin.inbox.inbox'] .sf-card[data-mark='quiet']:hover {
-	background: color-mix(in srgb, var(--t1) 4%, transparent);
-}
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='quota-cell'] {
-	padding: 3px 7px;
-	margin: 0 0 0 -7px;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']::before,
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold']::before {
+	content: '';
+	position: absolute;
+	inset: 0 -8px;
 	border-radius: 6px;
+	background: var(--t1);
+	opacity: 0;
+	pointer-events: none;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row'] {
-	border-radius: 3px;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold'] {
+	position: relative;
+	border-top: 1px solid color-mix(in srgb, var(--t1) 7%, transparent);
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='quota-cell']:hover,
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row']:hover {
-	background: color-mix(in srgb, var(--t1) 7%, transparent);
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']:hover::before,
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold']:hover::before {
+	opacity: 0.05;
 }
-/* The hover plate reaches past the text without moving it off the card's right edge. */
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row']:hover {
-	box-shadow: 0 0 0 4px color-mix(in srgb, var(--t1) 7%, transparent);
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-open']:hover {
+	background: none;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-more'] {
+	opacity: 0.5;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']:hover [data-role='ledger-more'],
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-more']:focus-visible {
+	opacity: 1;
+}
+/* Wide enough for columns: one line per chat, what it is | what is going on | since when. */
+@container ledger (min-width: 640px) {
+	[data-role='ledger-head'],
+	[data-role='ledger-act'] {
+		min-height: 32px !important;
+	}
+	[data-role='ledger-row'] + [data-role='ledger-head']:has([data-role='ledger-act']) {
+		margin-top: 8px;
+	}
+	[data-role='ledger-open'],
+	[data-role='ledger-more'],
+	[data-role='ledger-fold'] {
+		min-height: 38px !important;
+	}
+	[data-role='ledger-text'] {
+		flex-direction: row !important;
+		align-items: center;
+		gap: 20px;
+	}
+	[data-role='ledger-title'] {
+		flex: 0 0 44%;
+	}
+	[data-role='ledger-sub'] {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+	[data-role='ledger-age'] {
+		flex: 0 0 6ch;
+		text-align: right;
+	}
 }
 
 /* OMP tabs: only when a Nerd Font session glyph (.tn-dk-g / .g) overrides Tern's native tile-omp,

@@ -1,88 +1,141 @@
-/* Phones use native button sizes and row wrapping from host.luau. */
-.sf-main[data-surface='plugin.inbox.inbox'] .sf-button {
-	min-height: 44px;
-	min-width: 48px;
-	padding: 9px 16px;
-	white-space: normal;
-	overflow-wrap: anywhere;
-}
-.sf-main[data-surface='plugin.inbox.inbox'] .sf-button:is(.on, .primary, [aria-pressed='true'], [data-variant='primary']) {
-	border-color: var(--accent);
-	font-weight: 600;
-}
-.sf-main[data-surface='plugin.inbox.inbox'] .sf-button:is(.busy, :disabled, [aria-busy='true']) {
-	cursor: progress;
-	border-color: var(--accent);
-	border-style: dashed;
-	opacity: .85;
-}
-.sf-main[data-surface='plugin.inbox.inbox'] .sf-card-head.meta {
-	display: flex;
-	flex-wrap: wrap;
-	height: auto;
-	gap: 4px 8px;
-}
-.sf-main[data-surface='plugin.inbox.inbox'] .sf-card-meta {
-	white-space: normal;
-	overflow-wrap: anywhere;
+/* The phone app ignores plugin CSS, so host.luau does the layout with Tern's own elements and this
+   sheet only polishes the desktop. The font is used once Atkinson Hyperlegible is installed on the PC:
+   Tern reads installed fonts only and skips @font-face, so shipping the file here would do nothing. */
+.sf-main[data-surface='plugin.inbox.inbox'],
+.sf-dock[data-surface='plugin.inbox.inbox'],
+.sf-layer[data-surface='plugin.inbox.inbox'] {
+	--sans: 'Atkinson Hyperlegible', 'Atkinson Hyperlegible Next', 'Geist', -apple-system, 'SF Pro Text', system-ui, sans-serif;
+	font-family: var(--sans);
+	font-size: 14.5px;
+	line-height: 1.4;
 	font-variant-numeric: tabular-nums;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] :is([data-role='inbox-summary'], [data-role='manager-badges'], [data-role='legend-icons']) {
-	flex-wrap: wrap;
-	gap: 8px 10px;
-	align-items: center;
-	overflow-wrap: anywhere;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-top'] .sf-t-title {
+	font-size: 18px;
+	font-weight: 700;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] :is([data-role$='-actions'], [data-role='inbox-footer']) {
-	flex-wrap: wrap;
-	gap: 10px 12px;
-	align-items: center;
-	overflow-wrap: anywhere;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-head'] {
+	font-size: 15px;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='inbox-summary'] {
-	padding: 6px 2px 2px;
-	justify-content: space-between;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-title'] {
+	font-size: 14.5px;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='quota-strip'] {
-	flex-wrap: wrap;
-	gap: 6px;
-	padding: 2px 2px 6px;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-title'] .sf-t-title {
+	font-size: 15.5px;
+	font-weight: 700;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role^='card-'] {
-	min-height: 48px;
-	cursor: pointer;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-sub'] {
+	font-size: 13.5px;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='delegate-row'] {
-	margin-left: 16px;
-	border-left: 2px solid var(--accent);
-	padding: 2px 8px;
-	min-height: 40px;
-	align-items: center;
-	gap: 8px;
-	overflow-wrap: anywhere;
-	cursor: pointer;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-act'],
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold'] {
+	font-size: 14px;
+	font-weight: 600;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='card-waiting_input'] {
-	border-color: var(--warning);
+.sf-dock[data-surface='plugin.inbox.inbox'] [data-role='quota-bar'] {
+	font-size: 14px;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='card-limited'] {
-	border-color: var(--error);
+/* One readable column, centered; the scrollbar stays at the pane's edge and the usage bar lines up with it. */
+.sf-main[data-surface='plugin.inbox.inbox'],
+.sf-dock[data-surface='plugin.inbox.inbox'] {
+	padding-left: max(8px, calc(50% - 400px));
+	padding-right: max(8px, calc(50% - 400px));
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='session-actions'] {
-	padding: 4px 2px 10px;
+.sf-main[data-surface='plugin.inbox.inbox'] {
+	padding-top: 14px;
+	padding-bottom: 24px;
+	container: ledger / inline-size;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='session-divider'] {
-	width: 100%;
-	height: 1px;
-	margin: 10px 0 6px;
-	padding: 0;
-	border-top: 1px solid color-mix(in srgb, var(--t1) 16%, transparent);
+/* A ledger: stylish gradient-tapered dividers, laser-straight button rails, generous ergonomic rhythm. */
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row'] {
+	position: relative;
+	padding-top: 5px;
+	padding-bottom: 5px;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='inbox-footer'] {
-	padding-top: 8px;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']::before {
+	content: '';
+	position: absolute;
+	inset: 0 -10px;
+	border-radius: 8px;
+	background: var(--t1);
+	opacity: 0;
+	pointer-events: none;
+	transition: opacity 0.12s ease;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='legend'] {
-	margin-top: 8px;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']:hover::before {
+	opacity: 0.055;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-open']:hover {
+	background: none;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-action-bar'] {
+	padding-top: 4px;
+	padding-bottom: 6px;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-head'] {
+	padding-bottom: 4px;
+}
+/* Delicate inset tapered divider between rows inside a group (aligns under the chat title) */
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-div'] {
+	height: 1px !important;
+	min-height: 1px !important;
+	margin: 4px 4px 4px 44px;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-div']::before {
+	background: linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--t1) 16%, transparent) 0%,
+		color-mix(in srgb, var(--t1) 13%, transparent) 85%,
+		transparent 100%
+	);
+}
+/* Stronger full-width stylish divider separating sections */
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-sec-div'] {
+	height: 1px !important;
+	min-height: 1px !important;
+	margin: 16px 0 10px;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-sec-div']::before {
+	background: linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--t1) 28%, transparent) 0%,
+		color-mix(in srgb, var(--t1) 18%, transparent) 72%,
+		transparent 100%
+	);
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-more'] {
+	opacity: 0.85;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']:hover [data-role='ledger-more'],
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-more']:focus-visible {
+	opacity: 1;
+}
+/* Wide enough for columns: one line per chat, what it is | what is going on | since when | menu rail. */
+@container ledger (min-width: 640px) {
+	[data-role='ledger-open'],
+	[data-role='ledger-more'],
+	[data-role='ledger-act'],
+	[data-role='ledger-fold'] {
+		min-height: 38px !important;
+	}
+	[data-role='ledger-text'] {
+		flex-direction: row !important;
+		align-items: center;
+		gap: 20px;
+	}
+	[data-role='ledger-title'] {
+		flex: 0 0 44%;
+		box-sizing: border-box;
+		padding-right: 20px;
+	}
+	[data-role='ledger-sub'] {
+		flex: 1 1 0;
+		min-width: 0;
+	}
+	[data-role='ledger-age'] {
+		flex: 0 0 5ch;
+		text-align: right;
+	}
 }
 
 /* OMP tabs: only when a Nerd Font session glyph (.tn-dk-g / .g) overrides Tern's native tile-omp,

@@ -6,7 +6,7 @@ quota mid-turn.
 
 <img src="../../docs/plugins/sessions.png" width="640" alt="Two phone screens with made-up projects: agents that need you, are out of quota or are working, with Route and Resume buttons, and the legend at the bottom.">
 
-Choose **Rename tabs** in the footer or **Session Manager: Rename all agent tabs**
+Choose **Rename tabs** in the **⋯** menu or **Session Manager: Rename all agent tabs**
 in the command palette. A subscription model (or local Glimmer) uses recent chat
 and delegate context to name live, single-pane agent tabs by project and task.
 Split tabs, parked panes and delegate tabs keep their names.
@@ -15,23 +15,36 @@ Split tabs, parked panes and delegate tabs keep their names.
 - Sessions refreshes once a minute. It checks for major changes every 10 seconds
   and follows active operations every 2 seconds. Streaming replies stay quiet.
   **Refresh** or **r** requests fresh desktop state, stats and quota readings.
-  The status bar warns if the desktop does not confirm or stats are unavailable.
-- **Live Quota Strip** at the top: Claude, Codex, and Gemini 5h/7d usage and
-  reset times read from the Usage Limits plugin (`../limits`), with
-  **Usage ›** or any quota badge opening the full page.
-- The **status bar** shows snapshot age, auto-resume, scheduled resumes and
-  active operations. The latest result stays visible for two minutes. If you
-  see **Paused**, open Tern on the PC to resume updates.
-- **Legend** toggles the guide at the bottom. It starts open and explains
-  Delegate Tabs marks, session icons and the scheduled resume alarm.
-- **Ongoing Agent Cards** sorted **Needs you → Out of quota → Working → Done**:
-  - Tab titles with message previews hidden. Failed delegates keep a short error line.
-  - Shorthand model name (`astra`, `opus`, `neon`, `helium`),
-    working repo, state, and age.
-  - Context window % / tokens and turn counts (from local Codex/Claude session
-    logs, `tern_orchestrator` delegate state, and native `omp` transcripts —
-    read-only, zero credentials, zero network).
-  - Tap a card (or press `1`–`9` on desktop) to jump to that agent's tab.
+  A notice says so if the desktop does not confirm or stats are unavailable.
+- The **headline** answers the first question: **2 need you**, or **Nothing needs you**.
+  If it says **Paused**, open Tern on the PC to resume updates.
+- **One list**, grouped by what each chat needs:
+  - **Needs you**, right under the headline: waiting for an answer, a failed helper, or a
+    route that ended unclear.
+  - **Out of quota**, one group per provider and return time, soonest first. The heading
+    says when it is back, and its button schedules every chat in the group for then.
+  - **Working**, then **Done**, which folds to three and a count.
+- **A row** is the tab's title, then what is going on, or its repo and model. Message
+  previews stay hidden, except a failed helper's short error. Helpers that are fine are
+  counted on their lead's row. Tap a row (or press `1`–`9` on desktop) to jump to its tab.
+- **⋯ on a row** has everything else about that chat: **Resume now**, **Resume when quota is
+  back**, **Cancel resume**, **Route to** each provider with quota left, its helpers, and its
+  context, tokens and turns (from local Codex/Claude session logs, `tern_orchestrator`
+  delegate state, and native `omp` transcripts — read-only, zero credentials, zero network).
+- **⋯ at the top** has auto-resume, usage limits, rename tabs, clean parked, and what the
+  marks on delegate tabs mean.
+- **Usage bar** at the bottom: one ring per provider, read from the Usage Limits plugin
+  (`../limits`). It turns amber at 75% and red at 95%; **out** means 100%. A provider that
+  already has an out-of-quota heading is left out. Tap the bar for the full page.
+- Work in progress and the latest result (for two minutes) show above the list; a hand-off
+  shows on its own row.
+
+## Font
+
+On the PC the page uses [Atkinson Hyperlegible](https://www.brailleinstitute.org/freefont/) if it is
+installed, else Tern's own font. Tern reads installed fonts only and ignores `@font-face` in a plugin's
+CSS, so the plugin can't bring it along. To install it, select both `.ttf` files in `../showcase/fonts`,
+right-click, **Install**, and restart Tern. The phone app ignores plugin CSS and keeps its own font.
 
 ## Pinned pages
 
@@ -52,10 +65,10 @@ Your own plugin's page can join them: write `plugin-data/inbox/pages/<id>.json` 
   checks the chat saved for that exact pane. It shows a quota stop only when the
   final Claude event is a matching rate-limit error, and checks the same turn
   again before resuming. This fallback needs Node with built-in zstd support.
-- **Manual arming by default:** Out-of-quota cards show **Resume at reset**
-  (sends `continue` 90 s after the provider's future reset time) and **Resume
-  now**. Choose **Cancel** to remove a scheduled resume.
-- **Auto-resume: OFF / ON** toggle in the footer (and palette:
+- **Manual arming by default:** **Resume then** on an out-of-quota heading, or
+  **Resume when quota is back** in one chat's **⋯**, sends `continue` 90 s after the
+  provider's future reset time. **Resume now** and **Cancel resume** are in the same menu.
+- **Auto-resume** in the **⋯** menu at the top (and palette:
   **Session Manager: Toggle Auto-continue on quota reset**): when turned on,
   a chat that stopped on its CLI's own quota error is sent `continue` 90 s after the
   reset. It is strict, because it types into chats by itself:
@@ -77,7 +90,7 @@ Your own plugin's page can join them: write `plugin-data/inbox/pages/<id>.json` 
     limit. Then the resume is back.
   - If a new tab may have opened but left no record, the resume stays **on hold**, also when the
     route failed with an error that doesn't rule a tab out. Look for the tab, then choose
-    **Resume now**, **Route** or **Cancel**. Cancel always works.
+    **Resume now**, **Route to** or **Cancel** in its **⋯** menu. Cancel always works.
 - Schedule persists in `plugin-data/inbox/resume.json` and runs while the
   desktop Tern window is open.
 - A file in `plugin-data/inbox/requests/` can ask for a new agent, but only in the folder

@@ -10,6 +10,9 @@ cost by type and every model, for 24 hours, 7 days, 14 days, 30 days, 90 days, 1
 Open it from the palette (**Usage History: Open**) or with `tern ctl plugins run plugin.history.open`.
 Link it once: `tern plugin link <this repo>\tern-plugins\history`
 
+Faint bands join each app's part of a bar to its part of the next, so you can follow one app across the days. They
+add no numbers of their own.
+
 **Share %** makes every bar the same height, to compare apps when the days differ a lot. It shows with
 **All** apps selected.
 
@@ -48,7 +51,7 @@ It stores times, model names, session ids and token counts. No prompts, replies 
 ## On a phone
 
 The phone app ignores this plugin's style sheet, and an older one can't draw stacked bars (seen on
-2026-12-24). So under 80 columns the page uses layout props only, and `history.mjs` draws the bars and
+2026-12-24). So under 80 columns the page uses layout props only, and `history.mjs` draws the chart and
 colour dots as small PNGs in `pictures/`. `host.luau` swaps their palette for one that reads on light and dark
 themes, since a page can't tell which one the phone uses. To see that view on the PC, narrow the window and drop the
 sheet: `tern ctl css "plugin:local:history:styles"`.

@@ -149,6 +149,7 @@ end
 local PALETTE = "\0\0\0\128\132\142\128\132\142"
 	.. "\127\134\146\217\113\63\139\122\209\31\150\141" -- codex, claude, antigravity, omp
 	.. "\74\143\214\192\127\30\168\108\193\58\154\98" -- input, cache read, cache write, output
+local FAINT = PALETTE .. string.sub(PALETTE, 10, 21) -- the chart has the four apps a second time, see-through
 
 local function crc32(bytes: string): number
 	local c = 0xFFFFFFFF
@@ -163,10 +164,12 @@ end
 
 local function recolor(png: string): string
 	local at = string.find(png, "PLTE", 1, true)
-	if not at or string.sub(png, at - 4, at - 1) ~= string.pack(">I4", #PALETTE) then
+	local size = if at then string.sub(png, at - 4, at - 1) else ""
+	local colors = if size == string.pack(">I4", #PALETTE) then PALETTE elseif size == string.pack(">I4", #FAINT) then FAINT else nil
+	if not colors then
 		return png
 	end
-	local chunk = "PLTE" .. PALETTE
+	local chunk = "PLTE" .. colors
 	return string.sub(png, 1, at - 1) .. chunk .. string.pack(">I4", crc32(chunk)) .. string.sub(png, at + #chunk + 4)
 end
 
@@ -388,6 +391,29 @@ local function provider_row(s: any, p: any, g: any, metric: string, whole: numbe
 	return pair(s, p, info.icon, info.name, if s.narrow then node("row", { key = "detail", gap = "sm" }, { dot(s, p), about }) else role(about, "history-dot-" .. p), main, side)
 end
 
+-- The bands that join each app's part of a bar to its part of the next, as history.mjs draws them for narrow pages.
+-- Tern's areas lie over each other, not on each other, so each reaches down to zero and the tallest comes first.
+-- history.css lays this under the bars; without that sheet it stays out of sight.
+local BAR = 0.56
+local function bands(series: { any }, count: number, top: number): any
+	local per = math.max(8, math.ceil(480 / count)) -- points in one bar's place
+	local areas, below = {}, {}
+	for i = 1, count do below[i] = 0 end
+	for _, x in series do
+		for i = 1, count do below[i] += (x.exact or x.values)[i] end
+		local points: { any } = {}
+		for k = 0, per * count do
+			local at = k / per + 0.5 -- the middle of bar 1 is at 1
+			local i = math.clamp(math.floor(at), 1, count)
+			local t = math.clamp((at - i - BAR / 2) / (1 - BAR), 0, 1)
+			-- Nothing to join before the first bar or after the last: a point without a value is a gap.
+			points[k + 1] = if at < 1 or at > count then {} else below[i] + ((below[i + 1] or below[i]) - below[i]) * t * t * (3 - 2 * t)
+		end
+		table.insert(areas, 1, { label = x.label, values = points })
+	end
+	return node("chart", { kind = "area", size = "lg", series = areas, min = 0, max = top })
+end
+
 local function chart(s: any, r: any, picked: { any }, metric: string, who: string, stamp: any?): (any, string?)
 	local bars, unit = if metric == "usd" then "barUsd" else "barTokens", if metric == "usd" then usd else short
 	local series = {}
@@ -421,6 +447,10 @@ local function chart(s: any, r: any, picked: { any }, metric: string, who: strin
 		for i in r.bars do
 			sum = 0
 			for _, x in series do sum += x.values[i] end
+			for _, x in series do
+				x.exact = x.exact or {} -- the bars' tooltips want one decimal, the bands have to add up
+				x.exact[i] = if sum > 0 then 100 * x.values[i] / sum else 0
+			end
 			for _, x in series do x.values[i] = if sum > 0 then math.floor(1000 * x.values[i] / sum + 0.5) / 10 else 0 end
 		end
 	end
@@ -433,7 +463,12 @@ local function chart(s: any, r: any, picked: { any }, metric: string, who: strin
 	plot.p.grow, plot.p.basis = 1, 0
 	local edge = { w = "1.4ch" } -- the first and last dates are wider than their bars
 	return node("row", { key = "plot" }, {
-		node("spacer", { key = "left", size = "none", min = edge, shrink = 0 }), plot, node("spacer", { key = "right", size = "none", min = edge, shrink = 0 }),
+		node("spacer", { key = "left", size = "none", min = edge, shrink = 0 }),
+		role(node("col", { key = "bars", gap = "none", grow = 1, basis = 0 }, {
+			node("row", { key = "under", role = "history-under", max = { h = 0 } }, { role(bands(series, #r.bars, if even then 100 else best), if who == "all" then "history-bands" else "history-chart-" .. who, "bands") }),
+			plot,
+		}), "history-plot"),
+		node("spacer", { key = "right", size = "none", min = edge, shrink = 0 }),
 	}), peak
 end
 

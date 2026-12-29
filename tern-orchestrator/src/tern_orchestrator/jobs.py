@@ -643,9 +643,10 @@ def from_repo_root(delegate_id: str, key: str) -> str:
 def board_of(delegate_id: str | None) -> str:
     """For the lead: the board that delegate is or was last on, or the only one its delegates are using now."""
     if delegate_id:
-        if not _same_lead(read_record(_job_dir(delegate_id) / "job.json"), _lead(), {}):
+        run, me = read_record(_turns(_job_dir(delegate_id))[-1] / "spec.json").get("board"), _lead()
+        if not _same_lead(read_record(_job_dir(delegate_id) / "job.json"), me, {}) or (run in live_runs() and run not in live_runs(me)):
             raise DelegateError(f"{delegate_id} works for another chat, and a board is only for the chat that leads it")
-        if run := read_record(_turns(_job_dir(delegate_id))[-1] / "spec.json").get("board"):
+        if run:
             return run
         raise DelegateError(f"{delegate_id} has no board: judges, blind explorers and omp delegates work without one")
     runs = live_runs(_lead())
@@ -982,12 +983,13 @@ def send(delegate_id: str, prompt: str) -> None:
         exe = providers.find_exe(providers.get(job["provider"]))
         # Unknown means now: better to miss a note than to repeat them all.
         last = read_record(_turns(job_dir)[-1] / "spec.json").get("started_at", time.time())
-        if any(job.get(k) != v for k, v in caller.items()):  # who follows it up leads it now
-            job |= caller
-            write_json(job_dir / "job.json", job)
+        new_lead = any(job.get(k) != v for k, v in caller.items())
+        job |= caller  # who follows it up leads it now
         turn = _start_turn(
             job, exe, prompt, number=state["turn"] + 1, resume=state["session_id"], since=last
         )
+        if new_lead:  # only now: a follow-up that was refused changes nothing
+            write_json(job_dir / "job.json", job)
     if turn is not None:
         _launch_worker(job, turn)
 

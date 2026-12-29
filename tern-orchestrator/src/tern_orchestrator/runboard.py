@@ -61,11 +61,11 @@ _SECRETS = (
         r"|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|tskey-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)"
     ),
     re.compile(r"(?i)\bbearer\s+[\w.~+/=-]{12,}"),
-    re.compile(r"(?i)(?<=authorization: )(?:basic|digest|token|negotiate|apikey)\s+[\w.~+/=-]{6,}"),
-    re.compile(r"(?i)(?<=cookie: )[\w-]+=[^\s;]+(?:;\s*[\w-]+=[^\s;]+)*"),
     re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+(?=@)"),
 )
 _SECRET_PAIRS = (
+    re.compile(r"""(?i)\b(authorization["']?\s*[:=]\s*["']?)(?:basic|digest|token|negotiate|apikey)\s+[\w.~+/=-]{6,}"""),
+    re.compile(r"""(?i)\b(cookie["']?\s*[:=]\s*["']?)[\w-]+=[^\s;"']+(?:;\s*[\w-]+=[^\s;"']+)*"""),
     # A name that says it holds a secret, whatever the value looks like.
     re.compile(
         r"""(?ix)\b([\w-]*(?:secret|passw(?:or)?d|pwd|(?:api|access|private|signing|encryption|account)[_-]?key|sess(?:ion)?[_-]?id

@@ -220,6 +220,7 @@ KEY = "sk-" + "a1B2" * 6
         ("const nextToken = lexer.peek(); token: Token2 = next()", "const nextToken = lexer.peek(); token: Token2 = next()"),
         ("Authorization: Basic " + "dXNlcjpwYXNz", "Authorization: [key removed]"),
         ("sent Cookie: sessionid=" + "abc123; theme=dark" + " and got 403", "sent Cookie: [key removed] and got 403"),
+        ('{"Authorization": "Basic ' + 'dXNlcjpwYXNz"}', '{"Authorization": "[key removed]"}'),
         ("authorization: the caller checks it", "authorization: the caller checks it"),
         ("API_TOKEN: " + "abcdefgh123456", "API_TOKEN: [key removed]"),
         ("password=" + "hunter2", "password=[key removed]"),
@@ -829,7 +830,9 @@ def test_someone_in_doubt_keeps_the_others_off_the_board(quick, repo, lead):
     one, run = share(repo)
     lead(5, None, "s1")
     assert share(repo)[1] == run  # same tab, same server: the app has just not said it yet
-    lead(5, "claude-b", "s1")
+    with pytest.raises(DelegateError, match="another chat"):
+        lead(5, "claude-b", "s1")
+        jobs.board_of(jobs.all_ids()[0])  # that one may be its own, but not everybody on the board is
     assert share(repo)[1] != run
     with pytest.raises(DelegateError, match="another chat"):
         jobs.board_of(one)
@@ -883,3 +886,22 @@ def test_a_record_with_a_senseless_lead_does_not_stop_a_spawn(quick, repo, lead)
 def test_quoting_the_boards_words_loses_nothing():
     ask = f"Change this sentence: {teamnotes.BESIDE}\nThen run the tests.\n\nAnd commit."
     assert teamnotes.without_board(ask) == ask
+
+
+@pytest.mark.parametrize(("provider", "prompt"), [("agy", "y" * 40_000), ("claude", "  ")])
+def test_a_refused_follow_up_does_not_change_the_lead(quick, repo, lead, provider, prompt):
+    lead(5, "codex-a", "s1")
+    one, run = share(repo, provider)
+    working, _ = share(repo)
+    quick(one, session_id="s")
+    saved = (jobs.state_home() / "jobs" / one / "job.json").read_text("utf-8")
+    lead(6, "claude-b", "s2")
+    with pytest.raises(DelegateError):
+        jobs.send(one, prompt)
+    assert (jobs.state_home() / "jobs" / one / "job.json").read_text("utf-8") == saved
+    for delegate in (one, working):
+        with pytest.raises(DelegateError, match="another chat"):
+            jobs.board_of(delegate)
+    jobs.send(one, "more")
+    assert json.loads((jobs.state_home() / "jobs" / one / "job.json").read_text("utf-8"))["lead_chat"] == "claude-b"
+    assert spec(one, 2)["board"] not in (None, run)

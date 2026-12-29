@@ -253,7 +253,7 @@ local function metrics_line(a): string?
 					local ctx = fmt_tok(c.context_tokens)
 					local win = fmt_tok(c.context_window)
 					if type(c.context_pct) == "number" then
-						table.insert(parts, string.format("%d%% ctx", c.context_pct))
+						table.insert(parts, string.format("%d%% ctx", c.context_pct) .. (if ctx and win then " (" .. ctx .. " of " .. win .. ")" else ""))
 					elseif ctx then
 						table.insert(parts, ctx .. " ctx")
 					end
@@ -305,7 +305,8 @@ local function read_quota()
 	return if okj and type(doc) == "table" then doc else nil
 end
 
-local function provider_worst(doc, id: string, now: number): (number?, string?, number?, string?)
+-- `whole`: leave out the windows of one model ("7d Opus"), as the others go on when it is out.
+local function provider_worst(doc, id: string, now: number, whole: boolean?): (number?, string?, number?, string?)
 	if type(doc) ~= "table" then
 		return nil, nil, nil, nil
 	end
@@ -321,7 +322,8 @@ local function provider_worst(doc, id: string, now: number): (number?, string?, 
 	for _, w in windows do
 		if type(w) == "table" and type(w.used) == "number" then
 			local lbl = tostring(w.label or "")
-			local skip = id == "antigravity" and string.find(lbl, "Claude/GPT", 1, true) ~= nil
+			local skip = (id == "antigravity" and string.find(lbl, "Claude/GPT", 1, true) ~= nil)
+				or (whole and string.find(lbl, "^%d+[hd] %S") ~= nil)
 			local past = type(w.resets) == "number" and now >= w.resets
 			if not skip and not past and w.used > worst_used then
 				worst_used = w.used
@@ -355,7 +357,7 @@ local function quota_bar(doc, out, auto)
 		{ id = "claude", name = "Claude", full = "Claude" },
 		{ id = "antigravity", name = "Gemini", full = "Gemini" },
 	} do
-		local worst_used, worst_label, worst_reset, worst_pill = provider_worst(doc, spec.id, now)
+		local worst_used, worst_label, worst_reset, worst_pill = provider_worst(doc, spec.id, now, true)
 		if worst_used ~= nil and not called_out[spec.id] then
 			local pct_i = math.floor(worst_used * 100 + 0.5)
 			local short_val = if worst_pill then worst_pill elseif pct_i >= 100 then "out" else (tostring(pct_i) .. "%")
@@ -935,7 +937,7 @@ local function chat_row(a, state)
 	local p = tostring(a.pane)
 	local waiting = not state.stale and a.state == "waiting_input"
 		and not (a.moved or a.route_held or is_failed_delegate(a) or state.pending[p] or a.routing_to)
-	local age_txt = if waiting or state.stale or a.state == "limited" or os.time() - a.since < 60 then "" else ago(a.since)
+	local age_txt = if state.stale or a.state == "limited" or os.time() - a.since < 60 then "" else ago(a.since)
 	-- Hierarchy: needs-you gets larger bold title, active rows get crisp bold, done stays calm muted.
 	local name_style = if state.stale then "muted" elseif a.state == "waiting_input" or is_failed_delegate(a) or a.route_held then "title strong"
 		elseif a.state == "idle" and not a.working and not a.resume_at and not handoff_target(a, state) then "muted" else "strong"
@@ -1094,11 +1096,17 @@ local function chat_sheet(a, state)
 	return if #a.name > 34 then "Chat actions" else a.name, body
 end
 
-local function app_sheet(state, auto, renaming)
+local function age(at)
+	local seconds = os.time() - at
+	if seconds <= 0 then return "now" end
+	return (if seconds < 60 then seconds .. "s" else ago(at)) .. " ago"
+end
+
+local function app_sheet(state, auto, renaming, armed)
 	local off = if state.stale then "Paused — open Tern on PC" else nil
 	local body = {
 		menu_row("auto", "clock", "Auto-resume", if auto then "On" else "Off", if auto then "auto=0" else "auto=1", if auto then "accent" else nil, off,
-			"Continues chats when quota is back"),
+			if armed > 0 then armed .. (if armed == 1 then " chat" else " chats") .. " set to resume" else "Continues chats when quota is back"),
 		menu_row("usage", "gauge", "Usage limits", nil, "usage=open"),
 		menu_row("rename_tabs", "tag", if renaming then (state.rename_status or BUSY.rename_tabs) else "Rename tabs", nil, "rename_tabs=1", nil, off or renaming),
 	}
@@ -1107,6 +1115,7 @@ local function app_sheet(state, auto, renaming)
 		table.insert(body, menu_row("clean_parked", "trash", if cleaning then "Cleaning…" else "Clean parked", tostring(state.parked_cleanable), "clean_parked=1", nil, off or cleaning))
 	end
 	table.insert(body, menu_row("legend", "info", "What the tab marks mean", nil, "legend=toggle"))
+	if state.at and not state.stale then table.insert(body, sheet_note("updated", "Updated " .. age(state.at))) end
 	return "All chats", body
 end
 
@@ -1120,12 +1129,6 @@ local function legend_sheet()
 	end
 	table.insert(body, sheet_note("keys", "Keys: 1–9 open the chats from the top, R refreshes."))
 	return "Tab marks", body
-end
-
-local function age(at)
-	local seconds = os.time() - at
-	if seconds <= 0 then return "now" end
-	return (if seconds < 60 then seconds .. "s" else ago(at)) .. " ago"
 end
 
 local NOTE_ICON = { success = "check", warning = "warn", error = "x-circle", info = "info" }
@@ -1207,7 +1210,7 @@ local function sheet(state, auto, renaming)
 	if not which then return nil end
 	local title, body, anchor
 	if which == "app" then
-		title, body = app_sheet(state, auto, renaming)
+		title, body = app_sheet(state, auto, renaming, counts(state.agents).armed)
 		anchor = "main.header.tools.more"
 	elseif which == "legend" then
 		title, body = legend_sheet()

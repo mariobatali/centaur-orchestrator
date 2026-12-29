@@ -432,6 +432,16 @@ local function chart(s: any, r: any, picked: { any }, metric: string, who: strin
 	}), peak
 end
 
+-- What the chart shows. One app alone would always be 100%, so that choice shows for all apps only.
+local function chart_choices(s: any): { any }
+	return {
+		choices("metric", "metric", { { "usd", "Cost" }, { "tokens", "Tokens" } }, s.metric, true, { grow = 1, basis = 0 }),
+		if s.who == "all"
+			then choices("shape", "shape", { { "amount", "Amount" }, { "share", "Share %" } }, s.shape, true, { grow = 1, basis = 0 })
+			else node("row", { key = "shape", grow = 1, basis = 0 }),
+	}
+end
+
 -- The sections, then the page's headline and the line under it.
 local function content(s: any, r: any, stamp: any?): ({ any }, string?, string?)
 	local metric = s.metric
@@ -474,11 +484,7 @@ local function content(s: any, r: any, stamp: any?): ({ any }, string?, string?)
 	local plot, peak = chart(s, r, picked, metric, s.who, stamp)
 	local out: { any } = { section_divider("chart-sec") }
 
-	-- What the chart shows. One app alone would always be 100%, so that choice shows for all apps only.
-	local shown = { choices("metric", "metric", { { "usd", "Cost" }, { "tokens", "Tokens" } }, metric, true, { grow = 1, basis = 0 }) }
-	table.insert(shown, if s.who == "all"
-		then choices("shape", "shape", { { "amount", "Amount" }, { "share", "Share %" } }, s.shape, true, { grow = 1, basis = 0 })
-		else node("row", { key = "shape", grow = 1, basis = 0 }))
+	local shown = chart_choices(s)
 	local period = heading("period", r.from .. " – " .. r.to, count(t.sessions, "session"))
 	if s.narrow then
 		table.insert(out, period)
@@ -681,6 +687,9 @@ local function view(s: any): any
 		table.insert(filters, choices("ranges", "range", RANGES, s.range, true))
 	end
 	table.insert(filters, choices("who", "who", apps, s.who, not s.narrow))
+	if not total then -- no chart to put them on
+		table.insert(filters, node("row", { key = "shown", gap = "sm" }, chart_choices(s)))
+	end
 	table.insert(kids, space("head-gap"))
 	table.insert(kids, node("col", { key = "filters", role = "ledger-filters", gap = "sm" }, filters))
 	if s.range == "custom" then

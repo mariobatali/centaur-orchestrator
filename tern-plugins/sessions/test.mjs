@@ -193,7 +193,7 @@ tern.process.run = function(argv, opts, cb)
 	spawns += 1
 	if h.stats_mode == "throw" then error("spawn failed") end
 	if h.stats_mode == "defer" then h.stats_cb = cb; return end
-	cb({ status = if h.stats_mode == "exit" then 1 else 0, stdout = if h.stats_mode == "invalid" then "bad json" else {} })
+	cb({ status = if h.stats_mode == "exit" then 1 else 0, stdout = if h.stats_mode == "invalid" then "bad json" else h.stats_doc or {} })
 end
 h.files[tern.plugin.dir .. "\\session_stats.mjs"] = true
 tern.pane = { list = function() pane_reads += 1; return h.panes end }
@@ -397,6 +397,21 @@ assert(c and label == "Rename tabs")
 c, label = pick(app, "clean_parked=")
 assert(c and label == "Clean parked 2")
 assert(pick(app, "usage=") == "usage=open")
+assert(words(find_key(app, "updated")):find("^Updated "))
+do
+	-- One model being out doesn't make its provider out, and the menu counts the chats that will resume.
+	local kept, chat = state.quota, state.agents[1]
+	local at, held = chat.resume_at, chat.route_held
+	state.quota = { claude = { reading = { windows = {
+		{ label = "5h", used = 0.46, resets = h.now + 3600 }, { label = "7d Opus", used = 1, resets = h.now + 3600 },
+	} } } }
+	local strip = words(view()._dock)
+	assert(strip:find("Claude  ?46%%") and not strip:find("out", 1, true), strip)
+	chat.resume_at, chat.route_held = h.now + 600, false
+	local _, set = pick(sheet_of("app"), "auto=")
+	assert(set == "Auto-resume 1 chat set to resume Off", set)
+	state.quota, chat.resume_at, chat.route_held = kept, at, held
+end
 -- What the tab marks mean, one tap further; the same click closes it, and so do the X and Escape.
 assert(not view()._layer)
 click(pick(app, "legend="))
@@ -690,6 +705,18 @@ step(10)
 assert(renders == before + 1 and not state.stale)
 h.stats_timer.fire()
 assert(spawns == nodes + 1 and renders == before + 1)
+h.stats_doc = { codex_by_cwd = { ["x"] = { context_pct = 50, context_tokens = 64000, context_window = 128000 } } }
+h.stats_timer.fire()
+do
+	local chat = state.agents[1]
+	local was, cwd = chat.provider, chat.cwd
+	chat.provider, chat.cwd = "codex", "x"
+	local facts = words(find_key(sheet_of(tostring(chat.pane)), "facts"))
+	assert(facts:find("50% context (64k of 128k)", 1, true), facts)
+	chat.provider, chat.cwd, h.stats_doc = was, cwd, nil
+end
+h.stats_timer.fire()
+before = renders - 1
 snap.status_rev = 2
 snap.last_op = { text = "Route to Codex failed", level = "error", body = "offline: login expired", at = h.now + 10 }
 h.files["data/../quota/kv.json"] = { codex = { reading = { windows = ROOM } } }

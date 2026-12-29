@@ -711,7 +711,8 @@ local function window_name(label: string): (string, string?)
 end
 
 local function is_out(w: Window): boolean
-	return not expired(w) and w.used >= 0.995
+	-- A budget is only out at zero: while dollars are left, it says how many.
+	return not expired(w) and w.used >= (if w.pill then 1 else 0.995)
 end
 
 local function window_row(key: string, w: Window): any

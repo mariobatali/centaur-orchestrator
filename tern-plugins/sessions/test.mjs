@@ -337,7 +337,7 @@ for _, key in { "a1", "a3", "a4", "a5" } do
 	assert(#find_key(open, "text").kids == 2, "two lines at most")
 	assert(not words(row):find("hidden reply", 1, true) and not words(sheet_of(key:sub(2))):find("hidden reply", 1, true), "never leak hidden replies")
 end
--- Long waiting titles wrap cleanly, dedicated Reply bar targets the waiting pane, and held routes suppress Reply.
+-- Long waiting titles wrap cleanly, tapping the row opens the waiting pane directly (no separate Reply button), and held routes keep Route available.
 do
 	local title = "Please choose the icon set for the hourly forecast strip"
 	local waiting
@@ -345,14 +345,14 @@ do
 	local old = waiting.name
 	waiting.name = title
 	local v = view()
-	local row, bar = v.a5, v["act-5"]
-	assert(bar and find_key(bar, "reply") and find_key(bar, "reply").p.actions.click == "open=5")
+	local row = v.a5
+	assert(not v["act-5"] and not find_key(row, "reply"))
 	assert(find_key(row, "title").p.wrap ~= "none")
 	assert(words(find_key(sheet_of("5"), "name")) == title)
-	assert(find_key(row, "open").p.actions.click == "open=5")
+	assert(find_key(row, "open").p.actions.click == "open=5" and find_key(row, "open").p.aria == "Open to reply to " .. title)
 	waiting.route_held = true
 	assert(sub_of("a5") == "Route unclear")
-	assert(not view()["act-5"])
+	assert(find_key(view().a5, "open").p.aria == "Open " .. title)
 	assert(pick(sheet_of("5"), "route="):find("^route=5:"))
 	waiting.name, waiting.route_held = old, false
 end

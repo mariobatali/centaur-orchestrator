@@ -27,7 +27,6 @@
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-sub'] {
 	font-size: 13.5px;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-reply'],
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-act'],
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold'] {
 	font-size: 14px;
@@ -115,7 +114,6 @@
 @container ledger (min-width: 640px) {
 	[data-role='ledger-open'],
 	[data-role='ledger-more'],
-	[data-role='ledger-reply'],
 	[data-role='ledger-act'],
 	[data-role='ledger-fold'] {
 		min-height: 38px !important;

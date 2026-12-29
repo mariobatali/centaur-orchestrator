@@ -930,18 +930,12 @@ local function sub_line(a, state)
 	return ui.node("row", { key = "sub", role = "ledger-sub", gap = "sm", align = "center" }, if spin then { ui.node("spinner", { key = "busy" }), text } else { text })
 end
 
--- The title and status open the chat. Every row has the exact same two-column grid (content + right-aligned menu button).
--- Waiting chats get a dedicated flush-left Reply action bar directly underneath so buttons never scatter across rows.
-local function needs_reply(a, state): boolean
-	local p = tostring(a.pane)
-	return not state.stale and a.state == "waiting_input"
-		and not (a.moved or a.route_held or is_failed_delegate(a) or state.pending[p] or a.routing_to)
-end
-
+-- The title and status open the chat (including replying to waiting chats). Every row has the exact same two-column grid (content + right-aligned menu button).
 local function chat_row(a, state)
 	local p = tostring(a.pane)
-	local reply = needs_reply(a, state)
-	local age_txt = if reply or state.stale or a.state == "limited" or os.time() - a.since < 60 then "" else ago(a.since)
+	local waiting = not state.stale and a.state == "waiting_input"
+		and not (a.moved or a.route_held or is_failed_delegate(a) or state.pending[p] or a.routing_to)
+	local age_txt = if waiting or state.stale or a.state == "limited" or os.time() - a.since < 60 then "" else ago(a.since)
 	-- Hierarchy: needs-you gets larger bold title, active rows get crisp bold, done stays calm muted.
 	local name_style = if state.stale then "muted" elseif a.state == "waiting_input" or is_failed_delegate(a) or a.route_held then "title strong"
 		elseif a.state == "idle" and not a.working and not a.resume_at and not handoff_target(a, state) then "muted" else "strong"
@@ -949,7 +943,7 @@ local function chat_row(a, state)
 	return ui.node("row", { key = "a" .. p, role = "ledger-row", gap = "md", align = "center" }, {
 		ui.node("row", {
 			key = "open", role = "ledger-open", gap = "md", align = "center", grow = 1, basis = 0, min = TAP_H,
-			title = a.name, aria = (if reply then "Open to reply to " else "Open ") .. a.name,
+			title = a.name, aria = (if waiting then "Open to reply to " else "Open ") .. a.name,
 			actions = { click = "open=" .. p },
 		}, {
 			provider_avatar(a, state.stale),
@@ -963,18 +957,6 @@ local function chat_row(a, state)
 			key = "more", role = "ledger-more", icon = "more", variant = "default", min = TAP, shrink = 0,
 			title = "More for this chat", aria = "More for " .. a.name,
 			actions = { click = "more=" .. p },
-		}),
-	})
-end
-
-local function reply_bar(a)
-	local p = tostring(a.pane)
-	return ui.node("row", { key = "act-" .. p, role = "ledger-action-bar", gap = "sm", align = "center" }, {
-		ui.button("Reply", {
-			key = "reply", role = "ledger-reply", icon = "corner-down-right", variant = "default", on = true,
-			min = { w = "14ch", h = TAP_H.h }, shrink = 0,
-			title = "Open to reply to " .. a.name, aria = "Reply to " .. a.name,
-			actions = { click = "open=" .. p },
 		}),
 	})
 end
@@ -1310,9 +1292,6 @@ local function view(state)
 				table.insert(list, row_divider("div-" .. tostring(a.pane)))
 			end
 			table.insert(list, chat_row(a, state))
-			if needs_reply(a, state) then
-				table.insert(list, reply_bar(a))
-			end
 		end
 	end
 	local function plain(key, label, count)

@@ -930,6 +930,22 @@ def test_a_follow_up_whose_tab_never_opened_does_not_change_the_lead(fake, repo,
     assert "for the first chat" in prompt_of(share(repo)[0])
 
 
+def test_a_failed_take_over_does_not_swap_the_boards(quick, repo, lead):
+    lead(5, "codex-a", "s1")
+    one, first = share(repo)
+    quick(one, session_id="s")
+    lead(6, "claude-b", "s2")
+    three, second = share(repo)
+    jobs.open_board(second).post(three, 1, "fact", "for the second chat")
+    jobs.send(one, "more")
+    assert spec(one, 2)["board"] == second
+    quick(one, 2, status="failed", never_opened=True)
+    lead(5, "codex-a", "s1")
+    assert jobs.board_of(one) == first  # while the second chat is at work
+    quick(three)
+    assert jobs.board_of(one) == first  # and after it
+
+
 def test_posts_belong_to_the_chat_that_led_that_turn(quick, repo, lead):
     lead(5, "codex-a", "s1")
     one, run = share(repo)
@@ -953,6 +969,7 @@ def test_a_late_tab_number_does_not_undo_what_the_worker_saved(fake, repo, monke
     one = jobs.spawn("claude", "a", str(repo), notes="share")
     saved = json.loads((jobs.state_home() / "jobs" / one / "job.json").read_text("utf-8"))
     assert (saved["pane"], saved["provider"], saved["rerouted_from"]) == (41, "omp", "claude")
+    assert json.loads(jobs.pane_record_path(41).read_text("utf-8"))["provider"] == "omp"
 
 
 def test_someone_reading_the_job_file_does_not_make_a_follow_up_fail(quick, repo, lead):

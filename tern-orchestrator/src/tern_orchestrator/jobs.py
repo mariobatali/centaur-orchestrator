@@ -655,8 +655,9 @@ def from_repo_root(delegate_id: str, key: str) -> str:
 def board_of(delegate_id: str | None) -> str:
     """For the lead: the board that delegate is or was last on, or the only one its delegates are using now."""
     if delegate_id:
-        run, me = read_record(_turns(_job_dir(delegate_id))[-1] / "spec.json").get("board"), _lead()
-        if not _same_lead(_lead_of(_job_dir(delegate_id)), me, {}) or (run in live_runs() and run not in live_runs(me)):
+        last, me = _lead_of(_job_dir(delegate_id)), _lead()
+        run = last.get("board")  # of the same turn as the lead
+        if not _same_lead(last, me, {}) or (run in live_runs() and run not in live_runs(me)):
             raise DelegateError(f"{delegate_id} works for another chat, and a board is only for the chat that leads it")
         if run:
             return run
@@ -1175,11 +1176,12 @@ def _launch_worker(job: dict[str, Any], turn: Path) -> None:
                 return
             job["pane"] = block_id
             saved = read_json(job_dir / "job.json") or job  # the worker may have moved to another provider by now
-            write_json(job_dir / "job.json", {**saved, "pane": block_id})
+            saved["pane"] = block_id
+            write_json(job_dir / "job.json", saved)
             owner = read_json(job_dir / "worker.json") or {}
             state, _ = _turn_status(turn)
             write_pane_record(
-                job,
+                saved,
                 block_id,
                 status=state,
                 turn=number,

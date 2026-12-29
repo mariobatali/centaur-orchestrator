@@ -54,12 +54,11 @@
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-chart-claude'] { --chart-c: var(--h-claude) !important; }
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-chart-antigravity'] { --chart-c: var(--h-antigravity) !important; }
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-chart-omp'] { --chart-c: var(--h-omp) !important; }
-/* A bar takes 56% of its place, as BAR in host.luau says; the bands under it fill the rest. */
+/* A bar takes 76% of its place, as BAR in host.luau says; the bands under it fill the rest. */
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .band { padding: 0 !important; gap: 0 !important; justify-content: center; }
-.sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .slot { flex: 0 0 56% !important; width: auto !important; max-width: none !important; }
+.sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .slot { flex: 0 0 76% !important; width: auto !important; max-width: none !important; }
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .b { width: 100% !important; max-width: none !important; border-radius: 0 !important; }
-/* The bands: Tern's area chart behind the bars, tallest first, so its colours run the other way. Each area reaches
-   down to zero behind the next, so the fills are solid: faint ones would mix. */
+/* The bands: Tern's area chart behind the bars, tallest first, so its colours run the other way. */
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-plot'] { position: relative; }
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-plot'] > :last-child { position: relative; }
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-under'] { position: absolute; inset: 0 0 auto; height: 200px; max-height: none !important; overflow: hidden; pointer-events: none; }
@@ -70,7 +69,7 @@
 	--chart-3: var(--h-claude) !important;
 	--chart-4: var(--h-codex) !important;
 }
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-under'] .fa { fill: color-mix(in srgb, var(--sc) 37%, var(--bg-4)); animation: none; }
+.sf-main[data-surface='plugin.history.usage'] [data-role='history-under'] .fa { fill: var(--sc); animation: none; }
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-under'] :is(.st, .lg, .gl, .xl, .end, .lv, .ov) { display: none; }
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .lg { display: none; }
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-dot-']::before,

@@ -149,7 +149,6 @@ end
 local PALETTE = "\0\0\0\128\132\142\128\132\142"
 	.. "\127\134\146\217\113\63\139\122\209\31\150\141" -- codex, claude, antigravity, omp
 	.. "\74\143\214\192\127\30\168\108\193\58\154\98" -- input, cache read, cache write, output
-local FAINT = PALETTE .. string.sub(PALETTE, 10, 21) -- the chart has the four apps a second time, see-through
 
 local function crc32(bytes: string): number
 	local c = 0xFFFFFFFF
@@ -164,12 +163,10 @@ end
 
 local function recolor(png: string): string
 	local at = string.find(png, "PLTE", 1, true)
-	local size = if at then string.sub(png, at - 4, at - 1) else ""
-	local colors = if size == string.pack(">I4", #PALETTE) then PALETTE elseif size == string.pack(">I4", #FAINT) then FAINT else nil
-	if not colors then
+	if not at or string.sub(png, at - 4, at - 1) ~= string.pack(">I4", #PALETTE) then
 		return png
 	end
-	local chunk = "PLTE" .. colors
+	local chunk = "PLTE" .. PALETTE
 	return string.sub(png, 1, at - 1) .. chunk .. string.pack(">I4", crc32(chunk)) .. string.sub(png, at + #chunk + 4)
 end
 
@@ -394,7 +391,7 @@ end
 -- The bands that join each app's part of a bar to its part of the next, as history.mjs draws them for narrow pages.
 -- Tern's areas lie over each other, not on each other, so each reaches down to zero and the tallest comes first.
 -- history.css lays this under the bars; without that sheet it stays out of sight.
-local BAR = 0.56
+local BAR = 0.76
 local function bands(series: { any }, count: number, top: number): any
 	local per = math.max(8, math.ceil(480 / count)) -- points in one bar's place
 	local areas, below = {}, {}

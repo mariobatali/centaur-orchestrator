@@ -614,11 +614,10 @@ export function summarizeRange(db, fromIso, toIso, now = Date.now()) {
 // same chart as a PNG. A few flat colours keep each one to a few kilobytes.
 const INK = [[0, 0, 0, 0], [128, 132, 142, 60], [128, 132, 142, 130], [230, 230, 227, 255], [217, 119, 87, 255], [139, 122, 209, 255], [47, 168, 159, 255],
 	[160, 163, 172, 255], [98, 101, 111, 255], [203, 205, 211, 255], [245, 246, 248, 255]];
-const FAINT = [...INK, ...[3, 4, 5, 6].map((i) => [...INK[i].slice(0, 3), 95])]; // each app again, see-through, for the bands between bars
-const BAR = 0.56; // of each bar's place is the bar, the rest is band; host.luau and history.css have it too
+const BAR = 0.76; // of each bar's place is the bar, the rest is band; host.luau and history.css have it too
 const COLOR = { codex: 3, claude: 4, antigravity: 5, omp: 6 }, PARTS = [7, 8, 9, 10];
 
-export function png(w, h, px, inks = INK) {
+export function png(w, h, px) {
 	const chunk = (type, data) => {
 		const body = Buffer.concat([Buffer.from(type), data]), out = Buffer.alloc(body.length + 8);
 		out.writeUInt32BE(data.length); body.copy(out, 4); out.writeUInt32BE(zlib.crc32(body), body.length + 4);
@@ -627,13 +626,13 @@ export function png(w, h, px, inks = INK) {
 	const head = Buffer.alloc(13), rows = Buffer.alloc((w + 1) * h);
 	head.writeUInt32BE(w); head.writeUInt32BE(h, 4); head.set([8, 3, 0, 0, 0], 8);
 	for (let y = 0; y < h; y++) rows.set(px.subarray(y * w, (y + 1) * w), y * (w + 1) + 1);
-	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('PLTE', Buffer.from(inks.flatMap((c) => c.slice(0, 3)))),
-		chunk('tRNS', Buffer.from(inks.map((c) => c[3]))), chunk('IDAT', zlib.deflateSync(rows, { level: 6 })), chunk('IEND', Buffer.alloc(0))]);
+	return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', head), chunk('PLTE', Buffer.from(INK.flatMap((c) => c.slice(0, 3)))),
+		chunk('tRNS', Buffer.from(INK.map((c) => c[3]))), chunk('IDAT', zlib.deflateSync(rows, { level: 6 })), chunk('IEND', Buffer.alloc(0))]);
 }
 
 function canvas(w, h) {
 	const px = new Uint8Array(w * h);
-	return { px, png: (inks) => png(w, h, px, inks), box(x0, y0, x1, y1, ink) { for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) px.fill(ink, y * w + Math.max(0, x0), y * w + Math.min(w, x1)); },
+	return { px, png: () => png(w, h, px), box(x0, y0, x1, y1, ink) { for (let y = Math.max(0, y0); y < Math.min(h, y1); y++) px.fill(ink, y * w + Math.max(0, x0), y * w + Math.min(w, x1)); },
 		// Clears what lies outside a rounded corner; dx and dy point from the corner into the shape.
 		round(x, y, r, dx, dy) { for (let i = 0; i < r; i++) for (let j = 0; j < r; j++) if ((r - i - 0.5) ** 2 + (r - j - 0.5) ** 2 > r * r) {
 			const cx = dx > 0 ? x + i : x - 1 - i, cy = dy > 0 ? y + j : y - 1 - j;
@@ -642,7 +641,7 @@ function canvas(w, h) {
 }
 
 // Each entry of stacks is one bar: [ink, value] from the bottom up. With even, every bar is 100%.
-// A faint band joins each app's part to the same app's part in the next bar.
+// A band of the same colour joins each app's part to its part in the next bar.
 export function drawBars(stacks, even = false, w = 1080, h = 480) {
 	const c = canvas(w, h), base = h - 3, sums = stacks.map((s) => s.reduce((n, [, v]) => n + v, 0)), top = Math.max(...sums), step = w / stacks.length;
 	const half = Math.max(1, step * BAR / 2), tall = base - 6;
@@ -656,7 +655,7 @@ export function drawBars(stacks, even = false, w = 1080, h = 480) {
 		let y = base;
 		for (const [j, [ink]] of stacks[i].entries()) {
 			const to = Math.min(y, base - Math.round((tops[i][j] + (joined ? (tops[i + 1][j] - tops[i][j]) * ease : 0)) * tall));
-			c.box(x, to, x + 1, y, joined ? INK.length + ink - 3 : ink);
+			c.box(x, to, x + 1, y, ink);
 			y = to;
 		}
 	}
@@ -665,7 +664,7 @@ export function drawBars(stacks, even = false, w = 1080, h = 480) {
 		for (let x = 0; x < w; x++) for (let k = 0; k < 2; k++) if (!c.px[(y + k) * w + x]) c.px[(y + k) * w + x] = 1;
 	}
 	c.box(0, base, w, h, 2);
-	return c.png(FAINT);
+	return c.png();
 }
 
 export function drawSplit(parts, w = 1080, h = 24) {

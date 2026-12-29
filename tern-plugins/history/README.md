@@ -10,8 +10,8 @@ cost by type and every model, for 24 hours, 7 days, 14 days, 30 days, 90 days, 1
 Open it from the palette (**Usage History: Open**) or with `tern ctl plugins run plugin.history.open`.
 Link it once: `tern plugin link <this repo>\tern-plugins\history`
 
-Faint bands join each app's part of a bar to its part of the next, so you can follow one app across the days. They
-add no numbers of their own.
+Each app's part of a bar runs on into its part of the next, so you can follow one app across the days. The flat
+stretches are the real numbers, the slopes only join them.
 
 **Share %** makes every bar the same height, to compare apps when the days differ a lot. It shows with
 **All** apps selected.

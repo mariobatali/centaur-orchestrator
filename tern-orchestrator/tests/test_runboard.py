@@ -16,6 +16,7 @@ from tern_orchestrator import DelegateError, badge, jobs, providers, runboard, t
 
 A, B, C = "claude-aaaaaa", "codex-bbbbbb", "agy-cccccc"
 SRC = Path(runboard.__file__).parent
+MARKS = ("mcp__run-board", "mcp_servers.run-board", "run-board_run-board", "badge.py", "--add-dir")
 
 
 @pytest.fixture
@@ -327,7 +328,7 @@ def test_a_judge_is_never_told_that_there_is_a_board(quick, repo, mode):
     for provider in ("claude", "codex", "agy"):
         judge = jobs.spawn(provider, "judge it", str(repo), notes=mode)
         said = json.dumps(spec(judge)) + (jobs.state_home() / "jobs" / judge / "turn-1" / "prompt.md").read_text("utf-8")
-        assert spec(judge)["board"] is None and "run-board" not in said and "it passes" not in said and one not in said
+        assert spec(judge)["board"] is None and not any(m in said for m in MARKS) and "it passes" not in said and one not in said
         assert not (jobs.state_home() / "jobs" / judge / "board").exists()
 
 
@@ -350,7 +351,7 @@ def test_the_switch_and_omp_leave_the_board_out(quick, repo, monkeypatch):
     assert "omp" not in providers.BOARD_PROVIDERS
     monkeypatch.setenv("TERN_ORCH_BOARD", "off")
     one = jobs.spawn("claude", "a", str(repo), notes="share")
-    assert spec(one)["board"] is None and not any("run-board" in a for a in spec(one)["argv"])
+    assert spec(one)["board"] is None and not any(m in json.dumps(spec(one)["argv"]) for m in MARKS)
 
 
 def test_a_follow_up_joins_the_run_that_is_going(quick, repo):
@@ -431,9 +432,9 @@ def test_claude_gets_the_tool_and_the_hook_from_files(link, access):
 def test_codex_trusts_our_hook_alone(link):
     argv, _ = providers.build_command("codex", ["codex"], "go", ".", board=link)
     assert "--dangerously-bypass-hook-trust" not in argv
-    # The hash Codex 0.180 itself gave for this very hook.
-    known = providers.BoardLink(link.server, ("C:/p/python.exe", "-I", "C:/p/hook.py"), link.folder)
-    assert any("trusted_hash = 'sha256:" in a for a in providers._codex_board(known))
+    # What Codex 0.180 itself gave as this hook's hash (app-server, hooks/list), with the status "trusted".
+    known = providers.BoardLink(link.server, tuple("C:/p/python.exe -I -S C:/p/badge.py codex C:/p/boards/r codex-000000".split()), link.folder)
+    assert "'sha256:8c890f1047489d03878d7d8795a96b0453582a5c314f45b205eaa8e68a4db573'" in providers._codex_board(known)[-1]
     assert all('"' not in a for a in argv)  # codex.cmd would pass those on wrongly
     odd = providers.BoardLink(("C:/it's/python.exe",), link.badge, link.folder)
     assert providers._codex_board(odd) == []
@@ -497,14 +498,13 @@ def test_the_lead_reads_and_steers(quick, repo, monkeypatch):
     there = jobs.open_board(spec(one)["board"])
     there.post(one, 1, "question", "keep the old API?")
     held = there.claim(one, 1, "parser").seq
-    assert "keep the old API?" in str(call("delegate_board", op="read"))
-    call("delegate_board", op="post", text="yes, keep it", ref=2)
-    assert "from lead" in there.read(one) and "1 reply to you" not in badge.look(str(there.folder), one)
-    call("delegate_board", op="release", ref=held)
+    assert "keep the old API?" in str(call(("delegate_board", {"op": "read"})))
+    call(("delegate_board", {"op": "post", "text": "yes, keep it", "ref": 2}))
+    assert "1 from the lead" in badge.look(str(there.folder), one) and "fact from lead" in there.read(one)
+    call(("delegate_board", {"op": "release", "ref": held}))
     assert there.claims() == {}
     monkeypatch.setenv(jobs.WORKER_FLAG, "1")
-    with pytest.raises(Exception, match="itself a delegate"):
-        call("delegate_board", op="read")
+    assert "itself a delegate" in str(call(("delegate_board", {"op": "read"})))
 
 
 def test_a_real_worker_run_still_ends_well(fake, repo):

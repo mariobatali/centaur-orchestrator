@@ -930,7 +930,7 @@ def delegate_board(
     since: Annotated[int, Field(description="For read: page through everything after this #")] = -1,
     delegate_id: Annotated[str | None, Field(description="Whose board. Only needed when delegates are at work in several repos")] = None,
     confirm_moved: ConfirmMoved = False,
-) -> str:
+) -> dict[str, str]:
     """The live board that your running `share` delegates on one repo write to while they work. Read it when the owner asks
     how it goes; post to tell all of them something without stopping them. They see it after their next tool call."""
     if jobs.WORKER_FLAG in os.environ:
@@ -940,10 +940,10 @@ def delegate_board(
     run = jobs.board_of(delegate_id)
     there = jobs.open_board(run)
     if op == "read":
-        return there.read(runboard.LEAD, jobs.mates(run), since if since >= 0 else None)
+        return {"board": there.read(runboard.LEAD, jobs.mates(run), since if since >= 0 else None)}
     if op == "post":
-        return f"posted as #{there.post(runboard.LEAD, 0, kind, text, max(ref, 0)).seq}"
-    return f"released {there.release(runboard.LEAD, 0, ref=max(ref, 0), text=text).key}"
+        return {"posted": f"#{there.post(runboard.LEAD, 0, kind, text, max(ref, 0)).seq}"}
+    return {"released": there.release(runboard.LEAD, 0, ref=max(ref, 0), text=text).key}
 
 
 @tool(annotations=_IDEMPOTENT_MUTATING)

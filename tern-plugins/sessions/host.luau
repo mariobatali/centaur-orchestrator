@@ -348,7 +348,6 @@ local function quota_strip(doc)
 		{ id = "codex", name = "Codex", full = "Codex" },
 		{ id = "claude", name = "Claude", full = "Claude" },
 		{ id = "antigravity", name = "Gemini", full = "Gemini" },
-		{ id = "opencode", name = "OpenCode", full = "OpenCode" },
 	} do
 		local worst_used, worst_label, worst_reset, worst_pill = provider_worst(doc, spec.id, now)
 		if worst_used ~= nil then
@@ -517,6 +516,16 @@ local function refresh(state, snap)
 		end
 		return (x.since or 0) > (y.since or 0)
 	end)
+	-- A failed helper needs the owner too: lift it to just under "Out of quota". Moved after the sort, not
+	-- ranked inside it, because table.sort is unstable and would also shuffle sessions that tie.
+	local top, failed, calm = {}, {}, {}
+	for _, a in agents do
+		table.insert(if RANK[a.state] <= RANK.limited then top elseif is_failed_delegate(a) then failed else calm, a)
+	end
+	agents = top
+	for _, group in { failed, calm } do
+		for _, a in group do table.insert(agents, a) end
+	end
 	-- Keep numeric shortcuts in display order. Actionable delegates keep full cards.
 	local leads = {}
 	for _, a in agents do
@@ -693,6 +702,7 @@ end
 
 local function button(label, action, key, icon, busy, on, primary, size, variant, title)
 	return ui.button(label, {
+		aria = if label == "" then title else nil, -- icon only: the name a screen reader says; `title` is the tooltip
 		key = key, size = size or "md", icon = icon, title = title or (if label ~= "" then label else nil),
 		variant = variant or (if on or primary then "primary" else "default"),
 		on = on == true, busy = busy == true, disabled = busy == true,
@@ -702,18 +712,21 @@ end
 
 local ROUTE_TARGETS = {
 	{ id = "stencil", label = "omp pass", quota_id = "stencil", provider = "stencil", icon = "app-omp" },
-	{ id = "opencode", label = "OpenCode", quota_id = "opencode", provider = "opencode", icon = "terminal" },
 	{ id = "claude", label = "Claude Code", quota_id = "claude", provider = "claude", icon = "provider-anthropic" },
 	{ id = "codex", label = "Codex", quota_id = "codex", provider = "codex", icon = "provider-openai" },
 	{ id = "agy", label = "agy", quota_id = "antigravity", provider = "antigravity", icon = "provider-google" },
 }
+-- Also the list of targets a Route click may name; anything else is refused.
 local ROUTE_LABELS = {
 	stencil = "omp pass",
-	opencode = "OpenCode",
 	claude = "Claude Code",
 	codex = "Codex",
 	agy = "agy",
 }
+
+local function handoff_text(a, target)
+	return (a and a.routing_status) or ("Handing off to " .. (ROUTE_LABELS[target] or PROVIDER_NAME[target] or target) .. "…")
+end
 
 local function route_options(a, quota_doc)
 	local now = os.time()
@@ -847,7 +860,7 @@ local function action_controls(a, state)
 		if target then -- a line, not a button: it can be long, and must not push Cancel off a phone
 			table.insert(notes, ui.node("row", { key = "handoff", role = "inline-note", gap = "sm", align = "start" }, {
 				ui.node("spinner", { key = "busy" }),
-				with(ui.text(ui.span(a.routing_status or ("Handing off to " .. (ROUTE_LABELS[target] or target) .. "…"), "accent")), { key = "txt", grow = 1 }),
+				with(ui.text(ui.span(handoff_text(a, target), "accent")), { key = "txt", grow = 1 }),
 			}))
 		else
 			table.insert(kids, button(BUSY[pending.op], pending.op .. "=" .. p, "busy", nil, true))
@@ -936,6 +949,7 @@ local function action_controls(a, state)
 	return notes, ui.node("row", { key = "acts", role = "session-actions", gap = "sm", align = "center" }, kids)
 end
 
+local CALM_X, CALM_Y = { w = "1.54ch" }, { h = "0.55lines" } -- the 12px and 10px a framed card pads with
 local FULL = { w = 1 } -- Tern shrinks a clickable row to its content; this keeps the whole line tappable
 
 -- One helper on one line: state glyph, task, model at the right. Tern's own `agent` node is built for
@@ -1027,21 +1041,35 @@ local function card_for(a, state)
 		table.insert(more, delegate_row(child, stale))
 	end
 
-	local body = {
-		ui.node("row", { key = "grid", gap = "md", align = "start" }, {
-			with(provider_avatar(a, stale), { actions = open_action }),
-			ui.node("col", { key = "info", role = "card-info", gap = "sm", grow = 1 }, {
-				ui.node("col", { key = "text", gap = "xs" }, col),
-				ui.node("col", { key = "extra", role = "card-extra", gap = "sm" }, more),
-			}),
+	local grid = ui.node("row", { key = "grid", gap = "md", align = "start", grow = 1 }, {
+		with(provider_avatar(a, stale), { actions = open_action }),
+		ui.node("col", { key = "info", role = "card-info", gap = "sm", grow = 1 }, {
+			ui.node("col", { key = "text", gap = "xs" }, col),
+			ui.node("col", { key = "extra", role = "card-extra", gap = "sm" }, more),
 		}),
-	}
+	})
+	local body = { grid }
+	if not urgent then
+		-- A calm session has no frame at all. `bare` also drops the card's padding, so spacers give it back
+		-- and the logos and states stay in line with the framed cards.
+		local function inset(key, size)
+			return ui.node("spacer", { key = key, size = "none", min = size, max = size })
+		end
+		body = {
+			ui.node("col", { key = "calm" }, {
+				inset("in-top", CALM_Y),
+				ui.node("row", { key = "r", align = "stretch" }, { inset("in-left", CALM_X), grid, inset("in-right", CALM_X) }),
+				inset("in-bottom", CALM_Y),
+			}),
+		}
+	end
 
 	return ui.node("card", {
 		key = "a" .. p,
 		role = "card-" .. a.state,
 		mark = if urgent then "urgent" else "quiet",
-		tone = if not urgent then "muted" elseif is_failed_delegate(a) then "error" elseif a.route_held and a.state == "idle" then "warning" else TONE[a.state],
+		variant = if urgent then nil else "bare",
+		tone = if not urgent then "neutral" elseif is_failed_delegate(a) then "error" elseif a.route_held and a.state == "idle" then "warning" else TONE[a.state],
 	}, body)
 end
 
@@ -1091,14 +1119,23 @@ local function status_notice(state, renaming)
 	end
 	local active_msgs = {}
 	if renaming then table.insert(active_msgs, state.rename_status or BUSY.rename_tabs) end
+	local listed = {}
 	for _, a in state.agents do
-		local pending = state.pending[tostring(a.pane)]
-		if a.routing_to or (pending and pending.target) then
-			local target = a.routing_to or (pending and pending.target)
-			local detail = a.routing_status or ("Handing off to " .. (ROUTE_LABELS[target] or target) .. "…")
-			table.insert(active_msgs, detail .. " (" .. clip(a.name, 26) .. ")")
+		local pane = tostring(a.pane)
+		local pending = state.pending[pane]
+		local target = a.routing_to or (pending and pending.target)
+		listed[pane] = true
+		if target then
+			if a.nested then -- one line under its lead, with no room for this; a card says it itself
+				table.insert(active_msgs, handoff_text(a, target) .. " (" .. clip(a.name, 26) .. ")")
+			end
 		elseif pending then
 			table.insert(active_msgs, BUSY[pending.op])
+		end
+	end
+	for pane, pending in state.pending do
+		if pending.target and not listed[pane] then -- its tab closed before the desktop answered
+			table.insert(active_msgs, handoff_text(nil, pending.target))
 		end
 	end
 	if state.pending.clean_parked then table.insert(active_msgs, BUSY.clean_parked) end

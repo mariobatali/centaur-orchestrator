@@ -21,9 +21,11 @@ Split tabs, parked panes and delegate tabs keep their names.
   Click a ring or the gauge button for the full page.
 - The **bottom bar** shows live or paused, auto-resume (click to switch it) and
   scheduled resumes. If you see **Paused**, open Tern on the PC to resume updates.
-  Work in progress and the latest result (for two minutes) show above the cards.
+  Work in progress and the latest result (for two minutes) show above the cards; a
+  hand-off shows on its own card.
 - **⋯ › Show legend** explains Delegate Tabs marks and the session icons.
-- **Ongoing Agent Cards** sorted **Needs you → Out of quota → Working → Done**:
+- **Ongoing Agent Cards** sorted **Needs you → Out of quota → Failed → Working → Done**.
+  Only those that need you have a frame on the phone:
   - Tab titles with message previews hidden. Failed delegates keep a short error line.
   - Shorthand model name (`astra`, `opus`, `neon`, `helium`),
     working repo, state, and age.

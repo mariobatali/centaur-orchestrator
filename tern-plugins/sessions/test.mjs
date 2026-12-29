@@ -244,10 +244,12 @@ local function handoff(label)
 	local note = find_key(view().a4, "handoff")
 	assert(note and note.kids[1].kind == "spinner" and find_key(note, "txt").kids == label and find_key(note, "txt").p.wrap ~= "none", label)
 	assert(not find_key(view().a4, "pair"), "no action may start during a hand-off")
+	local top = view()["active-note"]
+	assert(not (top and top.p.label:find("Handing off", 1, true)), "the card says it, so the top must not")
 end
 local function refresh_busy()
 	local btn = find_key(view().header, "ref")
-	assert(btn.p.title == "Refreshing…" and btn.p.busy and btn.p.disabled)
+	assert(btn.p.title == "Refreshing…" and btn.p.aria == "Refreshing…" and btn.p.busy and btn.p.disabled)
 end
 local function notice()
 	local v = view()
@@ -291,6 +293,9 @@ local hdr_pair = find_key(byKey.header, "tools")
 local hdr_menu = find_key(byKey.header, "more")
 assert(hdr_pair and hdr_pair.kind == "buttons" and hdr_pair.p.variant == "joined")
 assert(#hdr_pair.kids == 2 and hdr_pair.kids[1].p.title == "Refresh" and hdr_pair.kids[2].p.title == "Usage Limits" and hdr_menu.kind == "menu")
+for _, b in hdr_pair.kids do -- icon only: a tooltip and a spoken name, no visible text
+	assert(b.label == "" and b.p.icon and b.p.title and b.p.aria == b.p.title)
+end
 assert(hdr_pair.kids[1].p.actions.click == "refresh=all" and hdr_pair.kids[2].p.actions.click == "usage=open")
 assert(table.concat(find_key(byKey.header, "tally").kids):find("1 needs you  1 limited", 1, true))
 assert(menu_pick(hdr_menu, "auto").checked == false)
@@ -327,8 +332,11 @@ assert(menu_pick(find_key(byKey.a1, "end"), "route_toggle=").id == "route_toggle
 -- Provider avatars replace generic card icons, with live status dots on urgent/working cards.
 assert(find_key(byKey.a1, "av").kind == "avatar" and find_key(byKey.a1, "av").p.status == nil)
 assert(find_key(byKey.a3, "av").p.status == "accent" and find_key(byKey.a4, "av").p.status == "error" and find_key(byKey.a5, "av").p.status == "warning")
--- Quiet vs urgent: only sessions that need the owner get a toned frame.
-assert(byKey.a1.p.mark == "quiet" and byKey.a1.p.tone == "muted" and byKey.a3.p.mark == "quiet")
+-- Quiet vs urgent: only sessions that need the owner get a frame. "bare" is the one look the phone, which has no
+-- plugin CSS, draws without any; its lost padding comes back as equal insets on both sides.
+assert(byKey.a1.p.variant == "bare" and byKey.a3.p.variant == "bare" and byKey.a4.p.variant == nil and byKey.a5.p.variant == nil)
+assert(find_key(byKey.a1, "in-left").p.min.w == find_key(byKey.a1, "in-right").p.min.w and not find_key(byKey.a4, "calm"))
+assert(byKey.a1.p.mark == "quiet" and byKey.a1.p.tone == "neutral" and byKey.a3.p.mark == "quiet")
 assert(byKey.a4.p.mark == "urgent" and byKey.a4.p.tone == "error" and byKey.a5.p.mark == "urgent" and byKey.a5.p.tone == "warning")
 -- Rename tabs via menu item (menu sends act without value).
 h.host.event(state, { ev = "action", act = "rename_tabs" }, cx)
@@ -383,6 +391,20 @@ assert(find_key(failed.a2, "status").kids[1] == "Failed" and find_key(failed.a2,
 assert(find_key(failed.a2, "l").kids == "✗ failed: sandbox error")
 assert(find_key(failed.a2, "acts").kids[1].p.actions.click == "route_toggle=2")
 assert(h.tones["✗ failed: sandbox error"] == "error")
+-- It sorts under the sessions that need the owner and above every calm one, and 1-9 follow what is drawn.
+local function order()
+	local out = {}
+	for _, card in view().cards.kids do table.insert(out, card.p.key) end
+	return table.concat(out, " ")
+end
+assert(order() == "a5 a4 a2 a3 a1", order())
+assert(tostring(state.agents[3].pane) == "2")
+-- Nothing else moves: without the failure it is back under its lead, and the rest keep their order.
+h.panes[2].last = "review done: 0 ✗, 12 ✓"
+sync()
+assert(order() == "a5 a4 a3 a1", order())
+h.panes[2].last = "✗ failed: sandbox error"
+sync()
 -- Menu actions: auto-resume toggle & clean parked.
 local snap = h.kv.agents
 snap.renaming_tabs = false
@@ -434,6 +456,38 @@ click("route_toggle=1")
 local sheet = find_key(view()._layer, "route-sheet")
 assert(sheet and sheet.kind == "overlay" and sheet.p.side == "bottom" and sheet.p.modal == true)
 assert(#find_key(sheet, "targets").kids >= 1)
+-- OpenCode is switched off as a target: never offered, not even with room to spare, and a stale click is refused.
+do
+	local kept_quota = state.quota
+	local room = { reading = { windows = { { label = "5h", used = 0.05, resets = h.now + 3600 } } } }
+	state.quota = { opencode = room, claude = room, codex = room, antigravity = room, stencil = room }
+	local function drawn(n)
+		if type(n) == "string" then return n:lower():find("opencode", 1, true) ~= nil end
+		if type(n) ~= "table" then return false end
+		for _, v in n do if drawn(v) then return true end end
+		return false
+	end
+	for _, pane in { "1", "4", "5" } do
+		state.route_pane = pane
+		local open = find_key(view()._layer, "route-sheet")
+		local ids = {}
+		for _, item in find_key(open, "targets").kids do ids[item.p.key] = true end
+		assert(ids.claude and ids.codex and ids.agy and ids.stencil and not ids.opencode, "targets of " .. pane)
+		assert(not drawn(open), "OpenCode drawn in the Route sheet of " .. pane)
+	end
+	assert(not drawn(h.host.view(state)), "OpenCode drawn while no chat runs on it")
+	local asked = #tern.fs.list("data/requests")
+	click("route=1:opencode")
+	assert(#tern.fs.list("data/requests") == asked and not state.pending["1"])
+	-- A chat already running there keeps its name.
+	local lead
+	for _, a in state.agents do if a.pane == 1 then lead = a end end
+	local was = lead.provider
+	lead.provider = "opencode"
+	assert(find_key(view().a1, "av").p.title == "OpenCode")
+	lead.provider = was
+	state.quota, state.route_pane = kept_quota, "1"
+end
 assert(h.host.key(state, { name = "escape" }, cx) == true)
 assert(not view()._layer)
 click("route_toggle=4")
@@ -442,7 +496,6 @@ click("route_close=1")
 assert(not view()._layer)
 click("route=4:codex")
 handoff("Handing off to Codex…")
-assert(string.find(notice(), "Handing off to Codex…", 1, true))
 local n = #tern.fs.list("data/requests")
 click("now=4")
 click("route=4:agy")
@@ -454,7 +507,16 @@ snap.at = h.now - 4
 sync()
 assert(not state.pending["4"] and state.timer.ms == 2000)
 handoff("Handing off to Codex · summary by gemini-helium…")
-assert(string.find(notice(), "Handing off to Codex · summary by gemini-helium…", 1, true))
+-- With no card to carry it, the top does: a helper on one line under its lead, and a tab that just closed.
+state.pending["3"] = { op = "route", at = h.now, target = "claude" }
+for _, a in state.agents do if a.pane == 3 then a.nested = true end end
+assert(notice():find("^Handing off to Claude Code… %(.+%)$"), notice())
+state.pending["3"] = nil
+state.pending["77"] = { op = "route", at = h.now, target = "claude" }
+assert(notice() == "Handing off to Claude Code…")
+state.pending["77"] = nil
+sync()
+assert(notice() == nil or not notice():find("Handing off", 1, true))
 click("arm=4")
 click("route=4:agy")
 assert(#tern.fs.list("data/requests") == n)

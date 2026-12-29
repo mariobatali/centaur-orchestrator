@@ -12,9 +12,10 @@
 .sf-main[data-surface='plugin.inbox.inbox'] {
 	padding: 16px max(20px, calc(50% - 380px)) 24px;
 }
-/* Only what needs you is a raised card. The rest is flat until you point at it. */
+/* Only what needs you is a raised card. The rest is `bare` in host.luau; here it gets a hairline and a hover. */
 .sf-main[data-surface='plugin.inbox.inbox'] .sf-card[data-mark='quiet'] {
 	background: transparent;
+	border-radius: var(--r-card);
 	box-shadow: inset 0 0 0 1px var(--l1);
 	transition: background-color 140ms ease;
 }

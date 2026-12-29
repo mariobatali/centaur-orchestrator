@@ -716,6 +716,8 @@ def _resolve_reroute_target(target: str, current_slot: str | None) -> tuple[str,
     from . import panel
 
     t = target.strip().lower()
+    if panel.is_off(t):
+        raise DelegateError(f"{_REROUTE_LABELS.get(t, t)} is switched off ([overflow] off in core/routes.toml)")
     if t not in _REROUTE_TARGETS:
         raise DelegateError(f"unknown target {target!r}; use one of: {', '.join(_REROUTE_TARGETS)}")
     if t == "claude":

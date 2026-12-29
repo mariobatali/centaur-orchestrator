@@ -29,7 +29,7 @@ API_KEY_VARS = (
     "OPENCODE_API_KEY",
 )
 
-# For omp workers, still strip direct vendor API keys, while allowing OPENCODE_API_KEY if configured.
+# For omp workers, still strip direct vendor API keys. OPENCODE_API_KEY only passes while OpenCode is on.
 OMP_STRIP_KEY_VARS = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
@@ -43,7 +43,7 @@ OMP_STRIP_KEY_VARS = (
 def strip_env(provider: str, base: dict[str, str] | None = None) -> dict[str, str]:
     """Environment for `provider` without stray API keys that could bypass subscriptions."""
     src = os.environ if base is None else base
-    banned = OMP_STRIP_KEY_VARS if provider == "omp" else API_KEY_VARS
+    banned = OMP_STRIP_KEY_VARS if provider == "omp" and not panel.is_off("opencode") else API_KEY_VARS
     return {k: v for k, v in src.items() if k.upper() not in banned}
 
 
@@ -338,6 +338,17 @@ def get(name: str) -> Provider:
         ) from None
 
 
+def refuse_if_off(provider: str, model: str | None) -> None:
+    """Every launch passes here, so what the owner switched off can't be reached by any path."""
+    if panel.is_off(panel.subscription_for(provider, model)):
+        raise DelegateError(
+            f"{model} runs on a subscription the owner switched off ([overflow] off in core/routes.toml). No flag "
+            "overrides that: use the next model `centaur route <task>` gives"
+        )
+    if provider == "omp" and "/" not in (model or "") and panel.OVERFLOW["off"]:
+        raise DelegateError(f"{model!r} doesn't say which subscription omp should use, and it could pick one that is switched off")
+
+
 def check_options(provider: Provider, model: str | None, effort: str | None, access: str) -> None:
     if model is not None and not _SAFE_VALUE.fullmatch(model):
         raise DelegateError(f"not a model id: {model!r}")
@@ -347,6 +358,7 @@ def check_options(provider: Provider, model: str | None, effort: str | None, acc
         )
     if access not in ACCESS:
         raise DelegateError(f"access must be one of: {', '.join(ACCESS)}")
+    refuse_if_off(provider.name, model)
 
 
 def find_exe(provider: Provider) -> list[str]:
@@ -373,6 +385,7 @@ def build_command(
     """The command line for one turn, and the text to write to its stdin (None: no stdin)."""
     if resume is not None and not _SAFE_VALUE.fullmatch(resume):
         raise DelegateError(f"not a session id: {resume!r}")
+    refuse_if_off(provider, model)
     read_only = access == "read"
     argv = list(exe)
 

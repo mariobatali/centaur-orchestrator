@@ -11,6 +11,13 @@ from test_server import call
 from tern_orchestrator import handoff_writer, handover, jobs, panel, providers, server, tern, worker
 
 
+@pytest.fixture(autouse=True)
+def opencode_on(monkeypatch):
+    """OpenCode ships switched off (see test_off_switch.py). These tests cover it for someone who turned it on."""
+    monkeypatch.setitem(panel.OVERFLOW, "off", ())
+    monkeypatch.setitem(panel.HANDOFF, "order", ("subscriptions", "glimmer", "opencode", "stencil"))
+
+
 def test_parse_stencil_quota_and_read_opencode_spend(tmp_path):
     raw = json.dumps({
         "reports": [{
@@ -625,9 +632,15 @@ def test_a_reroute_does_not_lose_either_approval(launcher):
     assert started[0][0] == "omp" and started[0][3] == "opencode-zen/claude-opus-5-6"
 
 
-def test_what_the_planner_calls_ready_the_launcher_starts(launcher, monkeypatch):
+@pytest.mark.parametrize("off", [[], ["opencode"]])
+def test_what_the_planner_calls_ready_the_launcher_starts(launcher, monkeypatch, off):
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[2]))
-    from open_centaur import routing
+    from open_centaur import routes, routing
+
+    data = routes.load_routes()
+    data["overflow"]["off"] = off
+    monkeypatch.setattr(routing, "load_routes", lambda: data)
+    monkeypatch.setitem(panel.OVERFLOW, "off", tuple(off))
 
     ask, started, states = launcher
     subs = ("claude", "codex", "agy", "stencil", "opencode")
@@ -651,6 +664,7 @@ def test_what_the_planner_calls_ready_the_launcher_starts(launcher, monkeypatch)
             if res["status"] == "blocked":
                 # Not every model has every effort: only Codex itself has `ultra`, and Gemini has no `max`.
                 able = {"ultra": {"codex"}, "max": set(subs) - {"agy"}}.get(effort, set(subs))
+                able -= set(off)
                 able = able - {"agy"} if task == "debate" else able  # neither explorer is a Gemini
                 assert out >= able, (sorted(out), task, effort)
                 continue

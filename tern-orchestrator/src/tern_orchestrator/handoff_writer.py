@@ -6,7 +6,7 @@ When a delegate or lead chat hits quota max, this module:
   2. Builds a bounded handoff note from the original brief, partial logs, and live worktree git diff.
   3. Authors the handoff in the order `[handoff]` in routes.toml sets:
         the subscription with the most quota left -> local Glimmer -> equivalent model on
-        OpenCode (`opencode`) -> omp pass (`stencil`)
+        omp pass (`stencil`); OpenCode (`opencode`) only where the order names it and it isn't switched off
      falling back to a deterministic markdown summary if no LLM writer is reachable.
 """
 
@@ -279,7 +279,7 @@ def omp_subscriptions(
     budget_path: Path | None = None,
     stats_db: Path | None = None,
 ) -> dict[str, dict[str, Any]]:
-    """Live availability for `stencil` (omp pass) and `opencode` (OpenCode Console)."""
+    """Live availability for `stencil` (omp pass) and, unless it is switched off, `opencode` (OpenCode Console)."""
     if exe is None:
         try:
             exe = providers.find_exe(providers.get("omp"))
@@ -327,7 +327,7 @@ def omp_subscriptions(
             "reason": reason,
             "problem": problem,
         }
-    if (oc := read_opencode_spend(budget_path=budget_path, stats_db=stats_db, sync_exe=exe)) is not None:
+    if not panel.is_off("opencode") and (oc := read_opencode_spend(budget_path=budget_path, stats_db=stats_db, sync_exe=exe)) is not None:
         subs["opencode"] = oc
     return subs
 
@@ -602,7 +602,7 @@ def write_handoff(
     """
     skip = {s.lower() for s in skip_subscriptions}
     handoff_cfg = panel.HANDOFF
-    order = handoff_cfg.get("order") or ("subscriptions", "glimmer", "opencode", "stencil")
+    order = handoff_cfg.get("order") or panel.DEFAULT_HANDOFF["order"]
     glimmer_model = str(handoff_cfg.get("glimmer_model") or "llama.cpp/muse-glimmer-30b")
     glimmer_effort = str(handoff_cfg.get("glimmer_effort") or "medium")
 
@@ -612,7 +612,7 @@ def write_handoff(
 
     for target in order:
         key = str(target).lower()
-        if key in skip:
+        if key in skip or panel.is_off(key):
             continue
         if key == "subscriptions":
             for provider, model in subscription_writers(skip):

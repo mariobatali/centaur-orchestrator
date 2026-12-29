@@ -341,6 +341,23 @@ def lead_pane() -> int | None:
 _CHAT = uuid.uuid4().hex  # each chat runs its own MCP server
 
 
+def moved_to(pane: int | None) -> int | None:
+    """The tab that leads this pane's chat now, if the chat was moved there and that tab is still open."""
+    seen, at = {pane}, pane
+    while at is not None:
+        to = read_record(state_home() / "moved" / f"{at}.json").get("to")
+        if to == pane:
+            return None  # it came back
+        if not isinstance(to, int) or to in seen:
+            break
+        seen.add(to)
+        at = to
+    if at is None or at == pane:
+        return None
+    info = tern.pane_info(at)
+    return at if info and info.get("alive", True) else None
+
+
 def _team(pane: int | None) -> str:
     """The lead chat. Its pane outlives a restarted MCP server, so that comes first."""
     return f"{_origin_window() or ''}/{pane}" if pane is not None else _CHAT
@@ -664,6 +681,7 @@ def send(delegate_id: str, prompt: str) -> None:
             raise DelegateError(
                 f"{delegate_id} never got a session to resume; spawn a new delegate"
             )
+        providers.refuse_if_off(job["provider"], job.get("model"))
         exe = providers.find_exe(providers.get(job["provider"]))
         # Unknown means now: better to miss a note than to repeat them all.
         last = read_record(_turns(job_dir)[-1] / "spec.json").get("started_at", time.time())

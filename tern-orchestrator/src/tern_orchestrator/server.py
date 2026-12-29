@@ -27,7 +27,7 @@ from . import DelegateError, handoff_writer, handover, jobs, panel, providers, t
 server = MCPServer(
     "tern-orchestrator",
     instructions=(
-        "Hand work to claude, codex, agy, or omp (stencil/opencode-zen overflow); each delegate runs in the background in Tern and returns "
+        "Hand work to claude, codex, agy, or omp (the omp pass, for overflow); each delegate runs in the background in Tern and returns "
         "a structured result with git diff --stat. Call orchestrator_capabilities once BEFORE printing "
         "a dispatch plan or spawning: it says who is available, what quota is left, and the lane_rules "
         "to follow. Pick models and efforts as core/routes.toml has them (`centaur route <task>`), from "
@@ -434,7 +434,7 @@ def _omp_facts(exe: list[str]) -> dict[str, Any]:
     subs = handoff_writer.omp_subscriptions(exe, stencil_raw=stencil_raw) if stencil_raw is not None else {}
     if not subs:
         # Check if omp itself ran and has OpenCode budget configured (without mistaking an exit-1 dummy for a login).
-        if stencil_raw is not None:
+        if stencil_raw is not None and not panel.is_off("opencode"):
             oc = handoff_writer.read_opencode_spend(sync_exe=exe)
             if oc is not None:
                 subs["opencode"] = oc
@@ -554,6 +554,9 @@ def quota_report() -> dict[str, dict[str, Any]]:
 # Rules only a Tern lead needs. They travel with the call every lead makes first, so sessions
 # outside Tern don't carry them.
 LANE_RULES = [
+    "Never set your own timer to carry on later (CronCreate, ScheduleWakeup): nobody can clear it when the chat is "
+    "moved, so it wakes a second lead. Sessions resumes a chat at its reset. If a timer wakes you, call "
+    "orchestrator_capabilities first: `this_chat_moved` means another tab leads now.",
     "Worktree delegates work on tern/<id> branches; you commit the merged result as `round N:`.",
     "Keep labels and final replies concise: the owner often reads them on a phone.",
     "Phone mode (the owner says they are on a phone, until they switch back): pass compact=true on "
@@ -597,7 +600,9 @@ def orchestrator_capabilities() -> dict[str, Any]:
         tern_state = tern.version()
     except DelegateError as e:
         tern_state = f"unavailable: {e}"
+    moved = _moved_lead()
     return {
+        **({"this_chat_moved": moved} if moved else {}),
         "providers": found,
         "unavailable_providers": [name for name, info in found.items() if not info.get("available")],
         "access": {
@@ -613,6 +618,27 @@ def orchestrator_capabilities() -> dict[str, Any]:
 # -- delegates ---------------------------------------------------------------------------
 
 DelegateId = Annotated[str, Field(description="As returned by delegate_spawn, e.g. codex-1a2b3c")]
+
+
+ConfirmMoved = Annotated[
+    bool, Field(description="True only once the owner has told you, after this chat was moved, to carry on in it")
+]
+
+
+def _moved_lead() -> str | None:
+    """Why the chat that is calling isn't the lead any more. A timer it set for itself can still wake it."""
+    to = jobs.moved_to(jobs.lead_pane())
+    if to is None:
+        return None
+    return (
+        f"this chat was moved to tab {tern.tab_name(to) or 'another tab'!r} (block {to}), which leads the work now. If the "
+        "owner didn't type here since, delete any timer you set, change nothing, say in one line where the work went, and stop"
+    )
+
+
+def _refuse_moved_lead(confirmed: bool) -> None:
+    if not confirmed and (why := _moved_lead()):
+        raise DelegateError(why)
 
 
 def _pick_overflow(provider: str, model: str | None, effort: str | None) -> dict[str, str] | None:
@@ -673,14 +699,17 @@ def delegate_spawn(
         bool, Field(description="True only once the owner has approved this costly effort for this job")
     ] = False,
     confirm_spend: Annotated[
-        bool, Field(description="True only once the owner has approved spending OpenCode money on this job")
+        bool, Field(description="True only once the owner has approved spending prepaid money on this job. Opens nothing that is switched off")
     ] = False,
+    confirm_moved: ConfirmMoved = False,
 ) -> dict[str, Any]:
     """Start a delegate in the background in Tern and return at once with its delegate_id.
     Follow with its wait_command in the background, or delegate_wait. It can't ask questions, and
     sandboxed ones can't commit, so review its changes and commit them yourself."""
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and delegates can't spawn more")
+    _refuse_moved_lead(confirm_moved)
+    providers.refuse_if_off(provider, model or providers.get(provider).default_model)
     _check_effort(provider, model, effort, confirm_effort)
     # Only quota stops or reroutes it here. A login this shell can't see may still exist in the tab.
     state = _describe(providers.get(provider))
@@ -871,11 +900,13 @@ def delegate_send(
     delegate_id: DelegateId,
     prompt: Annotated[str, Field(description="The follow-up; it remembers the conversation so far")],
     compact: Compact = False,
+    confirm_moved: ConfirmMoved = False,
 ) -> dict[str, Any]:
     """Send a follow-up to a delegate whose turn has ended. Resumes the same session with the
     same model, effort, access and folder, reusing its open tab (or opening a new one if closed)."""
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and delegates can't direct others")
+    _refuse_moved_lead(confirm_moved)
     jobs.send(delegate_id, prompt)
     return _started(delegate_id, compact)
 
@@ -911,6 +942,8 @@ def chat_handoff(
     Commit or mention unfinished edits first, and tell the owner the new tab's name. This chat stays open, as a card under the new tab."""
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and only the owner's own chat can be moved")
+    if not chat:
+        _refuse_moved_lead(False)
     target_provider: str | None = None
     target_model: str | None = None
     rerouted_from: str | None = None

@@ -335,6 +335,7 @@ def resolve_route(
     In Tern mode, with the overflow subscriptions in `quota`, the order is: each slot of the chain
     on its own subscription, then the same model on the omp pass (`stencil`); then whoever is
     included but low; and only then prepaid OpenCode, as `confirm` with the flags it `needs`.
+    A subscription in `[overflow] off` is never offered, nor shown with the quotas.
     A judge from the author's own family, where allowed, comes after even that.
 
     `slices` > 1 asks for that many parallel delegates, each on a different subscription, so one
@@ -344,6 +345,9 @@ def resolve_route(
     if slices < 1:
         raise ValueError("slices must be at least 1")
     data = routes if routes is not None else load_routes()
+    off = overflow(data)["off"]
+    if quota is not None:
+        quota = {name: reading for name, reading in quota.items() if name.lower() not in off}
     roomy, near_empty = _quota_blocks(data, task, quota)
     known = {name.lower() for name in quota} if quota is not None else None
 
@@ -358,7 +362,7 @@ def resolve_route(
                 for out_now in (roomy, near_empty) if len(near_empty) < len(roomy) else (roomy,):
                     res = _resolve(
                         task,
-                        unavailable=[*unavailable, *used, *out_now],
+                        unavailable=[*unavailable, *off, *used, *out_now],
                         routes=data,
                         known_subscriptions=known,
                         skip=skip,

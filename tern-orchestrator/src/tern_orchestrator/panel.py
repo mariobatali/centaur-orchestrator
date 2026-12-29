@@ -16,7 +16,7 @@ DEFAULT_SLOTS = {"claude": "opus", "codex": "astra", "agy": "helium", "omp": "he
 FALLBACK_MODELS = {"claude": "opus"}
 FALLBACK_CONFIRM_EFFORTS = {"claude": ("xhigh", "max"), "codex": ("xhigh", "max", "ultra")}
 DEFAULT_HANDOFF: dict[str, Any] = {
-    "order": ("subscriptions", "glimmer", "opencode", "stencil"),
+    "order": ("subscriptions", "glimmer", "stencil"),
     "subscription_slots": ("helium", "astra", "sonnet"),
     "glimmer_model": "llama.cpp/muse-glimmer-30b",
     "glimmer_effort": "medium",
@@ -26,7 +26,7 @@ DEFAULT_HANDOFF: dict[str, Any] = {
 PREPAID = ("opencode",)
 DEFAULT_WRAPPER_EFFORTS = {"omp": ("minimal", "low", "medium", "high", "xhigh", "max")}
 # Used when the registry can't be read, so it errs towards not spending.
-DEFAULT_OVERFLOW: dict[str, Any] = {"stencil_week_max": 50.0, "confirm_spend": PREPAID}
+DEFAULT_OVERFLOW: dict[str, Any] = {"off": PREPAID, "stencil_week_max": 50.0, "confirm_spend": PREPAID}
 
 
 def main_checkout(root: Path) -> tuple[Path, ...]:
@@ -160,12 +160,13 @@ def _writer_config(raw: Any, defaults: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_overflow(path: Path | None = None) -> dict[str, Any]:
-    """How much of the omp pass helpers may use, and which overflow the owner must approve first."""
+    """What is switched off, how much of the omp pass helpers may use, and what the owner must approve first."""
     raw = _load_doc(path).get("overflow")
     raw = raw if isinstance(raw, dict) else {}
     cap = raw.get("stencil_week_max")
-    ask = raw.get("confirm_spend")
+    ask, off = raw.get("confirm_spend"), raw.get("off")
     return {
+        "off": tuple(str(x).lower() for x in off) if isinstance(off, list) else DEFAULT_OVERFLOW["off"],
         "stencil_week_max": float(cap)
         if isinstance(cap, (int, float)) and not isinstance(cap, bool)
         else DEFAULT_OVERFLOW["stencil_week_max"],
@@ -230,11 +231,16 @@ def subscription_for(provider: str, model: str | None = None) -> str:
         low = model.lower()
         if low.startswith("stencil/"):
             return "stencil"
-        if low.startswith("opencode-zen/") or low.startswith("opencode/"):
+        if low.startswith("opencode"):  # opencode-zen/ and its siblings are one account
             return "opencode"
         if low.startswith("llama.cpp/"):
             return "glimmer"
     return provider
+
+
+def is_off(subscription: str) -> bool:
+    """Whether the owner switched it off in `[overflow]`: then nothing may be sent there."""
+    return subscription.lower() in OVERFLOW["off"]
 
 
 def costs_money(subscription: str) -> bool:
@@ -304,13 +310,13 @@ def fallbacks_for(
     slots: dict[str, dict[str, str]] | None = None,
     fallbacks: dict[str, tuple[dict[str, str], ...]] | None = None,
 ) -> list[dict[str, str]]:
-    """Ordered overflow subscriptions for the equivalent model, excluding `tried` and the current one."""
+    """Ordered overflow subscriptions for the equivalent model, excluding `tried`, the current one and any switched off."""
     sid = slot or slot_for(provider, model, slots=slots, fallbacks=fallbacks)
     if not sid:
         return []
     fb_map = FALLBACKS if fallbacks is None else fallbacks
     skip = {subscription_for(provider, model).lower(), *(t.lower() for t in tried)}
-    return [dict(fb) for fb in fb_map.get(sid, ()) if fb["subscription"].lower() not in skip]
+    return [dict(fb) for fb in fb_map.get(sid, ()) if fb["subscription"].lower() not in skip and not is_off(fb["subscription"])]
 
 
 def fallback_model_for(
@@ -319,9 +325,11 @@ def fallback_model_for(
     *,
     fallbacks: dict[str, tuple[dict[str, str], ...]] | None = None,
 ) -> str | None:
-    """Equivalent model id for `slot` on `subscription` (e.g. `stencil` or `opencode`), or a default."""
+    """Equivalent model id for `slot` on `subscription` (e.g. `stencil` or `opencode`), or a default. None if switched off."""
     fb_map = FALLBACKS if fallbacks is None else fallbacks
     sub = subscription.lower()
+    if is_off(sub):
+        return None
     if slot and slot in fb_map:
         for fb in fb_map[slot]:
             if fb["subscription"].lower() == sub:
@@ -343,7 +351,7 @@ def default_model(
         preferred = DEFAULT_SLOTS.get("omp", "helium")
         for sid in (preferred, *fb_map.keys()):
             for fb in fb_map.get(sid, ()):
-                if fb["provider"] == "omp":
+                if fb["provider"] == "omp" and not is_off(fb["subscription"]):
                     return fb["model"]
         return None
     slot = (SLOTS if slots is None else slots).get(DEFAULT_SLOTS[provider])
@@ -359,7 +367,7 @@ def models(
 ) -> tuple[str, ...]:
     if provider == "omp":
         fb_map = FALLBACKS if fallbacks is None else fallbacks
-        found = [fb["model"] for fbs in fb_map.values() for fb in fbs if fb["provider"] == "omp"]
+        found = [fb["model"] for fbs in fb_map.values() for fb in fbs if fb["provider"] == "omp" and not is_off(fb["subscription"])]
         return tuple(dict.fromkeys(found))
     found = [s["model"] for s in (SLOTS if slots is None else slots).values() if s["provider"] == provider]
     fallback = FALLBACK_MODELS.get(provider)

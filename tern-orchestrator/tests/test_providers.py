@@ -399,7 +399,7 @@ def test_omp_command_write_read_and_session():
     assert argv[argv.index("--session-id") + 1] == "11111111-2222-4333-8444-555555555555"
     assert stdin == "do it"
 
-    ro_argv, _ = build("omp", access="read", resume="11111111-2222-4333-8444-555555555555")
+    ro_argv, _ = build("omp", model="stencil/google/gemini-4-neon", access="read", resume="11111111-2222-4333-8444-555555555555")
     assert "--auto-approve" not in ro_argv
     assert ro_argv[ro_argv.index("--tools") + 1] == "read,grep,glob"
     assert ro_argv[ro_argv.index("--session-id") + 1] == "11111111-2222-4333-8444-555555555555"

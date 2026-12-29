@@ -308,6 +308,13 @@ def spec(delegate_id, turn=1):
     return json.loads((jobs.state_home() / "jobs" / delegate_id / f"turn-{turn}" / "spec.json").read_text("utf-8"))
 
 
+def change(delegate_id, **fields):
+    """Edit a saved turn, as damage or an older version would leave it. None drops a field."""
+    path = jobs.state_home() / "jobs" / delegate_id / "turn-1" / "spec.json"
+    new = {**json.loads(path.read_text("utf-8")), **fields}
+    path.write_text(json.dumps({k: v for k, v in new.items() if v is not None or k not in fields}), "utf-8")
+
+
 @pytest.fixture
 def quick(fake, monkeypatch):
     """Delegates that are at work for as long as the test wants, without a process each."""
@@ -595,8 +602,7 @@ def test_another_chat_cannot_open_the_board_and_a_moved_one_can(quick, repo, mon
     monkeypatch.setattr(jobs, "_CHAT", "another server")
     with pytest.raises(DelegateError, match="another chat"):
         jobs.board_of(one)
-    path = jobs.state_home() / "jobs" / one / "job.json"
-    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "lead_pane": 5, "lead_chat": "codex-a"}), "utf-8")
+    change(one, lead_pane=5, lead_chat="codex-a")
     monkeypatch.setattr(jobs, "moved_to", lambda pane, chat=None: 77 if pane == 5 else None)
     assert jobs.board_of(one) == spec(one)["board"]
 
@@ -707,8 +713,7 @@ def test_a_new_chat_in_the_same_tab_starts_its_own_board(quick, repo, monkeypatc
 def test_of_two_chats_moved_out_of_a_tab_each_keeps_its_own(quick, repo, monkeypatch):
     monkeypatch.setattr(jobs, "sure_chat_id", lambda pane: {8: "claude-c", 9: "claude-d"}.get(pane, "codex-first"))
     one = jobs.spawn("claude", "a", str(repo), notes="share")
-    path = jobs.state_home() / "jobs" / one / "job.json"
-    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "lead_pane": 5}), "utf-8")
+    change(one, lead_pane=5)
     monkeypatch.setattr(jobs.tern, "pane_info", lambda pane: {"alive": True})
     moved = jobs._state_dir("moved") / "5.json"
     moved.write_text(json.dumps({"to": 9, "at": 20, "chat": "codex-second", "earlier": [{"to": 8, "at": 10, "chat": "codex-first"}]}))
@@ -859,27 +864,24 @@ def test_a_move_takes_along_only_the_chat_that_moved(quick, repo, lead):
         jobs.board_of(one)
 
 
-@pytest.mark.parametrize("old", [{}, {"lead_pane": 5, "lead_chat": "codex-a", "lead_server": "s1"}])
+@pytest.mark.parametrize("old", [False, True])
 def test_whoever_follows_a_delegate_up_leads_it(quick, repo, lead, old):
     """Also one saved before leads were recorded."""
     lead(5, "codex-a", "s1")
     one = jobs.spawn("claude", "a", str(repo), notes="share")
-    path = jobs.state_home() / "jobs" / one / "job.json"
-    saved = json.loads(path.read_text("utf-8"))
-    path.write_text(json.dumps({k: v for k, v in saved.items() if not k.startswith("lead_")} | old), "utf-8")
+    if old:
+        change(one, lead_pane=None, lead_chat=None, lead_server=None, board=None)
     quick(one, session_id="s")
     lead(6, "claude-b", "s2")
     two, run = share(repo)
     jobs.send(one, "more")
     assert spec(one, 2)["board"] == run == jobs.board_of(one)
-    assert json.loads(path.read_text("utf-8"))["parent_pane"] == saved["parent_pane"]
 
 
 def test_a_record_with_a_senseless_lead_does_not_stop_a_spawn(quick, repo, lead):
     lead(5, "codex-a", "s1")
     one, run = share(repo)
-    path = jobs.state_home() / "jobs" / one / "job.json"
-    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "lead_chat": [], "lead_server": {}, "lead_pane": 7}), "utf-8")
+    change(one, lead_chat=[], lead_server={}, lead_pane=7)
     assert share(repo)[1] not in (None, run) and jobs.board_of(None)
 
 
@@ -903,5 +905,67 @@ def test_a_refused_follow_up_does_not_change_the_lead(quick, repo, lead, provide
         with pytest.raises(DelegateError, match="another chat"):
             jobs.board_of(delegate)
     jobs.send(one, "more")
-    assert json.loads((jobs.state_home() / "jobs" / one / "job.json").read_text("utf-8"))["lead_chat"] == "claude-b"
+    assert spec(one, 2)["lead_chat"] == "claude-b" and jobs.board_of(one) == spec(one, 2)["board"]
     assert spec(one, 2)["board"] not in (None, run)
+
+
+def test_a_follow_up_whose_tab_never_opened_does_not_change_the_lead(fake, repo, lead, monkeypatch):
+    monkeypatch.setattr(jobs, "_launch_worker", lambda job, turn, real=jobs._launch_worker: real(job, turn) if broken else None)
+    broken = False
+    lead(5, "codex-a", "s1")
+    one, run = share(repo)
+    jobs.open_board(run).post(one, 1, "fail", "for the first chat")
+    result = jobs.state_home() / "jobs" / one / "turn-1" / "result.json"
+    result.write_text(json.dumps({"status": "failed", "session_id": "s"}), "utf-8")
+    broken = True
+    monkeypatch.setattr(jobs.tern, "new_tab", lambda *_: (_ for _ in ()).throw(DelegateError("no Tern")))
+    lead(6, "claude-b", "s2")
+    with pytest.raises(DelegateError, match="no Tern"):
+        jobs.send(one, "more")
+    broken = False
+    with pytest.raises(DelegateError, match="another chat"):
+        jobs.board_of(one)
+    assert "for the first chat" not in prompt_of(share(repo)[0])
+    lead(5, "codex-a", "s1")
+    assert "for the first chat" in prompt_of(share(repo)[0])
+
+
+def test_posts_belong_to_the_chat_that_led_that_turn(quick, repo, lead):
+    lead(5, "codex-a", "s1")
+    one, run = share(repo)
+    jobs.open_board(run).post(one, 1, "fail", "first chat only")
+    quick(one, status="failed", session_id="s")
+    lead(6, "claude-b", "s2")
+    jobs.send(one, "more")
+    jobs.open_board(spec(one, 2)["board"]).post(one, 2, "fail", "second chat only")
+    quick(one, 2, status="failed")
+    seen = prompt_of(share(repo)[0])
+    assert "second chat only" in seen and "first chat only" not in seen
+
+
+def test_a_late_tab_number_does_not_undo_what_the_worker_saved(fake, repo, monkeypatch):
+    def new_tab(cwd, argv):
+        path = Path(argv[-1]).parent / "job.json"  # the worker is quick, and Tern slow to answer
+        path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "provider": "omp", "rerouted_from": "claude"}), "utf-8")
+        return 41
+
+    monkeypatch.setattr(jobs.tern, "new_tab", new_tab)
+    one = jobs.spawn("claude", "a", str(repo), notes="share")
+    saved = json.loads((jobs.state_home() / "jobs" / one / "job.json").read_text("utf-8"))
+    assert (saved["pane"], saved["provider"], saved["rerouted_from"]) == (41, "omp", "claude")
+
+
+def test_someone_reading_the_job_file_does_not_make_a_follow_up_fail(quick, repo, lead):
+    lead(5, "codex-a", "s1")
+    one, _ = share(repo)
+    quick(one, session_id="s")
+    before = (jobs.state_home() / "jobs" / one / "job.json").stat().st_mtime_ns
+    monkey_alive = jobs._worker_alive
+    jobs._worker_alive = lambda _: True  # a reused worker: nothing but the turn itself is written
+    try:
+        lead(6, "claude-b", "s2")
+        jobs.send(one, "more")
+    finally:
+        jobs._worker_alive = monkey_alive
+    assert (jobs.state_home() / "jobs" / one / "job.json").stat().st_mtime_ns == before
+    assert jobs.board_of(one) == spec(one, 2)["board"]

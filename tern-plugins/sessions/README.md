@@ -31,10 +31,11 @@ Split tabs, parked panes and delegate tabs keep their names.
   back**, **Cancel resume**, **Route to** each provider with quota left, its helpers, and its
   context, tokens and turns (from local Codex/Claude session logs, `tern_orchestrator`
   delegate state, and native `omp` transcripts — read-only, zero credentials, zero network).
-- **⋯ at the top** has auto-resume, usage limits, rename tabs, clean parked, and what the
-  marks on delegate tabs mean.
-- **Usage bar** at the bottom: one ring per provider, read from the Usage Limits plugin
-  (`../limits`). It turns amber at 75% and red at 95%; **out** means 100%. A provider that
+- **⋯ at the top** has auto-resume, rename tabs, clean parked, the other pages (Limits, History,
+  Downloads, Updates), and what the marks on delegate tabs mean.
+- **Usage bar** at the bottom: what is left with each provider, read from the Usage Limits plugin
+  (`../limits`) and in its order and colours: amber from 75% used, red from 90%; **out** means
+  100% used. A provider that
   already has an out-of-quota heading is left out. Tap the bar for the full page.
 - Work in progress and the latest result (for two minutes) show above the list; a hand-off
   shows on its own row.

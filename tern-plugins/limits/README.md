@@ -9,7 +9,8 @@ widget bar shows. Yellow means 75% used, red 90%. The layout uses Tern's own ele
 
 <img src="../../docs/plugins/limits.png" width="320" alt="The page on a phone, with made-up numbers: Claude, Codex, Antigravity and the omp pass with 5-hour and 7-day bars and reset times, then this PC's meters.">
 
-Open it from the palette (**Usage Limits: Open**). **History** opens the Usage History plugin (`../history`).
+Open it from the palette (**Usage Limits: Open**). **Sessions** and **History** open those
+plugins (`../sessions`, `../history`).
 Link it once: `tern plugin link <this repo>\tern-plugins\limits`
 
 ## Where the numbers come from

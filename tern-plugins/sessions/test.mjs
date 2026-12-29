@@ -400,7 +400,10 @@ c, label = pick(app, "rename_tabs=")
 assert(c and label == "Rename tabs")
 c, label = pick(app, "clean_parked=")
 assert(c and label == "Clean parked 2")
-assert(pick(app, "usage=") == "usage=open")
+for _, page in { { "usage", "Limits" }, { "history", "History" }, { "downloads", "Downloads" }, { "updates", "Updates" } } do
+	local act, name = pick(app, page[1] .. "=")
+	assert(act == page[1] .. "=open" and name == page[2], page[1])
+end
 assert(words(find_key(app, "updated")):find("^Updated "))
 do
 	-- One model being out doesn't make its provider out, and the menu counts the chats that will resume.
@@ -410,7 +413,7 @@ do
 		{ label = "5h", used = 0.46, resets = h.now + 3600 }, { label = "7d Opus", used = 1, resets = h.now + 3600 },
 	} } } }
 	local strip = words(view()._dock)
-	assert(strip:find("Claude  ?46%%") and not strip:find("out", 1, true), strip)
+	assert(strip:find("Left 54%%") and not strip:find("out", 1, true), strip)
 	chat.resume_at, chat.route_held = h.now + 600, false
 	local _, set = pick(sheet_of("app"), "auto=")
 	assert(set == "Auto-resume 1 chat set to resume Off", set)
@@ -514,7 +517,7 @@ assert(h.files["data/requests/" .. state.pending.auto.id .. ".json"].on == true)
 snap.auto = true
 sync()
 assert(not notice())
-assert(words(find_key(view()._dock, "auto")) == "Auto-resume on", "the usage bar says it while it is on")
+assert(find_key(view()._dock, "auto").p.title == "Auto-resume is on", "the usage bar says it while it is on")
 click(pick(sheet_of("app"), "auto="))
 assert(h.files["data/requests/" .. state.pending.auto.id .. ".json"].on == false and not find_key(view()._dock, "auto"))
 h.now += 10
@@ -728,7 +731,22 @@ step(10)
 assert(renders == before + 2 and notice() == "Route to Codex failed: offline: login expired · now")
 local bar = view()._dock.kids[1]
 assert(bar.p.actions.click == "usage=open" and h.tall(bar.p.min) and bar.p.min.w == 1)
-assert(find_key(find_key(bar, "q-codex"), "ring").kind == "meter" and find_key(find_key(bar, "q-codex"), "ring").p.style == "ring")
+-- The strip reads like Usage Limits: the same order and icons, and what is left, with the same two levels.
+do
+	local kept, chats = state.quota, state.agents
+	local function used(n) return { reading = { windows = { { label = "5h", used = n } } } } end
+	state.agents = {}
+	state.quota = { stencil = used(0.9), antigravity = used(0.22), codex = used(0.75), claude = used(0.46) }
+	local strip, seen = view()._dock.kids[1], {}
+	for _, cell in strip.kids do
+		if string.sub(tostring(cell.p.key), 1, 2) == "q-" then
+			table.insert(seen, cell.p.key .. " " .. find_key(cell, "ic").p.name .. " " .. words(cell))
+		end
+	end
+	assert(table.concat(seen, ", ") == "q-claude provider-anthropic 54%, q-codex provider-openai 25%, q-antigravity provider-google 78%, q-stencil app-omp 10%", table.concat(seen, ", "))
+	assert(find_key(find_key(strip, "go"), "ic").p.name == "gauge" and words(find_key(strip, "go")) == "Limits" and words(find_key(strip, "left")) == "Left")
+	state.quota, state.agents = kept, chats
+end
 snap.last_op = { text = "Gave up", level = "warning", body = "Input unavailable", at = h.now }
 snap.status_rev += 1
 step(10)

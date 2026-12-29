@@ -12,6 +12,8 @@ A page for Tern that shows which agent apps are behind and keeps them current. I
 | Tern on the computer, T3 Code | Shown only. They install their own update when you restart them. |
 | OMP | Shown only when Tern installed it, because Tern updates it. |
 
+The arrows at the top (or **R**) check again, and **Sessions** opens that page.
+
 What is waiting comes first, then what can't be told, then what is up to date. The layout uses Tern's own elements,
 because the phone app ignores `updates.css`, which only polishes the desktop.
 

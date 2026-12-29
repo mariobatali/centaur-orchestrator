@@ -101,6 +101,7 @@ end
 -- lines and cells, dividers are Tern's own rules. The same look as the Sessions page (../sessions).
 
 local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb
+local TAP = { w = "6.2ch", h = TAP_H.h }
 local SLIM = { h = "2.1lines" } -- the filled buttons
 
 local function text(key: string, spans: any, props: any?): any
@@ -205,7 +206,10 @@ local function view(): any
 				text("title", ui.span(title, "title strong")),
 				sub("status", ui.span(status, if applying() and not checking then "accent" else "muted")),
 			}),
-			ui.button("Check now", { key = "check", icon = "repeat", variant = "quiet", min = TAP_H, shrink = 0, busy = checking, actions = { click = "check" } }),
+			ui.button("Sessions", { key = "sessions", icon = "inbox", variant = "quiet", min = TAP_H, shrink = 0,
+				title = "Open Sessions", actions = { click = "sessions" } }),
+			ui.button("", { key = "check", icon = "repeat", variant = "quiet", min = TAP, shrink = 0, busy = checking,
+				title = if checking then "Checking…" else "Check now", aria = "Check now", actions = { click = "check" } }),
 		}),
 	}
 	if failed then
@@ -255,6 +259,13 @@ tern.block.define("page", {
 		end
 	end,
 	view = view,
+	key = function(_s, key)
+		if key.ctrl or key.alt or key.meta or (key.text or key.name) ~= "r" then
+			return false
+		end
+		check()
+		return true
+	end,
 	event = function(_s, ev, cx)
 		if ev.ev == "select" then
 			local on = ev.item == "on"
@@ -269,6 +280,10 @@ tern.block.define("page", {
 		local act = tostring(ev.act)
 		if act == "check" then
 			check()
+		elseif act == "sessions" then
+			if not pcall(tern.fs.write, tern.plugin.data .. "/../inbox/open-inbox", tostring(os.time())) then
+				cx:toast("error", "Link Sessions to open its tab")
+			end
 		elseif act == "get" then
 			for _, app in get("apps", "table") or {} do
 				if app.id == "phone" and string.match(app.link or "", "^https://") then

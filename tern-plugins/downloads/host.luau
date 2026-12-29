@@ -108,9 +108,12 @@ local function run_send(args: string, done: (boolean, any, string?) -> ())
 end
 
 -- Starts the file server if it should run, and learns its address and who is connected.
+local waking = false
 local function wake()
-	woken = os.time()
+	if waking then return end
+	waking, woken = true, os.time()
 	run_send("--page", function()
+		waking = false
 		render()
 	end)
 end
@@ -143,11 +146,19 @@ local function drain_queue()
 	end)
 end
 
+local function refresh()
+	drain_queue()
+	look()
+	wake()
+	render()
+end
+
 -- Page parts -----------------------------------------------------------------
 -- The phone app ignores downloads.css, so everything that holds the page together is a prop here: sizes come in
 -- lines and cells, dividers are Tern's own rules. The same look as the Sessions page (../sessions).
 
 local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb
+local TAP = { w = "6.2ch", h = TAP_H.h }
 local SLIM = { h = "2.1lines" } -- Save, the one filled button in a row
 local PICTURES = { "png", "jpg", "jpeg", "webp", "gif" }
 
@@ -209,8 +220,12 @@ local function view(): any
 		table.insert(head, text("hint", ui.span(hint, "muted"), { role = "ledger-sub" }))
 	end
 	local kids: { any } = {
-		ui.node("row", { key = "header", role = "ledger-top", align = "center", min = { h = "2.4lines" } }, {
+		ui.node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", min = TAP_H }, {
 			ui.node("col", { key = "head", grow = 1, basis = 0 }, head),
+			ui.button("Sessions", { key = "sessions", icon = "inbox", variant = "quiet", min = TAP_H, shrink = 0,
+				title = "Open Sessions", actions = { click = "sessions" } }),
+			ui.button("", { key = "refresh", icon = "repeat", variant = "quiet", min = TAP, shrink = 0, busy = waking,
+				title = if waking then "Refreshing…" else "Refresh", aria = "Refresh", actions = { click = "refresh" } }),
 		}),
 	}
 	if trouble then
@@ -254,8 +269,23 @@ tern.block.define("page", {
 		end
 	end,
 	view = view,
+	key = function(_s, key)
+		if key.ctrl or key.alt or key.meta or (key.text or key.name) ~= "r" then
+			return false
+		end
+		refresh()
+		return true
+	end,
 	event = function(_s, ev, cx)
 		if ev.ev ~= "action" then
+			return
+		elseif ev.act == "refresh" then
+			refresh()
+			return
+		elseif ev.act == "sessions" then
+			if not pcall(tern.fs.write, tern.plugin.data .. "/../inbox/open-inbox", tostring(os.time())) then
+				cx:toast("error", "Link Sessions to open its tab")
+			end
 			return
 		end
 		local what, token = string.match(tostring(ev.act), "^(%w+):([%w_%-]+)$")

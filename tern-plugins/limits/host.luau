@@ -788,6 +788,8 @@ local function usage_view()
 	local kids: { any } = {
 		ui.node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", min = TAP_H }, {
 			text("title", ui.span("Quota left", "title strong"), { grow = 1, basis = 0, wrap = "none" }),
+			ui.button("Sessions", { key = "sessions", icon = "inbox", variant = "quiet", min = TAP_H, shrink = 0,
+				title = "Open Sessions", actions = { click = "sessions" } }),
 			ui.button("History", { key = "history", icon = "chart", variant = "quiet", min = TAP_H, shrink = 0,
 				title = "Open Usage History", actions = { click = "history" } }),
 			ui.button("", { key = "refresh", icon = "repeat", variant = "quiet", min = TAP, shrink = 0, busy = busy,
@@ -812,6 +814,9 @@ local function usage_view()
 	end
 	table.insert(kids, section_divider("pc-sec"))
 	resources(kids)
+	table.insert(kids, section_divider("foot-sec"))
+	table.insert(kids, text("legend", { ui.span("●", "warning"), ui.span(" from 75% used   ", "muted"), ui.span("●", "error"), ui.span(" from 90% used", "muted") },
+		{ role = "ledger-sub" }))
 	return ui.node("col", { key = "ledger", role = "ledger" }, kids)
 end
 
@@ -877,6 +882,9 @@ tern.block.define("usage", {
 			return
 		elseif ev.act == "refresh" then
 			refresh_all()
+		elseif ev.act == "sessions" then
+			local ok = pcall(tern.fs.write, tern.plugin.data .. "/../inbox/open-inbox", tostring(os.time()))
+			if not ok then cx:toast("error", "Link Sessions to open its tab") end
 		elseif ev.act == "history" then
 			local ok = pcall(tern.fs.write, tern.plugin.data .. "/../history/open", tostring(os.time()))
 			if not ok then cx:toast("error", "Link Usage History to open its tab") end

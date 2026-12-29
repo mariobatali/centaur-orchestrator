@@ -661,7 +661,7 @@ local function view(s: any): any
 	-- The headline is the answer: what it came to.
 	local status = if busy then (if doc then "Reading new calls…" else "Reading your logs, about a minute the first time…")
 		elseif doc then "Since " .. doc.since .. " · updated " .. os.date("%H:%M", doc.updated) else nil
-	local head = { text("title", ui.span(total or "Usage history", "title strong"), { wrap = "none", role = "ledger-total" }) }
+	local head = { text("title", ui.span(total or "Usage history", "title strong"), { wrap = "none" }) }
 	if about or status then
 		table.insert(head, text("about", ui.span(about or status, "muted"), { role = "ledger-sub" }))
 	end

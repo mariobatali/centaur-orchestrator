@@ -16,9 +16,8 @@
 	/* One readable column, centered; the scrollbar stays at the pane's edge. */
 	padding: 14px max(8px, calc(50% - 400px)) 24px;
 }
-.sf-main[data-surface='plugin.history.usage'] [data-role='ledger-total'] .sf-t-title {
-	font-size: 26px;
-	line-height: 32px;
+.sf-main[data-surface='plugin.history.usage'] [data-role='ledger-top'] .sf-t-title {
+	font-size: 18px;
 	font-weight: 700;
 }
 .sf-main[data-surface='plugin.history.usage'] [data-role='ledger-head'] .sf-t-title {

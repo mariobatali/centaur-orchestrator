@@ -14,8 +14,9 @@
 	font-size: 18px;
 	font-weight: 700;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-head'] {
-	font-size: 15px;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-head'] .sf-t-title {
+	font-size: 16px;
+	font-weight: 700;
 }
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-title'] {
 	font-size: 14.5px;

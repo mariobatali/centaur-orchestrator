@@ -19,12 +19,19 @@ local MAX_LINE = 160
 local RANK = { waiting_input = 1, limited = 2, working = 3, idle = 4, unknown = 5 }
 local LABEL = { waiting_input = "Needs you", limited = "Out of quota", working = "Working", idle = "Done", unknown = "Agent" }
 local ICON = { waiting_input = "bell", limited = "clock", working = "play", idle = "check", unknown = "terminal" }
-local PROVIDER_NAME = { codex = "Codex", claude = "Claude", antigravity = "Gemini", stencil = "omp pass", omp = "OMP", opencode = "OpenCode" }
+local PROVIDER_ICON = {
+	claude = "provider:anthropic",
+	codex = "provider:openai",
+	antigravity = "provider:google",
+	stencil = "app-omp",
+	omp = "app-omp",
+	opencode = "terminal",
+}
+local PROVIDER_NAME = { codex = "Codex", claude = "Claude", antigravity = "Antigravity", stencil = "omp pass", omp = "OMP", opencode = "OpenCode" }
 
 local REQUESTS = tern.plugin.data .. "/requests"
 local QUOTA_FILE = tern.plugin.data .. "/../quota/kv.json"
 local QUOTA_REFRESH_FILE = tern.plugin.data .. "/../quota/refresh-request"
-local QUOTA_OPEN_FILE = tern.plugin.data .. "/../quota/open-usage"
 local STATS_SCRIPT = string.gsub(tern.plugin.dir .. "/session_stats.mjs", "/", "\\")
 
 local req_seq = 0
@@ -338,8 +345,8 @@ local function provider_worst(doc, id: string, now: number, whole: boolean?): (n
 	return worst_used, worst_label, worst_reset, worst_pill
 end
 
--- The bar under the thumb: how much of each quota is used, and one tap to the full page. A provider that a
--- heading in the list already calls out is left off.
+-- The bar under the thumb: how much of each quota is left, and one tap to the full page. Same order, icons, figure
+-- and colours as Usage Limits (../limits). A provider that a heading in the list already calls out is left off.
 local function quota_bar(doc, out, auto)
 	if type(doc) ~= "table" then
 		doc = {}
@@ -350,55 +357,43 @@ local function quota_bar(doc, out, auto)
 	end
 	local now = os.time()
 	local cells = {}
-	for _, spec in {
-		{ id = "stencil", name = "omp", full = "omp pass" },
-		{ id = "codex", name = "Codex", full = "Codex" },
-		{ id = "claude", name = "Claude", full = "Claude" },
-		{ id = "antigravity", name = "Gemini", full = "Gemini" },
-	} do
-		local worst_used, worst_label, worst_reset, worst_pill = provider_worst(doc, spec.id, now, true)
-		if worst_used ~= nil and not called_out[spec.id] then
+	for _, id in { "claude", "codex", "antigravity", "stencil" } do
+		local worst_used, worst_label, worst_reset, worst_pill = provider_worst(doc, id, now, true)
+		if worst_used ~= nil and not called_out[id] then
+			if #cells == 0 then table.insert(cells, with(ui.text(ui.span("Left", "muted")), { key = "left", shrink = 0 })) end
 			local pct_i = math.floor(worst_used * 100 + 0.5)
-			local short_val = if worst_pill then worst_pill elseif pct_i >= 100 then "out" else (tostring(pct_i) .. "%")
-			local tip = if worst_pill then (spec.full .. " " .. worst_pill) else (spec.full .. " " .. (worst_label or "") .. " " .. tostring(pct_i) .. "%")
+			local short_val = if worst_pill then worst_pill elseif pct_i >= 100 then "out" else (tostring(100 - pct_i) .. "%")
+			local tip = PROVIDER_NAME[id] .. " " .. (if worst_pill then worst_pill else (worst_label or "") .. " " .. short_val .. (if pct_i >= 100 then "" else " left"))
 			if worst_reset then
 				tip = tip .. " · resets " .. when(worst_reset)
 			end
-			-- The name stays calm: only the ring and the number carry the level.
-			local val_tok = if pct_i >= 95 then "strong error mono" elseif pct_i >= 75 then "strong warning mono" else "strong mono"
+			-- The icon stays calm: only the number carries the level.
+			local val_tok = if pct_i >= 90 then "strong error mono" elseif pct_i >= 75 then "strong warning mono" else "strong mono"
 			table.insert(cells, ui.node("row", {
-				key = "q-" .. spec.id,
+				key = "q-" .. id,
 				role = "quota-cell",
 				gap = "sm",
 				align = "center",
 				title = tip,
 				shrink = 0,
 			}, {
-				ui.node("meter", {
-					key = "ring",
-					style = "ring",
-					size = "sm",
-					value = math.max(0, math.min(1, worst_used)),
-					thresholds = { warn = 0.75, bad = 0.95 },
-					tone = if pct_i >= 95 then "error" elseif pct_i >= 75 then "warning" else "muted",
-				}),
-				ui.text({
-					ui.span(spec.name, "muted"),
-					ui.span(" " .. short_val, val_tok),
-				}),
+				ui.node("icon", { key = "ic", name = (string.gsub(PROVIDER_ICON[id], ":", "-")) }), -- an avatar takes the colon form
+				with(ui.text(ui.span(short_val, val_tok)), { key = "val", wrap = "none" }),
 			}))
 		end
 	end
 	if #cells == 0 then
-		table.insert(cells, ui.text(ui.span("Usage limits", "muted")))
+		table.insert(cells, ui.text(ui.span("No quota read yet", "muted")))
 	end
 	table.insert(cells, ui.node("row", { key = "gap", grow = 1 }))
 	if auto then
-		table.insert(cells, with(ui.text(ui.span("Auto-resume on", "accent")), { key = "auto", shrink = 0, wrap = "none" }))
-	else
-		table.insert(cells, with(ui.text(ui.span("Limits", "muted")), { key = "limits-lbl", shrink = 0, wrap = "none" }))
+		table.insert(cells, ui.node("icon", { key = "auto", name = "clock", tone = "accent", title = "Auto-resume is on" }))
 	end
-	table.insert(cells, ui.node("icon", { key = "go", name = "chev-r", tone = "muted" }))
+	-- The look every page gives a link to another one: its icon and its name.
+	table.insert(cells, ui.node("row", { key = "go", gap = "sm", align = "center", shrink = 0 }, {
+		ui.node("icon", { key = "ic", name = "gauge", tone = "muted" }),
+		with(ui.text(ui.span("Limits")), { key = "label", wrap = "none" }),
+	}))
 	return ui.node("row", {
 		key = "quota", role = "quota-bar", gap = "md", align = "center",
 		min = { w = 1, h = "2.55lines" }, max = { w = 1 }, aria = "Open usage limits",
@@ -690,18 +685,26 @@ local function jump(state, pane, cx, window)
 	run_focus()
 end
 
-local function open_usage(state, cx, window)
+-- The other pages in this repo. A page can't open a tab itself, so it leaves a file its plugin watches for.
+local PAGES = {
+	usage = { label = "Limits", icon = "gauge", program = "quota.usage", signal = "quota/open-usage" },
+	history = { label = "History", icon = "chart", program = "history.usage", signal = "history/open" },
+	downloads = { label = "Downloads", icon = "download", program = "saves.page", signal = "saves/open" },
+	updates = { label = "Updates", icon = "package", program = "updates.page", signal = "updates/open" },
+}
+local function open_page(id, state, cx, window)
+	local page = PAGES[id]
 	for _, p in tern.pane.list() do
-		if p.program == "quota.usage" then
+		if p.program == page.program then
 			jump(state, p.pane, cx, window)
 			return
 		end
 	end
-	local ok = pcall(tern.fs.write, QUOTA_OPEN_FILE, tostring(os.time()))
-	if not ok then
-		pcall(tern.fs.write, tern.plugin.data .. "/open-usage", tostring(os.time()))
+	if pcall(tern.fs.write, tern.plugin.data .. "/../" .. page.signal, tostring(os.time())) then
+		cx:toast("info", "Opening " .. page.label .. "…")
+	else
+		cx:toast("error", "Link the " .. page.label .. " plugin to open its page")
 	end
-	cx:toast("info", "Opening Usage Limits…")
 end
 
 local shown_waiting: number? = nil
@@ -767,15 +770,6 @@ end
 local BUSY = {
 	arm = "Scheduling…", now = "Sending continue…", cancel = "Cancelling…",
 	refresh = "Refreshing…", clean_parked = "Cleaning parked…", rename_tabs = "Renaming tabs…",
-}
-
-local PROVIDER_ICON = {
-	claude = "provider:anthropic",
-	codex = "provider:openai",
-	antigravity = "provider:google",
-	stencil = "app-omp",
-	omp = "app-omp",
-	opencode = "terminal",
 }
 
 -- Generous ergonomic thumb targets (~49.5px tall, ~48.5px wide icon squares). Lines and cells, because Tern takes no pixels.
@@ -1107,12 +1101,14 @@ local function app_sheet(state, auto, renaming, armed)
 	local body = {
 		menu_row("auto", "clock", "Auto-resume", if auto then "On" else "Off", if auto then "auto=0" else "auto=1", if auto then "accent" else nil, off,
 			if armed > 0 then armed .. (if armed == 1 then " chat" else " chats") .. " set to resume" else "Continues chats when quota is back"),
-		menu_row("usage", "gauge", "Usage limits", nil, "usage=open"),
 		menu_row("rename_tabs", "tag", if renaming then (state.rename_status or BUSY.rename_tabs) else "Rename tabs", nil, "rename_tabs=1", nil, off or renaming),
 	}
 	if state.parked_cleanable > 0 then
 		local cleaning = state.pending.clean_parked ~= nil
 		table.insert(body, menu_row("clean_parked", "trash", if cleaning then "Cleaning…" else "Clean parked", tostring(state.parked_cleanable), "clean_parked=1", nil, off or cleaning))
+	end
+	for _, id in { "usage", "history", "downloads", "updates" } do
+		table.insert(body, menu_row(id, PAGES[id].icon, PAGES[id].label, nil, id .. "=open"))
 	end
 	table.insert(body, menu_row("legend", "info", "What the tab marks mean", nil, "legend=toggle"))
 	if state.at and not state.stale then table.insert(body, sheet_note("updated", "Updated " .. age(state.at))) end
@@ -1467,9 +1463,9 @@ tern.block.define("inbox", {
 			state.sheet = nil
 			jump(state, val, cx, ev.window)
 			cx:render()
-		elseif act == "usage" then
+		elseif PAGES[act] then
 			state.sheet = nil
-			open_usage(state, cx, ev.window)
+			open_page(act, state, cx, ev.window)
 			cx:render()
 		elseif act == "legend" then
 			state.sheet = if state.sheet == "legend" then nil else "legend"

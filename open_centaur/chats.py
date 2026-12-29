@@ -388,9 +388,12 @@ class _AgySplits:
         _, preview, folders = self.saved[key]
         fit = [
             other for other, last in self.stopped
-            if other != key and last.get("step_index") == step and 0 <= sent - _stamp(last.get("created_at")) <= RESENT
+            if other != key and last.get("step_index") == step and 0 < sent - _stamp(last.get("created_at")) <= RESENT
             and self.saved[other][2] == folders and self._opened_with(other, preview)
         ]
+        if len(fit) > 1:  # sent a third time: each wording but the last is a chat that stopped here, and the latest is the parent
+            earlier = {self.parent(other, next(_entries(self.saved[other][0], 1), {})) for other in fit}  # ends, as each was sent before
+            fit = [other for other in fit if other not in earlier]
         return fit[0] if len(fit) == 1 else ""
 
     def _opened_with(self, key: str, preview: str) -> bool:
@@ -783,6 +786,9 @@ def _split_from(chat: Chat, everything: list[Part], chats: list[Chat], but: froz
         first, before = (next(((p.text, p.at) for p in said if p.kind == "owner"), None) for said in (everything, parts(named[0])))
         if first == before:
             return None
+    # Sent more than twice, the ones in between hold nothing but a wording that was taken back.
+    if named[0].parent and [p.kind for p in parts(named[0])] == ["owner"]:
+        return _split_from(named[0], [], chats, but | {named[0].id}) or named[0]
     return named[0]
 
 

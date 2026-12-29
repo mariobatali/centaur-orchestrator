@@ -638,6 +638,19 @@ class SplitTests(Home):
         self.child()
         self.assertEqual(self.parents()["gemini-22222222"], "")
 
+    def test_a_message_sent_three_times_is_one_line(self):
+        opening = self.OPENING
+        self.gemini("aaaa-11111111", last=4, says=[opening, "make it cool", "now the menu"], answered=False)
+        self.child(last=4, says=["now the menu, blue"], answered=False)
+        self.child("cccc-33333333", began=90, says=["now the menu, deep blue"])
+        self.assertEqual(self.parents(), {"gemini-11111111": "", "gemini-22222222": "aaaa-11111111", "gemini-33333333": "bbbb-22222222"})
+        listed = self.find().chats
+        text = chats.handoff(chats.pick(listed, "gemini-33333333"), listed, now=NOW)
+        self.assertLess(text.index("make it cool"), text.index("now the menu, deep blue"))
+        self.assertEqual(text.count("now the menu"), 1)
+        self.parent("dddd-44444444")  # a chat of its own that would fit as well
+        self.assertEqual(self.parents()["gemini-33333333"], "")
+
     def test_a_preview_is_the_openings_first_paragraph(self):
         for n, (opening, preview) in enumerate((("Do this.\n\nThen that.", "Do this."), ("word " * 300, ("word " * 300)[:500]))):
             self.gemini(f"p{n}-1111111{n}", last=4, says=[opening], answered=False)

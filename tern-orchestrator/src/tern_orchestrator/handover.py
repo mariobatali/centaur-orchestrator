@@ -500,6 +500,15 @@ def find_chat_for_pane(
     )
 
 
+def first_of(chat: dict[str, Any]) -> str:
+    """The id of the chat this one goes back to along its proven splits, which is its own when it never split off."""
+    if not chat.get("parent"):
+        return chat["id"]
+    chats = [c for c in _listed("--days", "30", "--app", chat.get("app") or "") if _key(c) != _key(chat)] + [chat]
+    above = _Splits(chats).above[_key(chat)]
+    return next((c["id"] for c in chats if above and _key(c) == above[-1]), chat["id"])
+
+
 def _same_line(one: str, other: str) -> bool:
     """Whether these are one chat that an app went on with in a second file."""
     if one == other:

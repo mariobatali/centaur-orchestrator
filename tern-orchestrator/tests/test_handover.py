@@ -381,6 +381,14 @@ def test_opened_from_the_child_with_words_only_the_parent_has(split, pair):
                 handover.find_chat_for_pane(1, hints=[LATE])
 
 
+def test_a_chat_and_its_split_share_one_lock(split):
+    by = split("Gemini", b="a", c="b", d="a")
+    assert {handover.first_of(by[n]) for n in "abcd"} == {by["a"]["id"]}
+    by["c"]["parent"] = "key-gone"
+    assert handover.first_of(by["c"]) == by["c"]["id"]
+
+
+
 def test_a_launch_alone_never_picks_a_parent_over_its_child(split, pair):
     """A launch says where a pane began. A Gemini parent ended where its child begins, so the chat is the child. A Claude
     parent may be the one on this screen and its copy in another tab, and only the owner can tell."""

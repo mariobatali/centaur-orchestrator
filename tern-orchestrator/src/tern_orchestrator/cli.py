@@ -833,8 +833,8 @@ def _reroute_chat_pane(
         pane, cwd=cwd, model=model, command=command, title=title, hints=hints
     )
     chat_id = saved["id"]
-    # Hold through publication of the moved card. Separate chats can still route concurrently.
-    lock = "route-" + re.sub(r"[^a-zA-Z0-9-]", "_", chat_id)
+    # Hold through publication of the moved card. Separate chats can still route concurrently, but not one and its split.
+    lock = "route-" + re.sub(r"[^a-zA-Z0-9-]", "_", handover.first_of(saved))
     try:
         with jobs._state_lock(lock):
             if chat is None and (conflict := handover._recent_moved_conflict(chat_id, pane)):

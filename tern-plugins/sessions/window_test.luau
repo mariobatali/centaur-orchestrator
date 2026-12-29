@@ -671,7 +671,7 @@ for _, case in {
 	{ "switched on", ON, ON, 1 },
 	{ "switched on, other line ends", "[overflow]\r\noff = []\r\n", ON, 1 },
 } do
-	for _, model in { "opencode-zen/claude-opus-5-6", "OpenCode-Go/claude-opus-5-6:high" } do
+	for _, model in { "opencode-zen/claude-opus-5-6", "OpenCode-Go/claude-opus-5-6:high", "OpenCode-Go/stencil/demo" } do
 		start(true, USED_5H)
 		routes_file(case[2], case[3])
 		h.agents = { { pane = 1, state = "idle", last_message = CLAUDE_5H, command = "omp", model = model, cwd = "x" } }

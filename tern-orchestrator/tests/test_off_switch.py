@@ -143,6 +143,7 @@ def test_a_setting_that_names_it_as_another_writer_does_not_run_it(monkeypatch):
     ["--model", "stencil/a", "--model", "OpenCode-Go/opus:high"],
     ["--model=stencil/a", "-m", "OpenCode-Go/opus:high"],
     ["-mOpenCode-Go/opus:high"],
+    ["--model", " OpEnCoDe-Go/opus:high"],
     ["--model", "stencil/a", "--model"],
 ])
 def test_a_command_saved_before_it_was_off_is_not_run(model):
@@ -162,7 +163,8 @@ def test_conflicting_enabled_model_flags_are_rejected(monkeypatch, tmp_path):
     worker._validate_argv("omp", [*exe, "-p", "--model", "stencil/a", "-m", "stencil/a"])
 
 
-def test_switching_off_during_handoff_aborts_before_launch(monkeypatch, tmp_path):
+@pytest.mark.parametrize("moment", ["note", "launch"])
+def test_switching_off_during_handoff_aborts_before_launch(monkeypatch, tmp_path, moment):
     file = tmp_path / "routes.toml"
     monkeypatch.setenv("CENTAUR_ROUTES", str(file))
     monkeypatch.setitem(panel.OVERFLOW, "off", ())
@@ -175,13 +177,14 @@ def test_switching_off_during_handoff_aborts_before_launch(monkeypatch, tmp_path
     monkeypatch.setattr(tern, "new_tab", lambda *a: pytest.fail("launched OpenCode after toggle"))
     file.write_text("[overflow]\noff = []\n", encoding="utf-8")
 
-    def toggle_during_note(*a, **kw):
-        file.write_text('[overflow]\noff = ["opencode"]\n', encoding="utf-8")
+    def reached(now):
+        if now == moment:
+            file.write_text('[overflow]\noff = ["opencode"]\n', encoding="utf-8")
         return "note", "test"
 
-    monkeypatch.setattr(handoff_writer, "write_handoff", toggle_during_note)
+    monkeypatch.setattr(handoff_writer, "write_handoff", lambda *a, **kw: reached("note"))
     with pytest.raises(DelegateError, match="switched off"):
-        handover.start("opus", chat="claude-1", provider="omp", model=ZEN, auto_note=True)
+        handover.start("opus", chat="claude-1", provider="omp", model=ZEN, auto_note=True, on_status=lambda stage, _: reached(stage))
     assert not list((tmp_path / "handoffs").glob("handoff-*.md"))
 
 
@@ -315,6 +318,8 @@ def test_a_handoff_after_a_clear_leaves_a_card(desk, claude, monkeypatch):
     assert not handover._called_from("claude-11111111", "a note of some length")
     listed["calls"] = [{"id": "claude-11111111"}, {"id": "claude-22222222"}]  # both once made this call: the app decides
     assert handover._called_from("claude-11111111", "") and not handover._called_from("claude-22222222", "")
+    listed["calls"] = [{"id": "claude-11111111", "at": 50}, {"id": "claude-22222222", "at": 60}]  # this call is the later one
+    assert handover._called_from("claude-22222222", "") and not handover._called_from("claude-11111111", "")
     listed["calls"] = []  # not saved yet
     assert handover._called_from("claude-11111111", "") and not handover._called_from("claude-22222222", "")
     assert asked[0][2:] == ("--calling", "chat_handoff", "a note of some length")
@@ -334,6 +339,19 @@ def test_each_chat_moved_out_of_a_pane_is_remembered(desk, claude):
     assert handover._leave_a_card("claude-22222222", 20, pane_override=10)  # again: once is enough
     rec = jobs.read_record(jobs.state_home() / "moved" / "10.json")
     assert [m["chat"] for m in rec["earlier"]] == ["claude-11111111"] and "earlier" not in rec["earlier"][0]
+
+
+def test_a_move_is_followed_past_other_chats_that_left_the_same_tab(desk, claude):
+    started, _, _, open_tabs = desk
+    open_tabs.update({30, 40})
+    assert handover._leave_a_card("claude-11111111", 20, pane_override=10)
+    assert handover._leave_a_card("codex-99999999", 30, pane_override=20)
+    assert handover._leave_a_card("gemini-55555555", 40, pane_override=20)  # another chat, opened there later
+    time.sleep(0.02)
+    claude(FIRST)
+    assert jobs.moved_to(10, chat="claude-11111111") == 30
+    open_tabs.discard(40)
+    assert spawn()[0] and not started
 
 
 def test_moved_protection_tracks_chat_identity_and_direction(desk, claude, monkeypatch):

@@ -230,7 +230,7 @@ WRAPPER_EFFORTS = load_wrapper_efforts()
 def subscription_for(provider: str, model: str | None = None) -> str:
     """The quota bucket name for a `(provider, model)` pair."""
     if provider == "omp" and model:
-        low = model.lower()
+        low = model.strip().lower()
         if low.startswith("stencil/"):
             return "stencil"
         if low.startswith("opencode"):  # opencode-zen/ and its siblings are one account

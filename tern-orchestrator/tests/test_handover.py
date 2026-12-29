@@ -337,6 +337,17 @@ def test_the_opening_two_claude_branches_share_picks_neither(split, pair):
         handover.find_chat_for_pane(1, hints=[EARLY])
 
 
+def test_a_title_from_before_a_claude_split_does_not_pick_the_parent(split, pair):
+    by = split("Claude", b="a")
+    pair.panes[1]["args"] = ["acp", "--typed=claude"]
+    for hints in ([EARLY], []):
+        with pytest.raises(DelegateError, match="ambiguous: 2"):
+            handover.find_chat_for_pane(1, hints=hints, title=by["a"]["title"])
+    assert handover.find_chat_for_pane(1, hints=[EARLY], title=by["b"]["title"]) == by["b"]
+    by["a"]["text"] += LATE
+    assert handover.find_chat_for_pane(1, hints=[LATE], title=by["a"]["title"]) == by["a"]
+
+
 def test_a_claude_parent_that_went_on_is_not_its_copy(split):
     by = split("Claude", b="a")
     by["a"]["text"] += LATE  # after the copy was made, so on this screen is the parent
@@ -519,6 +530,16 @@ def test_overlapping_clicks_delayed_in_lookup_open_one_tab(split, pair, monkeypa
         results = [f1.result(), f2.result()]
     assert results == [None, by["b"]["id"]]
     assert len(pair.tabs) == 1
+
+
+def test_a_late_click_is_a_duplicate_also_after_another_chat_left_the_pane(pair):
+    pair.panes[7] = {"pane": 7, "alive": True}
+    asked = time.time() - 1
+    assert handover._leave_a_card("claude-22222222", 7, pane_override=1)
+    assert handover._leave_a_card("claude-11111111", 7, pane_override=1)
+    for chat_id in ("claude-22222222", "claude-11111111"):
+        assert handover._recent_moved_conflict(chat_id, 1, asked)["chat"] == chat_id
+        assert handover._recent_moved_conflict(chat_id, 1, time.time() + 1) is None  # asked for again since
 
 
 def test_exited_destination_pane_does_not_block_reroute(pair):

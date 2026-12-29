@@ -21,7 +21,7 @@ from typing import Any
 from . import DelegateError, handoff_writer, jobs, panel, providers, tern
 
 MOVE_DUP_WINDOW_S = 300
-MOVES_KEPT = 20  # earlier chats remembered per pane
+MOVES_KEPT = 200  # earlier chats remembered per pane
 ALL_DAYS = "36500"  # what split off yesterday can go back to a chat from long ago
 KEEP_S = 7 * 86400
 ACTIVE_S = 180  # a chat that is calling us wrote something this recently
@@ -188,11 +188,12 @@ def _called_from(chat: str, note: str) -> bool:
     """Whether this very call is saved in that chat, so the tab it runs in is the one being moved."""
     caller = jobs.caller_chat_id(jobs._origin_pane())
     needle = _plain_words(note) or chat
-    saved_in = {c["id"].lower() for c in _listed("--days", "2", "--calling", "chat_handoff", needle)}
-    # The app's own id can be the chat before a `/clear`, so alone it only counts when the call isn't found elsewhere.
-    if caller and (not saved_in or caller in saved_in):
+    saved_in = _listed("--days", "2", "--calling", "chat_handoff", needle)
+    if not saved_in:
         return caller == chat.lower()
-    return chat.lower() in saved_in
+    # An older chat may have made the same call, and the app's own id can be the chat before a `/clear`. This call was
+    # saved just now, so its chat is the one written last. The app's id only settles a tie.
+    return max(saved_in, key=lambda c: (c.get("at") or 0, c["id"].lower() == caller))["id"].lower() == chat.lower()
 
 
 def _norm_folder(path: str) -> str:
@@ -443,7 +444,9 @@ def find_chat_for_pane(
         both = _intersect_chats(candidates, title_hits)
         if not both and hint_hits is not None:
             both = _intersect_chats(candidates, splits.below(title_hits))
-        return both
+        # A Claude parent can go on beside its copies, and a copy's tab may still have the parent's title. So the title
+        # alone doesn't choose the parent over them.
+        return _intersect_chats(candidates, splits.below(both))
 
     # 3. Combine launch and live evidence; refuse contradictions (e.g. after /clear) and folder drift.
     if launch_hits is not None and hint_hits is None and title_hits is None:
@@ -484,7 +487,7 @@ def find_chat_for_pane(
         elif hint_hits is not None:
             positive = hint_hits
         elif title_hits is not None:
-            positive = title_hits
+            positive = titled(all_chats)
 
         if positive is not None:
             positive = splits.newest(positive, ("Gemini",))
@@ -546,8 +549,7 @@ def _recent_moved_conflict(chat_id: str, source_pane: int | None, asked: float |
     """A move of this chat from another pane moments ago. Its parent and its child count as this chat. From its own pane
     it may be moved again, unless that move landed after this one was `asked` for: then both came from one click."""
     now = time.time()
-    for path in (jobs.state_home() / "moved").glob("*.json"):
-        doc = jobs.read_record(path)
+    for doc in (m for path in (jobs.state_home() / "moved").glob("*.json") for m in jobs.moves(path)):
         moved = str(doc.get("chat"))
         landed = jobs.move_time(doc)[0]
         if (doc.get("pane") == source_pane and (asked is None or landed < asked)) or moved.split("-", 1)[0] != chat_id.split("-", 1)[0]:
@@ -587,9 +589,10 @@ def _leave_a_card(chat: str, block: int, *, pane_override: int | None = None) ->
         kept.mkdir(parents=True, exist_ok=True)
         now = time.time()
         # Another chat may have been moved out of this pane before, and it can still be opened again here.
-        last = jobs.read_record(kept / f"{pane}.json")
-        older = last.pop("earlier", None)
-        earlier = [m for m in [last, *(older if isinstance(older, list) else [])] if isinstance(m, dict) and m.get("chat") not in (None, chat)]
+        earlier = [
+            {k: v for k, v in m.items() if k != "earlier"}
+            for m in jobs.moves(kept / f"{pane}.json") if m.get("chat") not in (None, chat)
+        ]
         max_seq = 0
         for existing in kept.glob("*.json"):
             seq = jobs.read_record(existing).get("seq")
@@ -693,13 +696,13 @@ def start(
         file.write("\n".join(text))
     # One plain line: Tern gives it to a shell, and `centaur chat` finds the chat before this one by it.
     opening = f"Take over chat {old['id']} as the lead: read {path.as_posix()} first, it says what to do. This tab already has its name, so do not rename it."
-    try:
+    if on_status is not None:
+        on_status("launch", f"Starting {target_label} ({target_model})…")
+    try:  # last thing before the tab opens
         providers.refuse_if_off(target_provider, target_model)
     except DelegateError:
         path.unlink(missing_ok=True)
         raise
-    if on_status is not None:
-        on_status("launch", f"Starting {target_label} ({target_model})…")
     block = tern.new_tab(where, command(to, effort, opening, provider=provider, model=target_model))
     live = _live_subject(old["id"], here, source_pane)
     base_title = live or _subject(old["title"])

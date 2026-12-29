@@ -5,57 +5,44 @@
 	--h-antigravity: light-dark(#7461c4, #8b7ad1);
 	--h-omp: light-dark(#1c8a82, #2fa89f);
 }
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-head'],
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-bar'] {
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 8px;
+/* The phone app ignores plugin CSS, so host.luau does the layout with Tern's own elements and this sheet
+   only polishes the desktop, in the same look as the Sessions page. */
+.sf-main[data-surface='plugin.history.usage'] {
+	--sans: 'Atkinson Hyperlegible', 'Atkinson Hyperlegible Next', 'Geist', -apple-system, 'SF Pro Text', system-ui, sans-serif;
+	font-family: var(--sans);
+	font-size: 14.5px;
+	line-height: 1.4;
+	font-variant-numeric: tabular-nums;
+	/* One readable column, centered; the scrollbar stays at the pane's edge. */
+	padding: 14px max(8px, calc(50% - 400px)) 24px;
 }
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-head'] { justify-content: space-between; }
-.sf-main[data-surface='plugin.history.usage'] .sf-tabs.seg { max-width: 100%; overflow-x: auto; }
-
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-total'] {
-	font-size: 34px;
-	line-height: 42px;
-	letter-spacing: -0.02em;
+.sf-main[data-surface='plugin.history.usage'] [data-role='ledger-total'] .sf-t-title {
+	font-size: 26px;
+	line-height: 32px;
+	font-weight: 700;
+}
+.sf-main[data-surface='plugin.history.usage'] [data-role='ledger-head'] .sf-t-title {
+	font-size: 16px;
+	font-weight: 700;
+}
+.sf-main[data-surface='plugin.history.usage'] [data-role='ledger-sub'] { font-size: 13.5px; }
+.sf-main[data-surface='plugin.history.usage'] .sf-button {
+	font-size: 14px;
+	font-weight: 600;
+}
+/* Tapered hairlines: faint between rows, stronger between sections. */
+.sf-main[data-surface='plugin.history.usage'] [data-role='ledger-div']::before {
+	background: linear-gradient(90deg, color-mix(in srgb, var(--t1) 15%, transparent) 85%, transparent);
+}
+.sf-main[data-surface='plugin.history.usage'] [data-role='ledger-sec-div'] {
+	height: 1px !important;
+	min-height: 1px !important;
+	margin: 14px 0 8px;
+}
+.sf-main[data-surface='plugin.history.usage'] [data-role='ledger-sec-div']::before {
+	background: linear-gradient(90deg, color-mix(in srgb, var(--t1) 28%, transparent), color-mix(in srgb, var(--t1) 18%, transparent) 72%, transparent);
 }
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] { --ph: 200px; }
-
-/* Provider rows and the model list: colour dot, name over detail, amount over tokens. */
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-row'] {
-	align-items: center;
-	justify-content: space-between;
-	padding: 5px 0;
-	gap: 12px;
-}
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-row'] > :first-child { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; }
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-row'] > :last-child {
-	flex: none;
-	text-align: right;
-	font-variant-numeric: tabular-nums;
-}
-
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-custom'] {
-	display: flex;
-	flex-direction: column;
-	gap: 6px;
-}
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-custom-row'] {
-	flex-wrap: wrap;
-	align-items: center;
-	gap: 6px;
-}
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-custom-label'] {
-	min-width: 96px;
-	font-variant-numeric: tabular-nums;
-}
-
-@media (max-width: 640px) {
-	.sf-main[data-surface='plugin.history.usage'] .sf-tabs.seg { height: 40px; }
-	.sf-main[data-surface='plugin.history.usage'] .sf-tabs.seg .sf-tab { height: 36px; line-height: 36px; }
-	.sf-main[data-surface='plugin.history.usage'] .sf-button { min-height: 40px; }
-	.sf-main[data-surface='plugin.history.usage'] [data-role='history-custom-row'] .sf-button { min-height: 40px; padding: 0 10px; }
-}
 
 /* The series colours, in host.luau's STACK order; one app alone keeps its own. The rows under the chart are its legend. */
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-chart'] {
@@ -104,8 +91,3 @@
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-split'] .sf-mt-part:nth-child(4) { background: var(--h-4) !important; }
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-part-4'] { --dot: var(--h-4); }
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-split'] .sf-mt-part + .sf-mt-part { box-shadow: -2px 0 0 var(--bg-4); }
-.sf-main[data-surface='plugin.history.usage'] [data-role='history-legend'] { flex-wrap: wrap; gap: 4px 18px; }
-
-/* Six totals: three across, two where it is narrow. */
-.sf-main[data-surface='plugin.history.usage'] .sf-stat { flex: 1 1 30%; min-width: 150px; max-width: 50%; }
-.sf-main[data-surface='plugin.history.usage'] .sf-stat-sub { white-space: normal; }

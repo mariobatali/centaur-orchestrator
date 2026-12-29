@@ -777,9 +777,9 @@ local PROVIDER_ICON = {
 	opencode = "terminal",
 }
 
--- 44px tall and wide: the smallest thing a thumb hits reliably. Lines and cells, because Tern takes no pixels.
-local TAP_H = { h = "2.55lines" }
-local TAP = { w = "5.7ch", h = TAP_H.h }
+-- Generous ergonomic thumb targets (~49.5px tall, ~48.5px wide icon squares). Lines and cells, because Tern takes no pixels.
+local TAP_H = { h = "2.75lines" }
+local TAP = { w = "6.2ch", h = TAP_H.h }
 local FULL = { w = 1 } -- Tern shrinks a clickable row to its content; this keeps the whole line tappable
 local DONE_SHOWN = 3
 
@@ -930,16 +930,23 @@ local function sub_line(a, state)
 	return ui.node("row", { key = "sub", role = "ledger-sub", gap = "sm", align = "center" }, if spin then { ui.node("spinner", { key = "busy" }), text } else { text })
 end
 
--- The title and status open the chat. Action buttons stay outside it so every pressable control reads clearly.
+-- The title and status open the chat. Every row has the exact same two-column grid (content + right-aligned menu button).
+-- Waiting chats get a dedicated flush-left Reply action bar directly underneath so buttons never scatter across rows.
+local function needs_reply(a, state): boolean
+	local p = tostring(a.pane)
+	return not state.stale and a.state == "waiting_input"
+		and not (a.moved or a.route_held or is_failed_delegate(a) or state.pending[p] or a.routing_to)
+end
+
 local function chat_row(a, state)
 	local p = tostring(a.pane)
-	local reply = not state.stale and a.state == "waiting_input" and not (a.moved or a.route_held or is_failed_delegate(a) or state.pending[p] or a.routing_to)
+	local reply = needs_reply(a, state)
 	local age_txt = if reply or state.stale or a.state == "limited" or os.time() - a.since < 60 then "" else ago(a.since)
 	-- Hierarchy: needs-you gets larger bold title, active rows get crisp bold, done stays calm muted.
 	local name_style = if state.stale then "muted" elseif a.state == "waiting_input" or is_failed_delegate(a) or a.route_held then "title strong"
 		elseif a.state == "idle" and not a.working and not a.resume_at and not handoff_target(a, state) then "muted" else "strong"
 	local long_title = name_style ~= "muted" and #a.name > 30 and string.find(a.name, " ", 1, true) ~= nil
-	local kids = {
+	return ui.node("row", { key = "a" .. p, role = "ledger-row", gap = "md", align = "center" }, {
 		ui.node("row", {
 			key = "open", role = "ledger-open", gap = "md", align = "center", grow = 1, basis = 0, min = TAP_H,
 			title = a.name, aria = (if reply then "Open to reply to " else "Open ") .. a.name,
@@ -952,38 +959,47 @@ local function chat_row(a, state)
 			}),
 			with(ui.text(ui.span(age_txt, "muted mono")), { key = "age", role = "ledger-age", shrink = 0, wrap = "none" }),
 		}),
-	}
-	if reply then
-		table.insert(kids, ui.button("Reply", {
-			key = "reply", role = "ledger-reply", variant = "default", on = true, min = TAP_H, shrink = 0,
-			title = "Open to reply to " .. a.name, aria = "Reply to " .. a.name,
-			actions = { click = "open=" .. p },
-		}))
-	end
-	table.insert(kids, ui.button("", {
-		key = "more", role = "ledger-more", icon = "more", variant = "default", min = TAP, shrink = 0,
-		title = "More for this chat", aria = "More for " .. a.name,
-		actions = { click = "more=" .. p },
-	}))
-	return ui.node("row", { key = "a" .. p, role = "ledger-row", gap = "sm", align = "center" }, kids)
-end
-
-local function row_divider(key)
-	return ui.node("rule", { key = key, role = "ledger-div", max = { h = "0.35lines" } })
-end
-
-local function section_divider(key)
-	return ui.node("rule", { key = key, role = "ledger-sec-div", max = { h = "0.9lines" } })
-end
-
-local function heading(key, spans, action)
-	return ui.node("row", { key = key, role = "ledger-head", gap = "md", align = "center", justify = "between", min = if action then TAP_H else { h = "1.9lines" } }, {
-		with(ui.text(spans), { key = "label", grow = 1, basis = 0 }),
-		action,
+		ui.button("", {
+			key = "more", role = "ledger-more", icon = "more", variant = "default", min = TAP, shrink = 0,
+			title = "More for this chat", aria = "More for " .. a.name,
+			actions = { click = "more=" .. p },
+		}),
 	})
 end
 
--- "Codex out until 5:42 PM   Resume both then": the fact its chats share, once, and the one tap that deals with it.
+local function reply_bar(a)
+	local p = tostring(a.pane)
+	return ui.node("row", { key = "act-" .. p, role = "ledger-action-bar", gap = "sm", align = "center" }, {
+		ui.button("Reply", {
+			key = "reply", role = "ledger-reply", icon = "corner-down-right", variant = "default", on = true,
+			min = { w = "14ch", h = TAP_H.h }, shrink = 0,
+			title = "Open to reply to " .. a.name, aria = "Reply to " .. a.name,
+			actions = { click = "open=" .. p },
+		}),
+	})
+end
+
+local function row_divider(key)
+	return ui.node("rule", { key = key, role = "ledger-div", max = { h = "0.55lines" } })
+end
+
+local function section_divider(key)
+	return ui.node("rule", { key = key, role = "ledger-sec-div", max = { h = "1.1lines" } })
+end
+
+local function heading(key, spans, action)
+	if action then
+		return ui.node("col", { key = key, role = "ledger-head", gap = "sm" }, {
+			with(ui.text(spans), { key = "label" }),
+			ui.node("row", { key = "bar", role = "ledger-action-bar", gap = "sm", align = "center" }, { action }),
+		})
+	end
+	return ui.node("row", { key = key, role = "ledger-head", gap = "md", align = "center", min = { h = "2.1lines" } }, {
+		with(ui.text(spans), { key = "label", grow = 1, basis = 0 }),
+	})
+end
+
+-- "Codex out until 5:42 PM" with its flush-left action button directly underneath: aligned cleanly with every other action bar.
 local function out_heading(g, i, state)
 	local tokens, busy = {}, false
 	for _, a in g.list do
@@ -1002,7 +1018,7 @@ local function out_heading(g, i, state)
 	if #tokens > 0 and not busy then
 		local all = if #tokens == 1 then (if #g.list > 1 then "Resume 1" else "Resume") elseif #tokens == 2 and #g.list == 2 then "Resume both" elseif #tokens == #g.list then "Resume all" else "Resume " .. #tokens
 		action = ui.button(all .. (if g.reset then " then" else " when back"), {
-			key = "arm", role = "ledger-act", icon = "clock", variant = "default", min = TAP_H, shrink = 0,
+			key = "arm", role = "ledger-act", icon = "clock", variant = "default", min = { w = "22ch", h = TAP_H.h }, shrink = 0,
 			title = "Send “continue” once the quota is back",
 			actions = { click = if #tokens == 1 then "arm=" .. tokens[1] else "arm_all=" .. table.concat(tokens, " ") },
 		})
@@ -1266,7 +1282,7 @@ local function view(state)
 	local kids = {
 		ui.node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", justify = "between", min = TAP_H }, {
 			with(ui.text(headline), { key = "title", grow = 1, wrap = "none" }),
-			ui.node("row", { key = "tools", gap = "xs", align = "center", shrink = 0 }, {
+			ui.node("row", { key = "tools", gap = "sm", align = "center", shrink = 0 }, {
 				ui.button("", {
 					key = "ref", icon = "repeat", variant = "default", min = TAP, busy = refreshing, disabled = refreshing,
 					title = if refreshing then BUSY.refresh else "Refresh", aria = if refreshing then BUSY.refresh else "Refresh",
@@ -1286,9 +1302,6 @@ local function view(state)
 			if #list > 0 then
 				divs += 1
 				table.insert(list, section_divider("sec" .. divs))
-				if has_button then
-					table.insert(list, ui.node("spacer", { key = "secpad" .. divs, size = "xs" }))
-				end
 			end
 			table.insert(list, head)
 		end
@@ -1297,6 +1310,9 @@ local function view(state)
 				table.insert(list, row_divider("div-" .. tostring(a.pane)))
 			end
 			table.insert(list, chat_row(a, state))
+			if needs_reply(a, state) then
+				table.insert(list, reply_bar(a))
+			end
 		end
 	end
 	local function plain(key, label, count)
@@ -1310,9 +1326,10 @@ local function view(state)
 		group(table.move(s.done, 1, shown, 1, {}), plain("h-done", "Done", #s.done))
 		if #s.done > DONE_SHOWN + 1 then
 			table.insert(list, row_divider("div-fold"))
-			table.insert(list, ui.node("row", { key = "fold-row", role = "ledger-fold-row", align = "center" }, {
+			table.insert(list, ui.node("row", { key = "fold-row", role = "ledger-action-bar", align = "center" }, {
 				ui.button(if state.all_done then "Show fewer" else (#s.done - shown) .. " more done", {
-					key = "fold", role = "ledger-fold", variant = "default", min = TAP_H,
+					key = "fold", role = "ledger-fold", icon = if state.all_done then "chev-up" else "chev",
+					variant = "default", min = { w = "16ch", h = TAP_H.h },
 					actions = { click = "done=toggle" },
 				}),
 			}))

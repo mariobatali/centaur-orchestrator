@@ -164,7 +164,7 @@ tern.ui = {
 	end,
 	button = function(label, props)
 		assert(props.key and props.actions.click and h.tall(props.min), "a button must be 44px tall")
-		assert(label ~= "" or (props.icon and props.title and props.aria and props.min.w == "5.7ch"), "icon only: 44px wide, a tooltip and a spoken name")
+		assert(label ~= "" or (props.icon and props.title and props.aria and tonumber((tostring(props.min.w):gsub("ch$", ""))) >= 5.7), "icon only: 44px wide, a tooltip and a spoken name")
 		return { kind = "button", p = props, label = label }
 	end,
 	span = function(label, tone) h.tones[label] = tone; return label end,
@@ -325,38 +325,34 @@ for _, r in byKey.list.kids do
 	seen_keys[r.p.key] = true
 	assert(r.p.key ~= "a2", "a helper that is fine is told by its lead's row")
 end
--- Every row is the same: two lines that open the chat, optional Reply button for waiting chats, and the 44px menu button outside what opens it.
+-- Every row is strictly uniform: open area + right-edge menu button. Waiting chats get a dedicated flush-left Reply action bar below.
 for _, key in { "a1", "a3", "a4", "a5" } do
 	local row = byKey[key]
-	local expect_kids = if key == "a5" then 3 else 2
-	assert(row and row.kind == "row" and #row.kids == expect_kids and not row.p.actions, key)
-	local open, more = row.kids[1], row.kids[#row.kids]
+	assert(row and row.kind == "row" and #row.kids == 2 and not row.p.actions, key)
+	local open, more = row.kids[1], row.kids[2]
 	assert(open.p.actions.click == "open=" .. key:sub(2) and h.tall(open.p.min) and open.p.grow == 1, key)
 	assert(more.kind == "button" and more.p.variant == "default" and more.p.actions.click == "more=" .. key:sub(2) and more.p.shrink == 0, key)
-	if key == "a5" then
-		local reply_btn = row.kids[2]
-		assert(reply_btn.kind == "button" and reply_btn.label == "Reply" and reply_btn.p.variant == "default" and reply_btn.p.on == true and reply_btn.p.actions.click == "open=5")
-	end
 	assert(not find_key(open, "more") and not find_key(open, "reply"), "buttons must not sit inside what opens the chat")
 	assert(find_key(open, "title").p.wrap == "none" and find_key(open, "txt").p.wrap == "none" and find_key(open, "age").p.shrink == 0, "a long title is cut; nothing beside it leaves the row")
 	assert(#find_key(open, "text").kids == 2, "two lines at most")
 	assert(not words(row):find("hidden reply", 1, true) and not words(sheet_of(key:sub(2))):find("hidden reply", 1, true), "never leak hidden replies")
 end
--- Long waiting titles wrap cleanly, Reply button targets the waiting pane, and held routes suppress Reply.
+-- Long waiting titles wrap cleanly, dedicated Reply bar targets the waiting pane, and held routes suppress Reply.
 do
 	local title = "Please choose the icon set for the hourly forecast strip"
 	local waiting
 	for _, item in state.agents do if item.pane == 5 then waiting = item end end
 	local old = waiting.name
 	waiting.name = title
-	local row = view().a5
-	assert(find_key(row, "reply") and find_key(row, "reply").p.actions.click == "open=5")
+	local v = view()
+	local row, bar = v.a5, v["act-5"]
+	assert(bar and find_key(bar, "reply") and find_key(bar, "reply").p.actions.click == "open=5")
 	assert(find_key(row, "title").p.wrap ~= "none")
 	assert(words(find_key(sheet_of("5"), "name")) == title)
 	assert(find_key(row, "open").p.actions.click == "open=5")
 	waiting.route_held = true
 	assert(sub_of("a5") == "Route unclear")
-	assert(not find_key(view().a5, "reply"))
+	assert(not view()["act-5"])
 	assert(pick(sheet_of("5"), "route="):find("^route=5:"))
 	waiting.name, waiting.route_held = old, false
 end

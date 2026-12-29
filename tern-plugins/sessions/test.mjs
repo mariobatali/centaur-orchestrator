@@ -163,7 +163,7 @@ tern.ui = {
 		})
 	end,
 	button = function(label, props)
-		assert(props.key and props.actions.click and h.tall(props.min), "a button must be 44px tall")
+		assert(props.key and props.actions.click and (h.tall(props.min) or (props.variant == "default" and props.min.h == "2.1lines")), "a filled button is 38px tall, anything else 44px")
 		assert(label ~= "" or (props.icon and props.title and props.aria and tonumber((tostring(props.min.w):gsub("ch$", ""))) >= 5.7), "icon only: 44px wide, a tooltip and a spoken name")
 		return { kind = "button", p = props, label = label }
 	end,
@@ -331,7 +331,7 @@ for _, key in { "a1", "a3", "a4", "a5" } do
 	assert(row and row.kind == "row" and #row.kids == 2 and not row.p.actions, key)
 	local open, more = row.kids[1], row.kids[2]
 	assert(open.p.actions.click == "open=" .. key:sub(2) and h.tall(open.p.min) and open.p.grow == 1, key)
-	assert(more.kind == "button" and more.p.variant == "default" and more.p.actions.click == "more=" .. key:sub(2) and more.p.shrink == 0, key)
+	assert(more.kind == "button" and more.p.variant == "quiet" and h.tall(more.p.min) and more.p.actions.click == "more=" .. key:sub(2) and more.p.shrink == 0, key)
 	assert(not find_key(open, "more") and not find_key(open, "reply"), "buttons must not sit inside what opens the chat")
 	assert(find_key(open, "title").p.wrap == "none" and find_key(open, "txt").p.wrap == "none" and find_key(open, "age").p.shrink == 0, "a long title is cut; nothing beside it leaves the row")
 	assert(#find_key(open, "text").kids == 2, "two lines at most")
@@ -361,10 +361,14 @@ assert(rows[1].p.key == "header" and find_key(byKey.header, "title").kids == "1 
 assert(not byKey["stale-note"] and not byKey["active-note"] and not byKey["feedback-note"])
 local tools = find_key(byKey.header, "tools").kids
 assert(#tools == 2 and tools[1].p.actions.click == "refresh=all" and tools[1].p.title == "Refresh" and tools[2].p.actions.click == "more=app")
--- No card boxes or primary gradient buttons; every main button uses Tern's bordered default style, and rows/sections use rule dividers.
+-- No card boxes. Only a button that does something to a chat is filled; tools have no box but keep a thumb's height.
 local function plain_look(n)
 	if type(n) ~= "table" then return end
-	assert(n.kind ~= "card" and (n.kind ~= "button" or n.p.variant == "default"))
+	assert(n.kind ~= "card")
+	if n.kind == "button" then
+		local does = string.find(n.p.actions.click, "^arm") ~= nil
+		assert(n.p.variant == (if does then "default" else "quiet") and (does or h.tall(n.p.min)), n.p.key)
+	end
 	if type(n.kids) == "table" then for _, k in n.kids do plain_look(k) end end
 end
 plain_look(h.host.view(state).main)

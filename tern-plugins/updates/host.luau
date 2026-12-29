@@ -101,8 +101,7 @@ end
 -- lines and cells, dividers are Tern's own rules. The same look as the Sessions page (../sessions).
 
 local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb
-local TAP = { w = "6.2ch", h = TAP_H.h }
-local ACT = { w = "14ch", h = TAP_H.h } -- one width, so the buttons share a rail
+local SLIM = { h = "2.1lines" } -- the filled buttons
 
 local function text(key: string, spans: any, props: any?): any
 	local n = ui.text(spans)
@@ -143,10 +142,10 @@ local function app_row(app: any): any
 	local have, latest, note = app.have or "", app.latest or "", app.note or ""
 	local button: any = nil
 	if app.behind and (app.link or "") ~= "" then
-		button = ui.button("Download", { key = "get", icon = "download", variant = "default", min = ACT, shrink = 0,
+		button = ui.button("Download", { key = "get", icon = "download", variant = "default", min = SLIM, shrink = 0,
 			title = "Download on this phone", actions = { click = "get" } })
 	elseif app.can_update and app.behind ~= false then
-		button = ui.button("Update", { key = "up", variant = "default", min = ACT, shrink = 0, disabled = applying(),
+		button = ui.button("Update", { key = "up", variant = if app.behind then "default" else "quiet", min = if app.behind then SLIM else TAP_H, shrink = 0, disabled = applying(),
 			title = if app.behind then nil else "Check and update", actions = { click = "up:" .. app.id } })
 	end
 
@@ -206,7 +205,7 @@ local function view(): any
 				text("title", ui.span(title, "title strong")),
 				sub("status", ui.span(status, if applying() and not checking then "accent" else "muted")),
 			}),
-			ui.button("Check now", { key = "check", icon = "repeat", variant = "default", min = ACT, shrink = 0, busy = checking, actions = { click = "check" } }),
+			ui.button("Check now", { key = "check", icon = "repeat", variant = "quiet", min = TAP_H, shrink = 0, busy = checking, actions = { click = "check" } }),
 		}),
 	}
 	if failed then
@@ -226,10 +225,8 @@ local function view(): any
 	table.insert(kids, ledger_row("automatic", {
 		text("name", ui.span("Automatic updates", "strong"), { role = "ledger-title" }),
 		sub("note", ui.span("Claude Code any time, Codex and Antigravity while idle", "muted")),
-	}, ui.button(if auto() then "On" else "Off", {
-		key = "auto", variant = "default", on = auto(), min = ACT, shrink = 0,
-		title = "Claude Code can update while it runs. Codex and Antigravity wait until they are idle", actions = { click = "auto" },
-	})))
+	}, ui.node("tabs", { key = "auto", variant = "segmented", items = { { id = "off", label = "Off" }, { id = "on", label = "On" } }, shrink = 0,
+		active = if auto() then "on" else "off", title = "Claude Code can update while it runs. Codex and Antigravity wait until they are idle" })))
 
 	local said = get("said", "string")
 	if said then
@@ -259,14 +256,16 @@ tern.block.define("page", {
 	end,
 	view = view,
 	event = function(_s, ev, cx)
-		if ev.ev ~= "action" then
+		if ev.ev == "select" and (ev.item == "on" or ev.item == "off") then
+			set("auto", ev.item == "on")
+			render()
+			return
+		elseif ev.ev ~= "action" then
 			return
 		end
 		local act = tostring(ev.act)
 		if act == "check" then
 			check()
-		elseif act == "auto" then
-			set("auto", not auto())
 		elseif act == "get" then
 			for _, app in get("apps", "table") or {} do
 				if app.id == "phone" and string.match(app.link or "", "^https://") then

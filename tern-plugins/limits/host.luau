@@ -770,9 +770,9 @@ local function usage_view()
 	local kids: { any } = {
 		ui.node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", min = TAP_H }, {
 			text("title", ui.span("Quota left", "title strong"), { grow = 1, basis = 0, wrap = "none" }),
-			ui.button("History", { key = "history", icon = "chart", variant = "default", min = TAP_H, shrink = 0,
+			ui.button("History", { key = "history", icon = "chart", variant = "quiet", min = TAP_H, shrink = 0,
 				title = "Open Usage History", actions = { click = "history" } }),
-			ui.button("", { key = "refresh", icon = "repeat", variant = "default", min = TAP, shrink = 0, busy = busy,
+			ui.button("", { key = "refresh", icon = "repeat", variant = "quiet", min = TAP, shrink = 0, busy = busy,
 				title = if busy then "Refreshing…" else "Refresh", aria = "Refresh", actions = { click = "refresh=all" } }),
 		}),
 	}
@@ -851,8 +851,12 @@ tern.block.define("usage", {
 		return true
 	end,
 	event = function(state, ev, cx)
-		if ev.ev ~= "action" or not alive(state) then return end
-		if ev.act == "refresh" then
+		if not alive(state) then return end
+		if ev.ev == "select" then -- a switch on another plugin's card: its key is the action
+			send_extra(string.match(tostring(ev.id), "([^.]+)$") or "", tostring(ev.item or ""))
+		elseif ev.ev ~= "action" then
+			return
+		elseif ev.act == "refresh" then
 			refresh_all()
 		elseif ev.act == "history" then
 			local ok = pcall(tern.fs.write, tern.plugin.data .. "/../history/open", tostring(os.time()))

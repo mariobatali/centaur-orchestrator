@@ -148,8 +148,7 @@ end
 -- lines and cells, dividers are Tern's own rules. The same look as the Sessions page (../sessions).
 
 local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb
-local TAP = { w = "7ch", h = TAP_H.h }
-local ACT = { w = "14ch", h = TAP_H.h } -- Save and Re-request, so both share a rail
+local SLIM = { h = "2.1lines" } -- Save, the one filled button in a row
 local PICTURES = { "png", "jpg", "jpeg", "webp", "gif" }
 
 local function text(key: string, spans: any, props: any?): any
@@ -164,7 +163,7 @@ local function row_divider(key: string): any
 	return ui.node("rule", { key = key, role = "ledger-div", max = { h = "0.55lines" } })
 end
 
--- What the file is, then its two buttons on the right edge.
+-- What the file is, then a quiet View and what to do with it on the right edge.
 local function file_row(f: any, about: { any }, act: any): any
 	local size = if type(f.size) == "number" then string.format("%.1f MB · ", f.size / 1e6) else ""
 	table.insert(about, 1, ui.span(size, "muted"))
@@ -174,7 +173,7 @@ local function file_row(f: any, about: { any }, act: any): any
 			text("name", ui.span((string.gsub(name_of(f.path), "_", "_\u{200B}")), "strong"), { role = "ledger-title" }),
 			text("about", about, { role = "ledger-sub" }),
 		}),
-		ui.button("View", { key = "view", variant = "default", min = TAP, shrink = 0, actions = { click = "view:" .. f.token } }),
+		ui.button("View", { key = "view", variant = "quiet", min = TAP_H, shrink = 0, actions = { click = "view:" .. f.token } }),
 		act,
 	})
 end
@@ -182,7 +181,7 @@ end
 local function active_row(f: any): any
 	local soon = f.ends - os.time() <= 10 * 60
 	local kids = { file_row(f, { ui.span(time_left(f.ends), if soon then "warning strong" else "muted") },
-		ui.button("Save", { key = "save", icon = "download", variant = "default", min = ACT, shrink = 0, actions = { click = "save:" .. f.token } })) }
+		ui.button("Save", { key = "save", icon = "download", variant = "default", min = SLIM, shrink = 0, actions = { click = "save:" .. f.token } })) }
 	local kind = string.lower(string.match(f.path, "%.(%w+)$") or "")
 	if table.find(PICTURES, kind) then
 		table.insert(kids, ui.node("spacer", { key = "above", size = "xs" }))
@@ -195,7 +194,7 @@ end
 local function expired_row(f: any): any
 	local busy = reopening[f.token] == true
 	return ui.node("col", { key = "exp:" .. f.token }, { file_row(f, { ui.span("expired", "muted") },
-		ui.button("Re-request", { key = "reopen", variant = "default", min = ACT, shrink = 0, busy = busy, disabled = busy,
+		ui.button("Re-request", { key = "reopen", variant = "quiet", min = TAP_H, shrink = 0, busy = busy, disabled = busy,
 			title = "Re-request (1 h)", actions = { click = "reopen:" .. f.token } })) })
 end
 

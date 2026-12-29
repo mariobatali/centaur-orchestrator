@@ -14,7 +14,7 @@ local PROVIDERS = {
 	{ id = "omp", name = "OMP", short = "OMP", icon = "app-omp" },
 }
 local STACK = { "codex", "claude", "antigravity", "omp" } -- bottom to top; history.css colours them in this order
-local RANGES = { { "24h", "24h" }, { "7d", "7d" }, { "14d", "14d" }, { "30d", "30d" }, { "90d", "90d" }, { "1y", "1y" }, { "all", "All time" }, { "custom", "Custom" } }
+local RANGES = { { "24h", "24h" }, { "7d", "7d" }, { "14d", "14d" }, { "30d", "30d" }, { "90d", "90d" }, { "1y", "1y" }, { "all", "All" }, { "custom", "Custom" } }
 local MONTHS = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" }
 local TOP = 10
 local NARROW = 80 -- columns; a phone has about 43
@@ -193,8 +193,9 @@ end
 -- The phone app ignores history.css, so everything that holds the page together is a prop here: sizes come in
 -- lines and cells, dividers are Tern's own rules. The same look as the Sessions page (../sessions).
 
-local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb
+local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb; tools without a box keep it
 local TAP = { w = "6.2ch", h = TAP_H.h }
+local SLIM = { h = "2.1lines" } -- filters and steppers
 
 local function text(key: string, spans: any, props: any?): any
 	local n = ui.text(spans)
@@ -231,17 +232,21 @@ local function problem(key: string, title: string, why: string): any
 	})
 end
 
--- One choice out of a few: a row of buttons with the current one lit. `even` makes them one width, so
--- rows of them share the same rails.
-local function choices(key: string, act: string, items: { any }, active: string?, even: boolean, props: any?): any
+-- What the page is about: slices as wide as their words, and only the current one is lit.
+local function slices(s: any, key: string, items: { any }, active: string): any
 	local kids = {}
 	for _, it in items do
-		table.insert(kids, ui.button(it[2], { key = it[1], variant = "default", on = it[1] == active, disabled = it[3] == true,
-			min = TAP, grow = 1, basis = if even then 0 else nil, actions = { click = act .. "=" .. it[1] } }))
+		table.insert(kids, ui.button(it[2], { key = it[1], variant = "quiet", on = it[1] == active, min = SLIM,
+			grow = if s.narrow then 1 else nil, actions = { click = key .. "=" .. it[1] } }))
 	end
-	local p: any = { key = key, role = "ledger-choices", gap = "sm" }
-	for k, v in props or {} do p[k] = v end
-	return node("row", p, kids)
+	return node("row", { key = key, role = "ledger-choices", gap = "none" }, kids)
+end
+
+-- How it is shown: a small joined switch. Its taps come as `select` events, with this key at the end of the id.
+local function switch(key: string, items: { any }, active: string): any
+	local tabs = {}
+	for _, it in items do table.insert(tabs, { id = it[1], label = it[2] }) end
+	return node("tabs", { key = key, variant = "segmented", items = tabs, active = active, shrink = 0 })
 end
 
 -- Name and detail on the left, amounts on the right edge. A wide page spreads them over one line of columns.
@@ -434,12 +439,11 @@ end
 
 -- What the chart shows. One app alone would always be 100%, so that choice shows for all apps only.
 local function chart_choices(s: any): { any }
-	return {
-		choices("metric", "metric", { { "usd", "Cost" }, { "tokens", "Tokens" } }, s.metric, true, { grow = 1, basis = 0 }),
-		if s.who == "all"
-			then choices("shape", "shape", { { "amount", "Amount" }, { "share", "Share %" } }, s.shape, true, { grow = 1, basis = 0 })
-			else node("row", { key = "shape", grow = 1, basis = 0 }),
-	}
+	local out = { switch("metric", { { "usd", "Cost" }, { "tokens", "Tokens" } }, s.metric) }
+	if s.who == "all" then
+		table.insert(out, switch("shape", { { "amount", "Amount" }, { "share", "Share %" } }, s.shape))
+	end
+	return out
 end
 
 -- The sections, then the page's headline and the line under it.
@@ -488,11 +492,11 @@ local function content(s: any, r: any, stamp: any?): ({ any }, string?, string?)
 	local period = heading("period", r.from .. " – " .. r.to, count(t.sessions, "session"))
 	if s.narrow then
 		table.insert(out, period)
-		table.insert(out, node("row", { key = "shown", gap = "sm" }, shown))
+		table.insert(out, node("row", { key = "shown", gap = "sm", justify = "between" }, shown))
 	else
 		period.p.grow, period.p.basis = 1, 0
 		table.insert(out, node("row", { key = "period-row", gap = "md", align = "center" }, {
-			period, node("row", { key = "shown", gap = "sm", basis = 0.5, shrink = 0 }, shown),
+			period, node("row", { key = "shown", gap = "sm", shrink = 0 }, shown),
 		}))
 	end
 	-- The top line of the chart is its tallest bar, so the peak is written there.
@@ -563,8 +567,8 @@ local function content(s: any, r: any, stamp: any?): ({ any }, string?, string?)
 	end
 	if #models > TOP then
 		table.insert(out, row_divider("full-div"))
-		table.insert(out, ui.button(if s.full then "Show top " .. TOP else "Show all " .. #models, { key = "full", variant = "default",
-			icon = if s.full then "chev-up" else "chev", min = { w = "16ch", h = TAP_H.h }, actions = { click = "full" } }))
+		table.insert(out, ui.button(if s.full then "Show top " .. TOP else "Show all " .. #models, { key = "full", variant = "quiet",
+			icon = if s.full then "chev-up" else "chev", min = TAP_H, actions = { click = "full" } }))
 	end
 	return out, if metric == "usd" then usd(t.usd) else short(t.tokens) .. " tokens",
 		if metric == "usd" then "API estimate, not your bill" else count(t.calls, "model call")
@@ -580,33 +584,28 @@ local function custom_bar(s: any): any
 	local summary = count(span, "day") .. (if custom_busy then " · Loading…" else "")
 	local at_from_max = s.custom_from == s.custom_to
 	local at_to_max = s.custom_to == today
-	-- The same four steps under both dates, so the columns match; Today sits on the row of the date it sets.
+	-- The same four joined steps after both dates, so the columns match; Today sits by the date it sets.
 	local function steps(which: string, label: string, iso: string, back_off: boolean, on_off: boolean, last: any?): any
-		local name = text("label", { ui.span(label .. " ", "muted"), ui.span(fmt_iso(iso, show_year), "strong") }, { grow = 1, basis = 0 })
+		local name = text("label", { ui.span(label .. " ", "muted"), ui.span(fmt_iso(iso, show_year), "strong") }, { shrink = 0, wrap = "none" })
 		local buttons = {}
 		for _, b in { { "m7", "−7d", back_off }, { "m1", "−1d", back_off }, { "p1", "+1d", on_off }, { "p7", "+7d", on_off } } :: { any } do
-			table.insert(buttons, ui.button(b[2], { key = b[1], variant = "default", disabled = b[3], min = TAP, grow = 1, basis = 0,
+			table.insert(buttons, ui.button(b[2], { key = b[1], variant = "default", disabled = b[3], min = SLIM,
 				actions = { click = "custom_" .. which .. "_" .. b[1] } }))
 		end
 		local head = { name }
 		if last then table.insert(head, last) end
-		if s.narrow then
-			return node("col", { key = "custom-" .. which, gap = "sm" }, {
-				node("row", { key = "head", gap = "sm", align = "center", min = if last then TAP_H else nil }, head),
-				node("row", { key = "steps", gap = "sm" }, buttons),
-			})
-		end
 		return node("row", { key = "custom-" .. which, gap = "sm", align = "center" }, {
-			node("row", { key = "head", gap = "sm", align = "center", grow = 1, basis = 0 }, head),
-			node("row", { key = "steps", gap = "sm", basis = 0.5, shrink = 0 }, buttons),
+			node("row", { key = "head", gap = "sm", align = "center", grow = if s.narrow then 1 else nil, basis = if s.narrow then 0 else nil,
+				min = if s.narrow then nil else { w = "26ch" } }, head),
+			node("row", { key = "steps", gap = "none", shrink = 0 }, buttons),
 		})
 	end
 	return node("col", { key = "custom", gap = "sm" }, {
 		row_divider("custom-div"),
 		text("summary", ui.span(summary, "muted")),
 		steps("from", "From", s.custom_from, false, at_from_max),
-		steps("to", "To", s.custom_to, at_from_max, at_to_max, ui.button("Today", { key = "custom_to_today", variant = "default",
-			disabled = at_to_max, min = { w = "9ch", h = TAP_H.h }, shrink = 0, actions = { click = "custom_to_today" } })),
+		steps("to", "To", s.custom_to, at_from_max, at_to_max, ui.button("Today", { key = "custom_to_today", variant = "quiet",
+			disabled = at_to_max, min = SLIM, shrink = 0, actions = { click = "custom_to_today" } })),
 	})
 end
 
@@ -669,31 +668,25 @@ local function view(s: any): any
 	local kids: { any } = {
 		node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", min = TAP_H }, {
 			node("col", { key = "head", grow = 1, basis = 0 }, head),
-			ui.button("Limits", { key = "limits", icon = "gauge", variant = "default", min = TAP_H, shrink = 0,
+			ui.button("Limits", { key = "limits", icon = "gauge", variant = "quiet", min = TAP_H, shrink = 0,
 				title = "Open Usage Limits", actions = { click = "limits" } }),
-			ui.button("", { key = "refresh", icon = "repeat", variant = "default", min = TAP, shrink = 0, busy = busy,
+			ui.button("", { key = "refresh", icon = "repeat", variant = "quiet", min = TAP, shrink = 0, busy = busy,
 				title = if busy then "Reading new calls…" else "Refresh", aria = "Refresh", actions = { click = "refresh" } }),
 		}),
 	}
-	local apps: { any } = { { "all", "All apps" } }
+	local apps: { any } = { { "all", "All" } }
 	for _, p in PROVIDERS do
 		table.insert(apps, { p.id, p.short })
 	end
-	local filters = {}
-	if s.narrow then -- two rows of four, on the same rails as the chart's four buttons
-		table.insert(filters, choices("ranges", "range", { RANGES[1], RANGES[2], RANGES[3], RANGES[4] }, s.range, true))
-		table.insert(filters, choices("ranges2", "range", { RANGES[5], RANGES[6], RANGES[7], RANGES[8] }, s.range, true))
-	else
-		table.insert(filters, choices("ranges", "range", RANGES, s.range, true))
-	end
-	table.insert(filters, choices("who", "who", apps, s.who, not s.narrow))
-	if not total then -- no chart to put them on
-		table.insert(filters, node("row", { key = "shown", gap = "sm" }, chart_choices(s)))
-	end
+	local filters = { slices(s, "range", RANGES, s.range), slices(s, "who", apps, s.who) }
 	table.insert(kids, space("head-gap"))
-	table.insert(kids, node("col", { key = "filters", role = "ledger-filters", gap = "sm" }, filters))
+	table.insert(kids, node(if s.narrow then "col" else "row", { key = "filters", role = "ledger-filters", gap = "xs", justify = if s.narrow then nil else "between" }, filters))
 	if s.range == "custom" then
 		table.insert(kids, custom_bar(s))
+	end
+	if not total then -- no chart to put them on
+		table.insert(kids, space("shown-gap"))
+		table.insert(kids, node("row", { key = "shown", gap = "sm", justify = if s.narrow then "between" else nil }, chart_choices(s)))
 	end
 	for _, n in body do
 		table.insert(kids, n)
@@ -767,15 +760,21 @@ tern.block.define("usage", {
 		return true
 	end,
 	event = function(s, ev, cx)
-		if ev.ev ~= "action" then
+		local v = tostring(ev.value or "")
+		if ev.ev == "select" then -- the chart's two switches
+			if ev.item == "usd" or ev.item == "tokens" then
+				s.metric = ev.item
+			elseif ev.item == "amount" or ev.item == "share" then
+				s.shape = ev.item
+			else
+				return
+			end
+			s.full = false
+			persist(s)
+		elseif ev.ev ~= "action" then
 			return
-		elseif ev.act == "metric" or ev.act == "shape" or ev.act == "who" or ev.act == "range" then
-			local v = tostring(ev.value or "")
-			if ev.act == "metric" and (v == "usd" or v == "tokens") then
-				s.metric = v
-			elseif ev.act == "shape" and (v == "amount" or v == "share") then
-				s.shape = v
-			elseif ev.act == "who" and (v == "all" or by_id[v]) then
+		elseif ev.act == "who" or ev.act == "range" then
+			if ev.act == "who" and (v == "all" or by_id[v]) then
 				s.who = v
 			elseif ev.act == "range" and valid_range[v] then
 				s.range = v

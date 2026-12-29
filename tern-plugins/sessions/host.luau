@@ -781,7 +781,8 @@ local PROVIDER_ICON = {
 
 -- Generous ergonomic thumb targets (~49.5px tall, ~48.5px wide icon squares). Lines and cells, because Tern takes no pixels.
 local TAP_H = { h = "2.75lines" }
-local TAP = { w = "6.2ch", h = TAP_H.h }
+local TAP = { w = "6.2ch", h = TAP_H.h } -- tools without a box keep this touch area
+local SLIM = { h = "2.1lines" } -- filled buttons
 local FULL = { w = 1 } -- Tern shrinks a clickable row to its content; this keeps the whole line tappable
 local DONE_SHOWN = 3
 
@@ -956,7 +957,7 @@ local function chat_row(a, state)
 			with(ui.text(ui.span(age_txt, "muted mono")), { key = "age", role = "ledger-age", shrink = 0, wrap = "none" }),
 		}),
 		ui.button("", {
-			key = "more", role = "ledger-more", icon = "more", variant = "default", min = TAP, shrink = 0,
+			key = "more", role = "ledger-more", icon = "more", variant = "quiet", min = TAP, shrink = 0,
 			title = "More for this chat", aria = "More for " .. a.name,
 			actions = { click = "more=" .. p },
 		}),
@@ -997,7 +998,7 @@ local function out_heading(g, i, state)
 	if #tokens > 0 and not busy then
 		local all = if #tokens == 1 then (if #g.list > 1 then "Resume 1" else "Resume") elseif #tokens == 2 and #g.list == 2 then "Resume both" elseif #tokens == #g.list then "Resume all" else "Resume " .. #tokens
 		action = ui.button(all .. (if g.reset then " then" else " when back"), {
-			key = "arm", role = "ledger-act", icon = "clock", variant = "default", min = TAP_H, shrink = 0,
+			key = "arm", role = "ledger-act", icon = "clock", variant = "default", min = SLIM, shrink = 0,
 			title = "Send “continue” once the quota is back",
 			actions = { click = if #tokens == 1 then "arm=" .. tokens[1] else "arm_all=" .. table.concat(tokens, " ") },
 		})
@@ -1264,11 +1265,11 @@ local function view(state)
 			with(ui.text(headline), { key = "title", grow = 1, wrap = "none" }),
 			ui.node("row", { key = "tools", gap = "sm", align = "center", shrink = 0 }, {
 				ui.button("", {
-					key = "ref", icon = "repeat", variant = "default", min = TAP, busy = refreshing, disabled = refreshing,
+					key = "ref", icon = "repeat", variant = "quiet", min = TAP, busy = refreshing, disabled = refreshing,
 					title = if refreshing then BUSY.refresh else "Refresh", aria = if refreshing then BUSY.refresh else "Refresh",
 					actions = { click = "refresh=all" },
 				}),
-				ui.button("", { key = "more", icon = "more", variant = "default", min = TAP, title = "More", aria = "More for all chats", actions = { click = "more=app" } }),
+				ui.button("", { key = "more", icon = "more", variant = "quiet", min = TAP, title = "More", aria = "More for all chats", actions = { click = "more=app" } }),
 			}),
 		}),
 	}
@@ -1313,7 +1314,7 @@ local function view(state)
 			table.insert(list, ui.node("row", { key = "fold-row", role = "ledger-action-bar", align = "center" }, {
 				ui.button(if state.all_done then "Show fewer" else (#s.done - shown) .. " more done", {
 					key = "fold", role = "ledger-fold", icon = if state.all_done then "chev-up" else "chev",
-					variant = "default", min = { w = "16ch", h = TAP_H.h },
+					variant = "quiet", min = TAP_H,
 					actions = { click = "done=toggle" },
 				}),
 			}))

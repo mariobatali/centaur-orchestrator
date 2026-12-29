@@ -143,54 +143,100 @@ local function drain_queue()
 	end)
 end
 
+-- Page parts -----------------------------------------------------------------
+-- The phone app ignores downloads.css, so everything that holds the page together is a prop here: sizes come in
+-- lines and cells, dividers are Tern's own rules. The same look as the Sessions page (../sessions).
+
+local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb
+local TAP = { w = "7ch", h = TAP_H.h }
+local ACT = { w = "14ch", h = TAP_H.h } -- Save and Re-request, so both share a rail
+local PICTURES = { "png", "jpg", "jpeg", "webp", "gif" }
+
+local function text(key: string, spans: any, props: any?): any
+	local n = ui.text(spans)
+	n.p = n.p or {}
+	n.p.key = key
+	for k, v in props or {} do n.p[k] = v end
+	return n
+end
+
+local function row_divider(key: string): any
+	return ui.node("rule", { key = key, role = "ledger-div", max = { h = "0.55lines" } })
+end
+
+-- What the file is, then its two buttons on the right edge.
+local function file_row(f: any, about: { any }, act: any): any
+	local size = if type(f.size) == "number" then string.format("%.1f MB · ", f.size / 1e6) else ""
+	table.insert(about, 1, ui.span(size, "muted"))
+	return ui.node("row", { key = "row", role = "ledger-row", gap = "md", align = "center", min = { h = "2.75lines" } }, {
+		ui.node("col", { key = "what", grow = 1, basis = 0 }, {
+			-- A zero-width space lets a long name break after an underscore instead of inside a word.
+			text("name", ui.span((string.gsub(name_of(f.path), "_", "_\u{200B}")), "strong"), { role = "ledger-title" }),
+			text("about", about, { role = "ledger-sub" }),
+		}),
+		ui.button("View", { key = "view", variant = "default", min = TAP, shrink = 0, actions = { click = "view:" .. f.token } }),
+		act,
+	})
+end
+
 local function active_row(f: any): any
-	local kids = {}
+	local soon = f.ends - os.time() <= 10 * 60
+	local kids = { file_row(f, { ui.span(time_left(f.ends), if soon then "warning strong" else "muted") },
+		ui.button("Save", { key = "save", icon = "download", variant = "default", min = ACT, shrink = 0, actions = { click = "save:" .. f.token } })) }
 	local kind = string.lower(string.match(f.path, "%.(%w+)$") or "")
-	if table.find({ "png", "jpg", "jpeg", "webp", "gif" }, kind) then
-		table.insert(kids, ui.node("media", { path = f.path, max = { h = "14lines" } }))
+	if table.find(PICTURES, kind) then
+		table.insert(kids, ui.node("spacer", { key = "above", size = "xs" }))
+		table.insert(kids, ui.node("media", { key = "picture", path = f.path, max = { h = "14lines" } }))
+		table.insert(kids, ui.node("spacer", { key = "gap", size = "sm" }))
 	end
-	local size = if type(f.size) == "number" then string.format("%.1f MB, ", f.size / 1e6) else ""
-	table.insert(kids, ui.text({ ui.span(name_of(f.path), "strong"), ui.span(`  {size}{time_left(f.ends)}`, "muted") }))
-	table.insert(kids, ui.node("row", { key = "bar", gap = "sm" }, {
-		ui.button("Save", { key = "save", icon = "download", variant = "primary", actions = { click = "save:" .. f.token } }),
-		ui.button("View", { key = "view", actions = { click = "view:" .. f.token } }),
-	}))
-	return ui.card(nil, kids, { key = f.token })
+	return ui.node("col", { key = f.token, gap = "xs" }, kids)
 end
 
 local function expired_row(f: any): any
-	local size = if type(f.size) == "number" then string.format("%.1f MB · ", f.size / 1e6) else ""
 	local busy = reopening[f.token] == true
-	local kids = {
-		ui.text({ ui.span(name_of(f.path), "strong"), ui.span(`  {size}expired`, "muted") }),
-		ui.node("row", { key = "bar", gap = "sm" }, {
-			ui.button("Re-request (1 h)", { key = "reopen", icon = "repeat", busy = busy, disabled = busy, actions = { click = "reopen:" .. f.token } }),
-			ui.button("View", { key = "view", actions = { click = "view:" .. f.token } }),
-		}),
-	}
-	return ui.card(nil, kids, { key = "exp:" .. f.token })
+	return ui.node("col", { key = "exp:" .. f.token }, { file_row(f, { ui.span("expired", "muted") },
+		ui.button("Re-request", { key = "reopen", variant = "default", min = ACT, shrink = 0, busy = busy, disabled = busy,
+			title = "Re-request (1 h)", actions = { click = "reopen:" .. f.token } })) })
 end
 
 local function view(): any
-	local kids = { ui.text(ui.span("Downloads", "title")) }
-	if trouble then
-		table.insert(kids, ui.card("Can't save right now", { ui.text(trouble) }, { key = "trouble", tone = "error" }))
+	-- The headline is the answer: whether anything is ready to save.
+	local title = if trouble and #files > 0 then (if #files == 1 then "1 file sent" else `{#files} files sent`)
+		elseif #files == 1 then "1 file ready" elseif #files > 1 then `{#files} files ready`
+		elseif #expired > 0 then "No active links" else "Nothing here"
+	local hint = if #files > 0 then nil elseif #expired > 0 then "Tap Re-request to open one for 1 hour." else "Ask any agent to send you a file."
+	local head = { text("title", ui.span(title, "title strong")) }
+	if hint then
+		table.insert(head, text("hint", ui.span(hint, "muted"), { role = "ledger-sub" }))
 	end
-	for _, f in files do
+	local kids: { any } = {
+		ui.node("row", { key = "header", role = "ledger-top", align = "center", min = { h = "2.4lines" } }, {
+			ui.node("col", { key = "head", grow = 1, basis = 0 }, head),
+		}),
+	}
+	if trouble then
+		table.insert(kids, ui.node("row", { key = "trouble", gap = "sm", align = "start" }, {
+			ui.node("icon", { key = "ic", name = "warn", tone = "error" }),
+			text("why", { ui.span("Can't save right now  ", "strong error"), ui.span(trouble, "") }, { grow = 1, basis = 0 }),
+		}))
+		table.insert(kids, ui.node("spacer", { key = "trouble-gap", size = "xs" }))
+	end
+	for i, f in files do
+		if i > 1 then table.insert(kids, row_divider("div-" .. f.token)) end
 		table.insert(kids, active_row(f))
 	end
-	if #files == 0 and #expired == 0 then
-		table.insert(kids, ui.text(ui.span("Nothing here. Ask any agent to send you a file.", "muted")))
-	elseif #files == 0 then
-		table.insert(kids, ui.text(ui.span("No active links right now. Tap Re-request below to open one for 1 hour.", "muted")))
-	end
 	if #expired > 0 then
-		table.insert(kids, ui.text(ui.span("Expired", "muted")))
-		for _, f in expired do
+		table.insert(kids, ui.node("rule", { key = "expired-sec", role = "ledger-sec-div", max = { h = "1.1lines" } }))
+		table.insert(kids, ui.node("row", { key = "expired", role = "ledger-head", align = "center", min = { h = "2.1lines" } }, {
+			text("label", if #files > 0 then { ui.span("Expired", "title strong"), ui.span("  Re-request opens one for 1 hour", "muted") } else ui.span("Expired", "title strong"), { grow = 1, basis = 0 }),
+		}))
+		for i, f in expired do
+			if i > 1 then table.insert(kids, row_divider("div-" .. f.token)) end
 			table.insert(kids, expired_row(f))
 		end
 	end
-	return { main = ui.col(kids) }
+	-- One child, because Tern spaces the page root's own children far apart.
+	return { main = ui.col({ ui.node("col", { key = "ledger", role = "ledger", gap = "xs" }, kids) }) }
 end
 
 tern.block.define("page", {

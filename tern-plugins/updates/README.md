@@ -7,10 +7,13 @@ A page for Tern that shows which agent apps are behind and keeps them current. I
 
 | App | What happens |
 |---|---|
-| Claude Code, Codex, Antigravity | Updated here with their own `update` command, every three hours or when you press the button. Codex and Antigravity only while none is running. **Automatic: off** stops it. |
-| Tern on a phone | **Download on this phone** opens the newest Android build (arm64) in the phone's browser. Open the file to install it over the old app. |
+| Claude Code, Codex, Antigravity | Updated here with their own `update` command, every three hours or when you press the button. Codex and Antigravity only while none is running. Switching **Automatic updates** to **Off** stops it. |
+| Tern on a phone | **Download**, tapped on the phone, opens the newest Android build (arm64) in its browser. Open the file to install it over the old app. |
 | Tern on the computer, T3 Code | Shown only. They install their own update when you restart them. |
 | OMP | Shown only when Tern installed it, because Tern updates it. |
+
+What is waiting comes first, then what can't be told, then what is up to date. The layout uses Tern's own elements,
+because the phone app ignores `updates.css`, which only polishes the desktop.
 
 Tern never says which version a phone runs, only whether it is older than the computer. The page
 compares the device that connected last, from Tern's own log.

@@ -12,7 +12,8 @@ uv run --offline --no-project python <this repo>\tern-plugins\downloads\send_fil
 ```
 
 The page opens by itself once something was sent. Links last an hour. The newest 15 expired files stay listed for up
-to a week, and **Re-request** opens one for another hour.
+to a week, and **Re-request** opens one for another hour. The layout uses Tern's own elements, because the phone app
+ignores `downloads.css`, which only polishes the desktop.
 
 ## Setup
 

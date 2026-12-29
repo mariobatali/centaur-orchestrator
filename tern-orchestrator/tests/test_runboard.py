@@ -6,6 +6,7 @@ import subprocess
 import sys
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 
 import pytest
@@ -53,6 +54,59 @@ def test_paging_goes_through_everything_and_does_not_move_the_cursor(board):
     assert all(f"n{i}!" in pages for i in range(40))
     fresh = board.read(B)
     assert "n39!" in fresh and "n0!" not in fresh and "24 more left out: op=read, since=0" in fresh
+
+
+def test_a_burst_can_be_paged_from_what_the_read_says(board):
+    for i in range(3):
+        board.post(A, 1, "fact", f"old{i}!")
+    board.read(B)
+    for i in range(25):
+        board.post(A, 1, "fact", f"n{i}!")
+    fresh = board.read(B)
+    left = [i for i in range(25) if f" n{i}!" not in fresh]
+    assert len(left) == 9 and "9 more left out: op=read, since=3" in fresh
+    page = board.read(B, since=3)
+    rest = board.read(B, since=int(page.rsplit("since=", 1)[1]))
+    assert all(f" n{i}!" in page + rest for i in range(25)) and "old" not in page + rest
+    assert "Nothing new." in board.read(B)
+
+
+def test_a_closed_torn_line_keeps_every_number(board):
+    board.post(A, 1, "fact", "one")
+    with board.log.open("ab") as file:
+        file.write(b'{"id": "x", "by": "codex-bb')
+    assert [e.seq for e in board.entries()] == [1]
+    assert board.post(C, 1, "fact", "two").seq == 3  # the torn one keeps the 2 it would have had
+    before = [(e.seq, e.text) for e in board.entries()]
+    board.post(C, 1, "fact", "three")
+    assert before == [(1, "one"), (3, "two")] == [(e.seq, e.text) for e in board.entries()][:2]
+
+
+def test_one_that_moves_off_the_board_says_so_and_keeps_its_claims(board):
+    board.claim(A, 1, "src/a.py")
+    for i in range(runboard.MAX_PER_AUTHOR):
+        with suppress(DelegateError):
+            board.post(A, 1, "fact", f"n{i}")
+    board.leave(A, 1)  # said even when its own lines are used up
+    assert runboard.LEFT in board.read(B)
+    with pytest.raises(DelegateError, match="claude-aaaaaa has"):
+        board.claim(B, 1, "src/a.py")  # it is still working on that
+    assert runboard.LEFT not in [e.text for e in board.notes(A, 1)]  # no news to whoever starts later
+    board.gone.add((A, 1))
+    assert board.claim(B, 1, "src/a.py")
+
+
+def test_an_idle_board_stays_while_someone_is_at_work(quick, repo):
+    one, run = share(repo)
+    folder = jobs.state_home() / "boards" / run
+    old = time.time() - 3 * runboard.KEEP_S
+    for path in (folder / "log.ndjson", folder):
+        os.utime(path, (old, old))
+    runboard.prune(folder.parent, jobs.live_runs)
+    assert (folder / "log.ndjson").is_file()
+    quick(one)
+    runboard.prune(folder.parent, jobs.live_runs)
+    assert not folder.exists()
 
 
 def test_dead_ends_and_the_lead_survive_chatter_and_questions_are_few(board):

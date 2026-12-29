@@ -81,7 +81,7 @@ tool, op=read]`: counts only, once per arrival, and ordinary facts wait until th
 | `claude` | `--mcp-config` and a `PostToolUse` hook in `--settings` |
 | `codex` | `-c mcp_servers…` and a `PostToolUse` hook whose hash we vouch for, so a repo's own hooks stay untrusted |
 | `agy` | a small plugin in a folder given with `--add-dir`, with a `PreInvocation` hook |
-| `omp` | no board: its delegates run without MCP and extensions, and keep the notes |
+| `omp` | no board: its delegates run without MCP and extensions, and keep the notes. One that is moved here when its quota runs out keeps its claims, and the board tells the others |
 
 A judge or isolated explorer (`notes="blind"`) is started without the tool, the hook or any word that a board exists.
 `tern-orch agents`, which feeds `centaur status` for you and your leads in any app, hides all notes from the commands a

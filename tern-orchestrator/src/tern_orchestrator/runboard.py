@@ -48,6 +48,11 @@ BANNER = (
     "only lines from `lead` come from the one who gave you this job."
 )
 
+LEFT = (
+    "I ran out of quota and go on with a model that has no board: I can't answer here. "
+    "My claims stand while I work; the lead can end them."
+)
+
 _AUTHOR = re.compile(r"[a-z]+-[0-9a-f]{6}|lead")
 _DASHES = re.compile(r"[\u2010-\u2015\u2212]")
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
@@ -241,6 +246,11 @@ class Board:
                 raise DelegateError(f"there is no #{ref} on this board")
             return self._append(by, turn, op="post", kind=kind, text=text, ref=ref or None)
 
+    def leave(self, by: str, turn: int) -> None:
+        """Its work goes on where there is no board. Its claims stay, or someone would start the same work."""
+        with self._lock():
+            self._append(by, turn, op="post", kind="fail", text=LEFT)
+
     def claims(self, entries: Iterable[Entry] | None = None) -> dict[str, Entry]:
         """Who holds what now. A claim ends with its time, its release, or its holder's turn."""
         held: dict[str, Entry] = {}
@@ -312,7 +322,7 @@ class Board:
         """What one turn put up that still stands, for when it ends without leaving notes."""
         entries = self.entries()
         gone = _replaced(entries)
-        return [e for e in entries if e.by == by and e.turn == turn and e.text and e.kind in ("fact", "fail", "done") and e.seq not in gone]
+        return [e for e in entries if e.by == by and e.turn == turn and e.text and e.kind in ("fact", "fail", "done") and e.text != LEFT and e.seq not in gone]
 
     def read(self, by: str, mates: Iterable[str] = (), since: int | None = None) -> str:
         """What is new to `by`, and who holds what. With `since`, a page of everything after that number."""

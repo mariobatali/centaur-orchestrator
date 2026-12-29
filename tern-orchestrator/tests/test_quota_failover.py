@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from test_server import call
 
-from tern_orchestrator import handoff_writer, handover, jobs, panel, providers, server, tern, worker
+from tern_orchestrator import DelegateError, handoff_writer, handover, jobs, panel, providers, runboard, server, tern, worker
 
 
 @pytest.fixture(autouse=True)
@@ -294,11 +294,20 @@ print(json.dumps({
     (job_dir / "job.json").write_text(json.dumps(job), encoding="utf-8")
     (turn / "prompt.md").write_text("Update tracked.txt", encoding="utf-8")
     argv, stdin = providers.build_command("codex", [sys.executable, str(script)], "Update tracked.txt", str(repo), model="gpt-6.3-astra", effort="medium")
-    (turn / "spec.json").write_text(json.dumps({"argv": argv, "exe": 2, "stdin": stdin, "session_id": None}), encoding="utf-8")
+    (turn / "spec.json").write_text(json.dumps({"argv": argv, "exe": 2, "stdin": stdin, "session_id": None, "board": "20261229-120000-abcd"}), encoding="utf-8")
+    board = jobs.open_board("20261229-120000-abcd")
+    board.claim("codex-abc123", 1, "tracked.txt")
 
+    def handoff(ctx, **kw):  # between the two models, a teammate reaches for the same file
+        with pytest.raises(DelegateError, match="codex-abc123 has"):
+            board.claim("claude-aaaaaa", 1, "tracked.txt")
+        return "## Goal\nFinish tracked.txt", "stencil:stencil/openai/gpt-6.3-astra"
+
+    monkeypatch.setattr(handoff_writer, "write_handoff", handoff)
     result = worker.run(turn, 1, None, None)
     assert result["status"] == "completed", result
     assert result["text"] == "Finished remaining work."
+    assert runboard.LEFT in board.read("claude-aaaaaa")  # omp has no board, so its teammates are told
     assert result["session_id"] == "omp-sess-99"
     assert "codex -> stencil" in result["rerouted"]
     assert Path(result["handoff_file"]).is_file()

@@ -19,6 +19,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -31,6 +32,7 @@ from .jobs import (
     _state_lock,
     _turns,
     board_link,
+    open_board,
     read_json,
     read_record,
     tab_label,
@@ -483,6 +485,9 @@ def run(
         note = f"{old_sub} hit quota; rerouting to {next_sub} ({next_model}) via {writer_used}"
         if screen is not None:
             screen.line(note, DIM)
+        if spec.get("board") and active_provider in providers.BOARD_PROVIDERS:
+            with suppress(DelegateError, OSError):  # the others then don't hear of it, no more
+                open_board(spec["board"]).leave(job["id"], turn_num)
         prev_parsed, prev_code = parsed, attempt.code
         suffix = f"-{failover_idx}"
         attempt = launch(

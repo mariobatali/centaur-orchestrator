@@ -79,7 +79,7 @@ function downloads() {
 	fs.writeFileSync(path.join(dir, 'links.json'), JSON.stringify(links));
 }
 
-function stage(shot) {
+function stage(shot, late = 0) {
 	const from = path.join(PLUGINS, shot.folder), to = path.join(TMP, 'plugins', shot.name), [id] = shot.block.split('.');
 	fs.cpSync(from, to, { recursive: true });
 	fs.mkdirSync(path.join(DATA, id), { recursive: true });
@@ -91,7 +91,7 @@ function stage(shot) {
 	fs.writeFileSync(toml, fs.readFileSync(toml, 'utf8').replace(/^styles = .*\r?\n/m, '').replace(/^window = .*$/m, '$&\nstyles = ["demo.css"]'));
 	fs.writeFileSync(path.join(to, 'demo.css'), '.tv-bar { display: none !important; }\n* { scrollbar-width: none !important; }\n.sf-card { max-width: 100%; }\n'); // no desktop scrollbar
 	const scenario = path.join(TMP, `${shot.name}.txt`);
-	fs.writeFileSync(scenario, [`size ${W} ${H} ${SCALE}`, 'ready', `plugins load "${slash(to)}"`, 'wait 1500', `plugins load "${slash(to)}"`, `plugins run plugin.${id}.demo`, 'wait 1500', ...(shot.wait ? [`wait ${shot.wait}`] : []),
+	fs.writeFileSync(scenario, [`size ${W} ${H} ${SCALE}`, 'ready', `plugins load "${slash(to)}"`, 'wait 1500', `plugins load "${slash(to)}"`, `plugins run plugin.${id}.demo`, 'wait 1500', `wait ${(shot.wait ?? 0) + late}`,
 		`move ${W - 2} ${H - 2}`, 'wait 300', `shot ${shot.name}`, ''].join('\n'));
 	return scenario;
 }
@@ -142,14 +142,15 @@ function main() {
 	const home = path.join(TMP, 'home'), raw = path.join(TMP, 'raw');
 	for (const d of ['local', 'roaming']) fs.mkdirSync(path.join(home, d), { recursive: true });
 	const env = { ...process.env, HOME: home, USERPROFILE: home, LOCALAPPDATA: path.join(home, 'local'), APPDATA: path.join(home, 'roaming'), XDG_CONFIG_HOME: home, XDG_DATA_HOME: home };
-	// Tern can miss the command that opens a page while the plugin is still loading, and then draws an empty tab.
+	// Tern can miss the command that opens a page while the plugin is still loading, or be slow on a busy computer,
+	// and then draws an empty tab. Each new try waits longer.
 	const blank = (s) => {
 		const layout = path.join(raw, `${s.name}-dark.layout.json`);
 		return !fs.existsSync(layout) || !JSON.parse(fs.readFileSync(layout, 'utf8')).elements.some((e) => e.visible && e.path.includes('sf-main'));
 	};
 	let left = shots;
 	for (let tries = 0; left.length && tries < 4; tries++) {
-		execFileSync('tern', ['shot', ...left.map(stage), '--out', raw, '--theme', 'dark', '--flat'], { env, cwd: TMP, timeout: 300_000, stdio: 'pipe', maxBuffer: 1 << 26 });
+		execFileSync('tern', ['shot', ...left.map((s) => stage(s, tries * 8000)), '--out', raw, '--theme', 'dark', '--flat'], { env, cwd: TMP, timeout: 300_000, stdio: 'pipe', maxBuffer: 1 << 26 });
 		left = left.filter(blank);
 		if (left.length) console.log(`blank: ${left.map((s) => s.name).join(', ')}`);
 	}

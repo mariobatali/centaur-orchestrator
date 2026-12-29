@@ -49,5 +49,6 @@ open (a pane whose program is `quota.usage`), write `plugin-data/quota/extra.jso
 - `at` is `os.time()`. Cards older than 3 minutes are hidden, so write again now and then.
 - `toast` is optional and shown once for each new `id`.
 - A button's action that this page doesn't know is written to `plugin-data/quota/extra-action` as
-  `{ "act": "...", "value": "..." }`. Read it, then remove it. **Refresh** and opening the page send `refresh`.
+  `{ "act": "...", "value": "...", "at": 1798131600 }`. Read it, then remove it, and ignore an old one. **Refresh** and opening the page send `refresh`.
 - A tap on a `tabs` switch in `nodes` is written the same way: its `key` is the `act`, the tab's `id` the `value`.
+  Give every node around it a `key` too.

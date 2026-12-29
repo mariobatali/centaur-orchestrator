@@ -634,7 +634,7 @@ end
 -- Extra cards ---------------------------------------------------------------
 -- Another plugin can add cards to this page, such as controls for a local model. It writes EXTRA_FILE:
 --   { at = os.time(), nodes = { tern.ui nodes }, toast = { id, kind, title, detail? }? }
--- and gets the action of a button or switch back in EXTRA_ACTION as { act, value }. See README.md.
+-- and gets the action of a button or switch back in EXTRA_ACTION as { act, value, at }. See README.md.
 
 local EXTRA_FILE = tern.plugin.data .. "/extra.json"
 local EXTRA_ACTION = tern.plugin.data .. "/extra-action"
@@ -645,7 +645,7 @@ local tapped = 0
 local function send_extra(act: string, value: string?)
 	-- One file holds one request, so a refresh leaves a tap from the last moment alone until it is read.
 	if act ~= "refresh" then tapped = os.time() elseif os.time() - tapped < 2 then return end
-	pcall(tern.fs.write, EXTRA_ACTION, tern.json.encode({ act = act, value = value or "" }))
+	pcall(tern.fs.write, EXTRA_ACTION, tern.json.encode({ act = act, value = value or "", at = os.time() }))
 end
 
 local function extra_nodes(): { any }
@@ -653,16 +653,17 @@ local function extra_nodes(): { any }
 	return if doc and os.time() - doc.at < EXTRA_MAX_AGE_S then doc.nodes else {}
 end
 
--- Whether one of their switches is called `key` and has this side.
-local function offers(nodes: any, key: string?, item: any): boolean
+-- Whether `id`, the keys from the page down to a node, is one of their switches and has this side.
+local function offers(nodes: any, above: string, id: string, item: any): boolean
 	for _, n in (if type(nodes) == "table" then nodes else {}) do
 		if type(n) ~= "table" then continue end
-		if n.k == "tabs" and type(n.p) == "table" and n.p.key == key then
+		local path = above .. "." .. tostring(type(n.p) == "table" and n.p.key)
+		if n.k == "tabs" and string.sub(id, -#path) == path then
 			for _, tab in (if type(n.p.items) == "table" then n.p.items else {}) do
 				if type(tab) == "table" and tab.id == item then return true end
 			end
 		end
-		if offers(n.c, key, item) then return true end
+		if offers(n.c, path, id, item) then return true end
 	end
 	return false
 end
@@ -870,8 +871,8 @@ tern.block.define("usage", {
 	event = function(state, ev, cx)
 		if not alive(state) then return end
 		if ev.ev == "select" then -- a switch on another plugin's card: its key is the action
-			local key = string.match(tostring(ev.id), "([^.]+)$")
-			if key and ev.item and offers(extra_nodes(), key, ev.item) then send_extra(key, ev.item) end
+			local id = tostring(ev.id)
+			if ev.item and offers(extra_nodes(), "", id, ev.item) then send_extra(string.match(id, "[^.]+$") or "", ev.item) end
 		elseif ev.ev ~= "action" then
 			return
 		elseif ev.act == "refresh" then

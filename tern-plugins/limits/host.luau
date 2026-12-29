@@ -634,20 +634,37 @@ end
 -- Extra cards ---------------------------------------------------------------
 -- Another plugin can add cards to this page, such as controls for a local model. It writes EXTRA_FILE:
 --   { at = os.time(), nodes = { tern.ui nodes }, toast = { id, kind, title, detail? }? }
--- and gets a button's action back in EXTRA_ACTION as { act, value }. See README.md.
+-- and gets the action of a button or switch back in EXTRA_ACTION as { act, value }. See README.md.
 
 local EXTRA_FILE = tern.plugin.data .. "/extra.json"
 local EXTRA_ACTION = tern.plugin.data .. "/extra-action"
 local EXTRA_MAX_AGE_S = 180
 local extra = { raw = "", doc = nil :: any, toast = nil :: any }
 
+local tapped = 0
 local function send_extra(act: string, value: string?)
+	-- One file holds one request, so a refresh leaves a tap from the last moment alone until it is read.
+	if act ~= "refresh" then tapped = os.time() elseif os.time() - tapped < 2 then return end
 	pcall(tern.fs.write, EXTRA_ACTION, tern.json.encode({ act = act, value = value or "" }))
 end
 
 local function extra_nodes(): { any }
 	local doc = extra.doc
 	return if doc and os.time() - doc.at < EXTRA_MAX_AGE_S then doc.nodes else {}
+end
+
+-- Whether one of their switches is called `key` and has this side.
+local function offers(nodes: any, key: string?, item: any): boolean
+	for _, n in (if type(nodes) == "table" then nodes else {}) do
+		if type(n) ~= "table" then continue end
+		if n.k == "tabs" and type(n.p) == "table" and n.p.key == key then
+			for _, tab in (if type(n.p.items) == "table" then n.p.items else {}) do
+				if type(tab) == "table" and tab.id == item then return true end
+			end
+		end
+		if offers(n.c, key, item) then return true end
+	end
+	return false
 end
 
 -- Their buttons follow this page's: big enough for a thumb unless the other plugin chose a size.
@@ -853,7 +870,8 @@ tern.block.define("usage", {
 	event = function(state, ev, cx)
 		if not alive(state) then return end
 		if ev.ev == "select" then -- a switch on another plugin's card: its key is the action
-			send_extra(string.match(tostring(ev.id), "([^.]+)$") or "", tostring(ev.item or ""))
+			local key = string.match(tostring(ev.id), "([^.]+)$")
+			if key and ev.item and offers(extra_nodes(), key, ev.item) then send_extra(key, ev.item) end
 		elseif ev.ev ~= "action" then
 			return
 		elseif ev.act == "refresh" then

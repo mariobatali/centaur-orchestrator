@@ -104,11 +104,7 @@
 	);
 }
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-more'] {
-	opacity: 0.85;
-}
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']:hover [data-role='ledger-more'],
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-more']:focus-visible {
-	opacity: 1;
+	color: var(--t1);
 }
 /* Wide enough for columns: one line per chat, what it is | what is going on | since when | menu rail. */
 @container ledger (min-width: 640px) {

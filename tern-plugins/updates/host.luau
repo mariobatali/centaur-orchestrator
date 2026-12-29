@@ -256,9 +256,12 @@ tern.block.define("page", {
 	end,
 	view = view,
 	event = function(_s, ev, cx)
-		if ev.ev == "select" and (ev.item == "on" or ev.item == "off") then
-			set("auto", ev.item == "on")
-			render()
+		if ev.ev == "select" then
+			local on = ev.item == "on"
+			if string.find(tostring(ev.id), "%.auto$") and (on or ev.item == "off") and on ~= auto() then
+				set("auto", on)
+				render()
+			end
 			return
 		elseif ev.ev ~= "action" then
 			return

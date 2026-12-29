@@ -18,7 +18,6 @@ local MAX_LINE = 160
 
 local RANK = { waiting_input = 1, limited = 2, working = 3, idle = 4, unknown = 5 }
 local LABEL = { waiting_input = "Needs you", limited = "Out of quota", working = "Working", idle = "Done", unknown = "Agent" }
-local TONE = { waiting_input = "warning", limited = "error", working = "accent", idle = "muted", unknown = "muted" }
 local ICON = { waiting_input = "bell", limited = "clock", working = "play", idle = "check", unknown = "terminal" }
 local PROVIDER_NAME = { codex = "Codex", claude = "Claude", antigravity = "Gemini", stencil = "omp pass", omp = "OMP", opencode = "OpenCode" }
 

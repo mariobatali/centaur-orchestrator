@@ -163,7 +163,7 @@ tern.ui = {
 		})
 	end,
 	button = function(label, props)
-		assert(props.key and props.actions.click and (h.tall(props.min) or (props.variant == "default" and props.min.h == "2.1lines")), "a filled button is 38px tall, anything else 44px")
+		assert(props.key and props.actions.click and (if props.variant == "default" then props.min.h == "2.1lines" else h.tall(props.min)), "a filled button is 38px tall, anything else 44px")
 		assert(label ~= "" or (props.icon and props.title and props.aria and tonumber((tostring(props.min.w):gsub("ch$", ""))) >= 5.7), "icon only: 44px wide, a tooltip and a spoken name")
 		return { kind = "button", p = props, label = label }
 	end,

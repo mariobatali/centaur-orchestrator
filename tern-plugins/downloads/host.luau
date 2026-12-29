@@ -174,7 +174,7 @@ local function file_row(f: any, about: { any }, act: any): any
 			text("about", about, { role = "ledger-sub" }),
 		}),
 		ui.button("View", { key = "view", variant = "quiet", min = TAP_H, shrink = 0, actions = { click = "view:" .. f.token } }),
-		act,
+		ui.node("row", { key = "act", justify = "end", min = { w = "12ch" }, shrink = 0 }, { act }), -- one width, so every View lines up
 	})
 end
 

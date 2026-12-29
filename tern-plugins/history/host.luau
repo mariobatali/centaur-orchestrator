@@ -584,12 +584,12 @@ local function custom_bar(s: any): any
 	local summary = count(span, "day") .. (if custom_busy then " · Loading…" else "")
 	local at_from_max = s.custom_from == s.custom_to
 	local at_to_max = s.custom_to == today
-	-- The same four joined steps after both dates, so the columns match; Today sits by the date it sets.
+	-- The same four steps after both dates, so the columns match; Today sits by the date it sets.
 	local function steps(which: string, label: string, iso: string, back_off: boolean, on_off: boolean, last: any?): any
 		local name = text("label", { ui.span(label .. " ", "muted"), ui.span(fmt_iso(iso, show_year), "strong") }, { shrink = 0, wrap = "none" })
 		local buttons = {}
 		for _, b in { { "m7", "−7d", back_off }, { "m1", "−1d", back_off }, { "p1", "+1d", on_off }, { "p7", "+7d", on_off } } :: { any } do
-			table.insert(buttons, ui.button(b[2], { key = b[1], variant = "default", disabled = b[3], min = SLIM,
+			table.insert(buttons, ui.button(b[2], { key = b[1], variant = "quiet", disabled = b[3], min = SLIM,
 				actions = { click = "custom_" .. which .. "_" .. b[1] } }))
 		end
 		local head = { name }
@@ -762,9 +762,10 @@ tern.block.define("usage", {
 	event = function(s, ev, cx)
 		local v = tostring(ev.value or "")
 		if ev.ev == "select" then -- the chart's two switches
-			if ev.item == "usd" or ev.item == "tokens" then
+			local which = string.match(tostring(ev.id), "([^.]+)$")
+			if which == "metric" and (ev.item == "usd" or ev.item == "tokens") then
 				s.metric = ev.item
-			elseif ev.item == "amount" or ev.item == "share" then
+			elseif which == "shape" and (ev.item == "amount" or ev.item == "share") then
 				s.shape = ev.item
 			else
 				return

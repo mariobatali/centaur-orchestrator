@@ -36,8 +36,9 @@ def look(folder: str, me: str) -> str:
     for seq, line in enumerate(lines, 1):
         try:
             entry = json.loads(line)
-            by, op, kind = entry["by"], entry["op"], entry.get("kind")
-        except (ValueError, KeyError, TypeError):
+            by, op, kind = str(entry["by"]), str(entry["op"]), str(entry.get("kind"))
+            ref = int(entry.get("ref") or 0)
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             continue
         if by == me:
             mine.add(seq)
@@ -49,20 +50,24 @@ def look(folder: str, me: str) -> str:
             continue
         if op == "join":
             name = "teammate started"
-        elif by == "lead" and kind:
+        elif by == "lead" and kind != "None":
             name = "from the lead"
         elif op == "claim":
             name = "claim"
         elif kind in ("fact", "fail", "question", "done"):
-            name = "reply to you" if entry.get("ref") in mine else kind
+            name = "reply to you" if ref in mine else kind
         else:
             continue
         urgent = urgent or name not in ("fact", "done")
         counts[name] = counts.get(name, 0) + 1
     tell = urgent or sum(counts.values()) >= ROUTINE
-    os.makedirs(os.path.dirname(hint), exist_ok=True)
-    with open(hint, "w", encoding="ascii") as file:
+    cursors, new = os.path.dirname(hint), f"{hint}.{os.getpid()}.tmp"
+    os.makedirs(cursors, exist_ok=True)
+    if os.path.islink(cursors) or os.path.isjunction(cursors):
+        return ""
+    with open(new, "w", encoding="ascii") as file:
         file.write(f"{size} {len(lines) if tell else told}")
+    os.replace(new, hint)  # not written over: what stands there could be a link to some other file
     if not tell:
         return ""
     return f"[board: {', '.join(f'{n} {name}' for name, n in counts.items())}. See it with the board tool, op=read]"

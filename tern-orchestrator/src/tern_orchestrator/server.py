@@ -934,7 +934,7 @@ def delegate_board(
     """The live board that your running `share` delegates on one repo write to while they work. Read it when the owner asks
     how it goes; post to tell all of them something without stopping them. They see it after their next tool call."""
     if jobs.WORKER_FLAG in os.environ:
-        raise DelegateError("this agent is itself a delegate; its own board tool is called `board`")
+        raise DelegateError("this agent is itself a delegate, and delegates can't direct others")
     if op != "read":
         _refuse_moved_lead(confirm_moved)
     run = jobs.board_of(delegate_id)

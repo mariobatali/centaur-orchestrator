@@ -23,7 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import DelegateError, gitinfo, handoff_writer, panel, providers, surface, tern
+from . import DelegateError, gitinfo, handoff_writer, panel, providers, surface, teamnotes, tern
 from .jobs import (
     NOTES_FLAG,
     WORKER_FLAG,
@@ -464,7 +464,7 @@ def run(
 
         orig_prompt = (turn / "prompt.md").read_text(encoding="utf-8", errors="replace") if (turn / "prompt.md").is_file() else ""
         cont_prompt = handoff_writer.build_continuation_prompt(
-            orig_prompt, handoff_md, from_sub=old_sub, to_sub=next_sub, writer=writer_used
+            teamnotes.without_board(orig_prompt), handoff_md, from_sub=old_sub, to_sub=next_sub, writer=writer_used
         )
         new_sid = str(uuid.uuid4())
         session_dir = str(turn.parent / "omp-sessions")

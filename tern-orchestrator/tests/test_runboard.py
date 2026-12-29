@@ -211,6 +211,12 @@ KEY = "sk-" + "a1B2" * 6
         ("see [ouro.rs](file:///C:/Users/me/ouro.rs)", "see ouro.rs"),
         ("the token count and the secret door", "the token count and the secret door"),
         (None, ""),
+        ("GITHUB_TOKEN=" + "abc1234", "GITHUB_TOKEN=[key removed]"),
+        ("API_TOKEN: " + "abcdefgh123456", "API_TOKEN: [key removed]"),
+        ("password=" + "hunter2", "password=[key removed]"),
+        ("-----BEGIN\tRSA PRIVATE KEY----- abc", "[key removed]"),
+        ("unexpected token: name, max_tokens=4096, cache_key=parser", "unexpected token: name, max_tokens=4096, cache_key=parser"),
+        ("e\u200b\u0301", "\u00e9"),
     ],
 )
 def test_clean(dirty, tidy):
@@ -329,7 +335,7 @@ def test_a_judge_is_never_told_that_there_is_a_board(quick, repo, mode):
         judge = jobs.spawn(provider, "judge it", str(repo), notes=mode)
         said = json.dumps(spec(judge)) + (jobs.state_home() / "jobs" / judge / "turn-1" / "prompt.md").read_text("utf-8")
         assert spec(judge)["board"] is None and not any(m in said for m in MARKS) and "it passes" not in said and one not in said
-        assert not (jobs.state_home() / "jobs" / judge / "board").exists()
+        assert not (jobs.state_home() / "jobs" / judge / "turn-1" / "board").exists()
 
 
 def test_another_repo_or_another_lead_gets_another_board(quick, repo, tmp_path, monkeypatch):
@@ -405,7 +411,7 @@ def test_old_boards_go_and_ones_in_use_stay(tmp_path):
     for name in ("old", "used", "odd"):
         os.utime(home / name / "log.ndjson", (long_ago, long_ago))
         os.utime(home / name, (long_ago, long_ago))
-    runboard.prune(home, {"used"})
+    runboard.prune(home, lambda: {"used"})
     assert sorted(p.name for p in home.iterdir()) == ["new", "odd", "used"]
     assert (home / "odd" / "keep.txt").exists()
 
@@ -511,3 +517,137 @@ def test_a_real_worker_run_still_ends_well(fake, repo):
     one = jobs.spawn("claude", "hello", str(repo), notes="share")
     state = finish(one)
     assert state["status"] == "completed" and spec(one)["board"]
+
+
+# -- found by the first review ---------------------------------------------------------------------
+
+
+def test_cleaning_twice_changes_nothing_whatever_it_is_given():
+    import random
+
+    parts = ["e", "\u200b", "\u0301", "\x1b", "[31m", "]", "<", "/a", "\uff1c", "file:", "FILE://", "//x", "#", " ", "\t", "\n", "\\",
+             "-----BEGIN", "PRIVATE KEY-----", "token", "_token=", "abcd", "://", "u:p@", "&lt;", "\u1e9e", "\u0130", "\u2028", "\u034f", "sk-", "a" * 9]
+    pick = random.Random(7)
+    for _ in range(4000):
+        text = "".join(pick.choices(parts, k=pick.randint(1, 9)))
+        assert runboard.clean(runboard.clean(text)) == runboard.clean(text), ascii(text)
+        assert runboard._key(runboard._key(text)) == runboard._key(text), ascii(text)
+
+
+@pytest.mark.parametrize("key", ["e\u200b\u0301.py", "\u0130x", "a\u2028b"])
+def test_an_odd_name_still_has_one_holder(board, key):
+    board.claim(A, 1, key)
+    with pytest.raises(DelegateError, match=A):
+        board.claim(B, 1, key)
+
+
+def test_a_claim_on_nothing_is_refused(board):
+    with pytest.raises(DelegateError, match="key must name"):
+        board.claim(A, 1, "FILE://src/foo")
+
+
+@pytest.mark.parametrize(
+    "bad", [{"turn": 1e400}, {"at": float("inf")}, {"until": float("nan")}, {"text": "x " * 20000}, {"text": "x" * 400}, {"ref": [1]}, {"by": [1]}],
+)
+def test_a_record_no_board_would_write_is_left_out(board, bad):
+    board.post(A, 1, "fact", "ok")
+    record = {"id": "x", "by": A, "turn": 1, "at": 1, "op": "post", "kind": "fail", "text": "forged", **bad}
+    with board.log.open("a", encoding="utf-8") as log:
+        log.write(json.dumps(record) + "\n")
+    board.post(A, 1, "fail", "real")
+    seen = board.read(B)
+    assert "forged" not in seen and "x x" not in seen and "ok" in seen and "real" in seen
+
+
+def test_a_bad_record_does_not_silence_the_badge(board):
+    board.post(A, 1, "fact", "ok")
+    with board.log.open("ab") as log:
+        log.write(b'{"by": "x", "op": "post", "ref": [1]}\n{"by": "x", "op": "post", "ref": 1e400}\n' + b"[" * 5000 + b"\n")
+    board.post(A, 1, "fail", "real")
+    assert "1 fail" in look(board)
+
+
+def test_cursors_never_write_through_a_link(board, tmp_path):
+    board.post(A, 1, "fail", "x")
+    (board.folder / "cursors").mkdir()
+    for kind in ("read", "hint"):
+        (tmp_path / kind).write_text("mine")
+        os.link(tmp_path / kind, board.folder / "cursors" / f"{B}.{kind}")
+    assert look(board) and "x" in board.read(B)
+    assert (tmp_path / "read").read_text() == (tmp_path / "hint").read_text() == "mine"
+    assert "Nothing new." in board.read(B) and not list((board.folder / "cursors").glob("*.tmp"))
+
+
+def test_another_chat_cannot_open_the_board_and_a_moved_one_can(quick, repo, monkeypatch):
+    one = jobs.spawn("claude", "a", str(repo), notes="share")
+    assert jobs.board_of(one) == spec(one)["board"]
+    monkeypatch.setattr(jobs, "lead_pane", lambda: 77)
+    with pytest.raises(DelegateError, match="another chat"):
+        jobs.board_of(one)
+    path = jobs.state_home() / "jobs" / one / "job.json"
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "parent_pane": 5}), "utf-8")
+    monkeypatch.setattr(jobs, "moved_to", lambda pane: 77 if pane == 5 else None)
+    assert jobs.board_of(one) == spec(one)["board"]
+
+
+def test_no_delegate_gets_notes_from_the_status_command(quick, repo, monkeypatch):
+    one = jobs.spawn("claude", "a", str(repo), notes="share")
+    jobs.open_board(spec(one)["board"]).post(one, 1, "fact", "private to this run")
+    monkeypatch.setenv(jobs.NOTES_FLAG, "share")
+    assert jobs.board()["notes"] == []
+
+
+def test_files_that_cannot_be_written_cost_the_board_and_not_the_job(quick, repo, monkeypatch):
+    first = jobs.spawn("codex", "a", str(repo), notes="share")
+    monkeypatch.setattr(providers, "write_board_files", lambda *_: (_ for _ in ()).throw(PermissionError("locked")))
+    one = jobs.spawn("claude", "b", str(repo), notes="share")
+    prompt = (jobs.state_home() / "jobs" / one / "turn-1" / "prompt.md").read_text("utf-8")
+    assert spec(one)["board"] is None and teamnotes.BESIDE not in prompt and first not in prompt
+    assert not any(m in json.dumps(spec(one)["argv"]) for m in MARKS)
+
+
+def test_a_damaged_teammate_does_not_stop_a_spawn(quick, repo):
+    one = jobs.spawn("claude", "a", str(repo), notes="share")
+    path = jobs.state_home() / "jobs" / one / "job.json"
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "worktree": "x", "label": 3}), "utf-8")
+    log = jobs.state_home() / "boards" / spec(one)["board"] / "log.ndjson"
+    log.write_bytes(log.read_bytes() + b'{"id":"x","by":"claude-aaaaaa","turn":1e400,"at":1,"op":"post"}\n')
+    assert spec(jobs.spawn("codex", "b", str(repo), notes="share"))["board"] == spec(one)["board"]
+
+
+def test_a_long_agy_brief_keeps_the_leads_words_and_drops_the_board(quick, repo, monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    short = jobs.spawn("agy", "x", str(repo), notes="share")
+    assert spec(short)["board"]
+    used = len(subprocess.list2cmdline(spec(short)["argv"]))
+    long = jobs.spawn("agy", "y" * (providers._MAX_COMMAND_LINE - used - 100), str(repo), notes="share")
+    assert spec(long)["board"] is None and "--add-dir" not in spec(long)["argv"] and "yyyy" in spec(long)["argv"][-1]
+
+
+def test_agy_without_readable_rules_is_not_told_about_a_board(quick, repo, monkeypatch, tmp_path):
+    monkeypatch.setattr(Path, "home", lambda: tmp_path)
+    settings = tmp_path / ".gemini" / "antigravity-cli" / "settings.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text("{broken")
+    jobs.spawn("claude", "a", str(repo), notes="share")
+    one = jobs.spawn("agy", "b", str(repo), notes="share")
+    assert spec(one)["board"] is None
+    assert teamnotes.BESIDE not in (jobs.state_home() / "jobs" / one / "turn-1" / "prompt.md").read_text("utf-8")
+
+
+def test_a_worker_that_vanished_leaves_its_posts(quick, repo):
+    one = jobs.spawn("claude", "a", str(repo), notes="share")
+    jobs.open_board(spec(one)["board"]).post(one, 1, "fail", "the cache leaks")
+    beat = jobs.state_home() / "jobs" / one / "turn-1" / "heartbeat"
+    beat.touch()
+    two = jobs.spawn("codex", "b", str(repo), notes="share")  # still at work: the board has it
+    assert "the cache leaks" not in (jobs.state_home() / "jobs" / two / "turn-1" / "prompt.md").read_text("utf-8")
+    os.utime(beat, (time.time() - 60, time.time() - 60))
+    three = jobs.spawn("codex", "b", str(repo), notes="share")
+    assert "the cache leaks" in (jobs.state_home() / "jobs" / three / "turn-1" / "prompt.md").read_text("utf-8")
+
+
+def test_a_cli_without_a_board_does_not_inherit_the_words_about_it():
+    full, _ = teamnotes.brief("Do it.", [], "share", "", ["codex-bbbbbb (parser)"])
+    bare, _ = teamnotes.brief("Do it.", [], "share")
+    assert teamnotes.BESIDE in full and teamnotes.without_board(full) == bare == teamnotes.without_board(bare)

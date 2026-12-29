@@ -414,6 +414,13 @@ def write_board_files(provider: str, link: BoardLink) -> None:
         path.write_text(json.dumps(value, indent=1), encoding="utf-8")
 
 
+def can_use_board(provider: str, link: BoardLink) -> bool:
+    """Asked before the brief is written, so it never speaks of a tool that isn't there."""
+    if provider == "codex":
+        return bool(_codex_board(link))
+    return provider != "agy" or _agy_permissions() is not None
+
+
 def _codex_board(link: BoardLink) -> list[str]:
     """Codex takes both on its command line, in single quotes, since codex.cmd passes it through cmd.exe."""
     if any(c in part for part in link.server for c in "'\"%&|<>^\n"):

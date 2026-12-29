@@ -14,6 +14,8 @@ on each call. Writers hold an operating-system lock, which a crash lets go of, s
 from __future__ import annotations
 
 import json
+import math
+import os
 import re
 import secrets
 import stat
@@ -36,6 +38,7 @@ MIN_FAILS = 4  # places kept for dead ends, so chatter can't push them out
 MAX_QUESTIONS = 3
 MAX_PER_AUTHOR = 40
 MAX_LOG = 256 * 1024
+MAX_LINE = 8 * 1024
 MINUTES = (1, 15, 60)  # a claim: least, default, most
 KEEP_S = 24 * 3600
 
@@ -49,9 +52,9 @@ _DASHES = re.compile(r"[\u2010-\u2015\u2212]")
 _ANSI = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-Z\\-_]")
 # Invisible characters that aren't in the Cf category but could still split a key or a tag.
 _IGNORABLE = re.compile(r"[\u034f\u115f\u1160\u17b4\u17b5\u180b-\u180f\u3164\ufe00-\ufe0f\uffa0\U000e0000-\U000e0fff]")
-_FILE_LINK = re.compile(r"\[([^\]]*)\]\(file:[^)]*\)|file:/{2,3}\S*")
+_FILE_LINK = re.compile(r"\[([^\]]*)\]\(file:[^)]*\)|file:/{2,3}\S*", re.IGNORECASE)
 _SECRETS = (
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", re.DOTALL),
+    re.compile(r"-----BEGIN[A-Z\s]*PRIVATE\s+KEY-----.*?(?:-----END[A-Z\s]*PRIVATE\s+KEY-----|$)", re.DOTALL),
     re.compile(
         r"\b(?:sk-[\w-]{16,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|glpat-[\w-]{15,}|xox[abeprs]-[\w-]{8,}"
         r"|AKIA[0-9A-Z]{12,}|AIza[\w-]{20,}|tskey-[\w-]{10,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]*)"
@@ -60,17 +63,33 @@ _SECRETS = (
     re.compile(r"(?<=://)[^\s/@:]+:[^\s/@]+(?=@)"),
 )
 _SECRET_PAIR = re.compile(
-    r"""(?ix)\b([\w-]*(?:api[_-]?key|secret|passw(?:or)?d|access[_-]?token|auth[_-]?token)[\w-]*["']?\s*[:=]\s*)
-    (?:"[^"]{6,}"|'[^']{6,}'|[^\s"',;]{8,})"""
+    # A name that says it holds one. "unexpected token: name" and "cache_key=v2" are ordinary talk.
+    r"""(?ix)\b((?:[\w-]*(?:secret|passw(?:or)?d|pwd|(?:api|access|private|signing|encryption|account)[_-]?key)[\w-]*
+      |\w+[_-]token|token(?=\s*=))["']?\s*[:=]\s*)
+    (?!\[key\ removed\])(?:"[^"]{4,}"|'[^']{4,}'|[^\s"',;]{4,})"""
 )
+
+
+def _settled(once: Callable[[str], str], text: str) -> str:
+    """`once` until it changes nothing more: taking one thing out can put another together. What never comes to
+    rest is no honest text."""
+    for _ in range(20):
+        if (after := once(text)) == text:
+            return text
+        text = after
+    return ""
 
 
 def clean(text: Any) -> str:
     """One printable line: nothing invisible, no keys, and nothing that could pass for a tag or a heading.
 
-    Used on the way in and again on the way out, so cleaning twice must change nothing.
+    Used on the way in and again on the way out, so cleaning twice changes nothing.
     """
-    text = _DASHES.sub("-", unicodedata.normalize("NFKC", text if isinstance(text, str) else ""))
+    return _settled(_clean_once, text) if isinstance(text, str) else ""
+
+
+def _clean_once(text: str) -> str:
+    text = _DASHES.sub("-", unicodedata.normalize("NFKC", text))
     # Before the escapes go: an invisible character could hide one of those, or half a key.
     text = _IGNORABLE.sub("", "".join(c for c in text if unicodedata.category(c) not in ("Cf", "Cs")))
     while (bare := _ANSI.sub("", text)) != text:
@@ -84,9 +103,10 @@ def clean(text: Any) -> str:
     return text.lstrip("# ")
 
 
-def _key(text: str) -> str:
-    """The same for `src\\Parser.py` and `src/parser.py`."""
-    return clean(text).replace("\\", "/").casefold()
+def _key(text: Any) -> str:
+    """The same for `src\\Parser.py` and `src/parser.py`. What is stored must read back as itself, or two
+    delegates could hold one thing."""
+    return _settled(lambda t: clean(t).replace("\\", "/").casefold(), text) if isinstance(text, str) else ""
 
 
 @dataclass(frozen=True)
@@ -106,14 +126,22 @@ class Entry:
 
 
 def _entry(seq: int, line: bytes) -> Entry | None:
+    """None for anything a board would not have written itself."""
+    if len(line) > MAX_LINE:
+        return None
     try:
         raw = json.loads(line)
+        at, until = float(raw["at"]), float(raw.get("until", 0))
+        if not (math.isfinite(at) and math.isfinite(until)):
+            return None
         entry = Entry(
-            seq, str(raw["id"]), raw["op"], raw["by"], int(raw["turn"]), float(raw["at"]), raw.get("kind", ""),
-            clean(raw.get("text", "")), _key(raw.get("key", "")), float(raw.get("until", 0)),
+            seq, str(raw["id"]), raw["op"], raw["by"], int(raw["turn"]), at, raw.get("kind", ""),
+            clean(raw.get("text", "")), _key(raw.get("key", "")), min(until, at + 60 * MINUTES[2]),
             int(raw.get("ref", 0)), str(raw.get("target", "")),
         )
-    except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError, OverflowError):
+        return None
+    if len(entry.text) > MAX_CHARS or len(entry.key) > MAX_KEY:
         return None
     known = entry.op in ("join", "post", "claim", "release") and _AUTHOR.fullmatch(str(entry.by))
     return entry if known and entry.kind in ("", *KINDS) else None
@@ -150,10 +178,13 @@ class Board:
         torn = b"" if not raw or raw.endswith(b"\n") else b"\n"  # a writer died halfway: give its line up
         record = {"id": secrets.token_hex(4), "by": by, "turn": turn, "at": time.time(), **fields}
         line = json.dumps({k: v for k, v in record.items() if v not in ("", None)}, ensure_ascii=False).encode()
+        entry = _entry((raw + torn).count(b"\n") + 1, line)
+        if entry is None or (entry.text, entry.key) != (fields.get("text", ""), fields.get("key", "")):
+            raise DelegateError("that can't be put on the board as it is; say it in plain words")
         self.folder.mkdir(parents=True, exist_ok=True)
         with self.log.open("ab") as file:
             file.write(torn + line + b"\n")
-        return _entry((raw + torn).count(b"\n") + 1, line)
+        return entry
 
     def _room(self, entries: list[Entry], by: str) -> None:
         if sum(e.by == by and e.op != "join" for e in entries) >= MAX_PER_AUTHOR:
@@ -242,6 +273,19 @@ class Board:
             return int(self._cursor(by).read_text("ascii"))
         return 0
 
+    def _advance(self, by: str, seq: int) -> None:
+        path = self._cursor(by)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if path.parent.is_symlink() or path.parent.is_junction():
+            return
+        # Swapped in, not written over: what stands there could be a link to some other file.
+        new = path.with_name(f"{path.name}.{secrets.token_hex(4)}.tmp")
+        try:
+            new.write_text(str(seq), "ascii")
+            os.replace(new, path)
+        finally:
+            new.unlink(missing_ok=True)
+
     def notes(self, by: str, turn: int) -> list[Entry]:
         """What one turn put up that still stands, for when it ends without leaving notes."""
         entries = self.entries()
@@ -276,8 +320,7 @@ class Board:
             lines.append(f"{left_out} more left out: op=read, since={seen}")
         if last > seen:
             with suppress(OSError):  # read twice rather than not at all
-                self._cursor(by).parent.mkdir(parents=True, exist_ok=True)
-                self._cursor(by).write_text(str(last), "ascii")
+                self._advance(by, last)
         return "\n".join(lines)
 
 
@@ -308,18 +351,22 @@ def _line(e: Entry, now: float) -> str:
     return f"#{e.seq} {e.kind} from {e.by}, {_minutes(now - e.at)} ago{about}: {e.text}"
 
 
-def prune(home: Path, keep: Iterable[str]) -> None:
-    """Drop boards nothing was written to for a day. Only files a board is known to have, and no links."""
-    keep, oldest = set(keep), time.time() - KEEP_S
+def prune(home: Path, in_use: Callable[[], Iterable[str]]) -> None:
+    """Drop boards nothing was written to for a day. Only files a board is known to have, and no links.
+    `in_use` is only asked when there is one to drop."""
+    keep, oldest = None, time.time() - KEEP_S
     for folder in home.iterdir() if home.is_dir() else ():
         with suppress(OSError):
-            if folder.name in keep or folder.is_symlink() or folder.is_junction() or not folder.is_dir():
+            if folder.is_symlink() or folder.is_junction() or not folder.is_dir():
                 continue
             log, cursors = folder / "log.ndjson", folder / "cursors"
             if max(p.stat().st_mtime for p in (folder, log) if p.exists()) > oldest:
                 continue
+            keep = set(in_use()) if keep is None else keep
+            if folder.name in keep:
+                continue
             if cursors.is_dir() and not (cursors.is_symlink() or cursors.is_junction()):
-                for file in (*cursors.glob("*.read"), *cursors.glob("*.hint")):
+                for file in (p for kind in ("read", "hint", "tmp") for p in cursors.glob(f"*.{kind}")):
                     file.unlink()
                 cursors.rmdir()
             log.unlink(missing_ok=True)

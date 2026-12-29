@@ -82,6 +82,15 @@ def _dedupe_known(known: str, seen: set[str]) -> str:
     return "\n".join(kept).strip() if has_bullet else ""
 
 
+def without_board(prompt: str) -> str:
+    """The brief for a CLI that takes over a job and has no board."""
+    start = prompt.rfind(BESIDE)
+    if start < 0:
+        return prompt
+    end = prompt.find("\n\n", start)
+    return prompt[:start].rstrip() + (prompt[end:] if end >= 0 else "")
+
+
 def brief(prompt: str, notes: list[Note], mode: str, known: str = "", mates: Iterable[str] = ()) -> tuple[str, int]:
     """The prompt with what this delegate may know and is asked for, and how many team notes it got.
 

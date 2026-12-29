@@ -76,6 +76,7 @@ delegates are at work, where, and what they noted, so leads in T3 and OMP see th
 - A chat that was moved to another tab can't start or direct delegates while that tab is open, unless
   `confirm_moved: true` says the owner came back to it. A timer the old chat set for itself outlives the move.
   A new Claude or Codex chat in that old tab leads its own work. For an app that doesn't say which chat is calling, confirm.
+  Several OMP chats share one server, so while two are open none of them is stopped.
 - A turn that runs longer than an hour is stopped and reported as failed; `delegate_send` can resume
   it. Set `TERN_ORCH_WALL_TIMEOUT_S` (seconds) where Tern starts to change that.
 - `tern-orch quota --json` gives each provider a `reason`: `ok`, `exhausted`, `no_login` or

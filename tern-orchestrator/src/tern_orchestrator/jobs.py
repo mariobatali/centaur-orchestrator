@@ -412,6 +412,13 @@ def _same_chat_id(moved_chat: Any, current_chat: str | None) -> bool:
     return moved_chat.strip().lower() == current_chat.strip().lower()
 
 
+def moves(path: Path) -> list[dict[str, Any]]:
+    """Every chat known to have been moved out of one pane, from its record. The latest comes first."""
+    latest = read_record(path)
+    before = latest.get("earlier")
+    return [m for m in (latest, *(before if isinstance(before, list) else ())) if m and isinstance(m, dict)]
+
+
 def moved_to(pane: int | None, *, chat: str | None = None) -> int | None:
     """The tab that leads this pane's chat now, if the chat was moved there and that tab is still open.
 
@@ -421,29 +428,26 @@ def moved_to(pane: int | None, *, chat: str | None = None) -> int | None:
     """
     if pane is None:
         return None
-    latest = read_record(state_home() / "moved" / f"{pane}.json")
-    before = latest.get("earlier")
-    moves = [latest, *(m for m in (before if isinstance(before, list) else []) if isinstance(m, dict))]
-    first = next((m for m in moves if _same_chat_id(m.get("chat"), chat)), {})
+    kept = state_home() / "moved"
+    first = next((m for m in moves(kept / f"{pane}.json") if _same_chat_id(m.get("chat"), chat)), {})
     to = first.get("to")
     if not isinstance(to, int) or to == pane:
         return None
     prev_time = move_time(first)
     seen, at = {pane}, pane
     while True:
-        rec = first if at == pane else read_record(state_home() / "moved" / f"{at}.json")
+        # Later on, other chats may have been moved out of that tab too. The first to leave after this one came is this one.
+        after = [first] if at == pane else [m for m in moves(kept / f"{at}.json") if move_time(m) >= prev_time]
+        rec = min(after, key=move_time, default={})
         to = rec.get("to")
         if not isinstance(to, int):
             break
-        cur_time = move_time(rec)
-        if cur_time < prev_time:
-            break  # an older move from before this chat arrived here
         if to == pane:
             return None  # it came back at or after leaving
         if to in seen:
             break
         seen.add(to)
-        prev_time = cur_time
+        prev_time = move_time(rec)
         at = to
     if at == pane:
         return None

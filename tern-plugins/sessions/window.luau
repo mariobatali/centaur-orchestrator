@@ -622,7 +622,8 @@ end
 -- Whether this chat runs on OpenCode while `[overflow] off` in core/routes.toml says that nothing goes there, which it
 -- does unless the list is empty. Such a chat can still be routed away.
 local function on_switched_off(a: any): boolean
-	if provider_of(str(a.model), str(a.command)) ~= "opencode" then
+	-- The model decides where the money goes, whatever else its name or the command line says.
+	if provider_of(str(a.model), str(a.command)) ~= "opencode" and not string.find(string.lower(str(a.model) or ""), "^%s*opencode") then
 		return false
 	end
 	return opencode_off()

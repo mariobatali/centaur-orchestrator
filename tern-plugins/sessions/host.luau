@@ -406,8 +406,9 @@ end
 -- Agent snapshot & UI
 ---------------------------------------------------------------------------
 
+-- The desktop half marks a failure `settled` once another helper of the same lead has done the work since.
 local function is_failed_delegate(a): boolean
-	return a.is_delegate == true and type(a.last) == "string" and string.match(a.last, "^%s*✗") ~= nil
+	return a.is_delegate == true and not a.settled and type(a.last) == "string" and string.match(a.last, "^%s*✗") ~= nil
 end
 
 local function snapshot()
@@ -482,6 +483,7 @@ local function refresh(state, snap)
 					is_delegate = a.is_delegate == true,
 					parent_pane = a.parent_pane,
 					delegate_label = a.delegate_label,
+					settled = a.settled == true,
 					parked = a.parked == true,
 					reset = if type(a.reset) == "number" then a.reset else nil,
 					resume_at = if type(a.resume_at) == "number" then a.resume_at else nil,
@@ -891,6 +893,8 @@ local function sub_line(a, state)
 			say("Failed", "strong error")
 			local why = string.gsub(string.gsub(clip(a.last, MAX_LINE), "^%s*✗%s*", ""), "^failed:?%s*", "")
 			if why ~= "" then say("  " .. why, "") end
+		elseif a.settled and a.state ~= "waiting_input" and a.state ~= "limited" and not a.resume_at then
+			say("Failed, another helper finished since", "muted")
 		elseif a.state == "waiting_input" then
 			say("Waiting for you", "strong warning")
 		elseif a.resume_at then
@@ -911,7 +915,9 @@ local function sub_line(a, state)
 			elseif a.working then
 				say(if a.working == total then total .. " helpers running" else a.working .. " of " .. total .. " helpers running", "strong")
 			else
-				say(total .. " helpers done", "muted")
+				local failed = 0
+				for _, c in a.children do if c.settled then failed += 1 end end
+				say(if failed > 0 then total .. " helpers, " .. failed .. " failed" else total .. " helpers done", "muted")
 			end
 		end
 	end
@@ -1084,8 +1090,8 @@ local function chat_sheet(a, state)
 		table.insert(body, ui.node("rule", { key = "sdiv-kids", role = "sheet-div", max = { h = "0.5lines" } }))
 	end
 	for _, c in a.children or {} do
-		table.insert(body, menu_row("c" .. tostring(c.pane), if c.state == "working" and not state.stale then "activity" else "check",
-			c.delegate_label or c.name, c.model or c.provider, "open=" .. tostring(c.pane), if c.state == "working" then "accent" else "muted"))
+		table.insert(body, menu_row("c" .. tostring(c.pane), if c.state == "working" and not state.stale then "activity" elseif c.settled then "x" else "check",
+			c.delegate_label or c.name, if c.settled then "failed" else c.model or c.provider, "open=" .. tostring(c.pane), if c.state == "working" then "accent" else "muted"))
 	end
 	if #body == 0 then table.insert(body, sheet_note("none", "Nothing to do here. Tap the chat to open it.")) end
 	return if #a.name > 34 then "Chat actions" else a.name, body

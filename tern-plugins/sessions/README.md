@@ -20,7 +20,8 @@ Split tabs, parked panes and delegate tabs keep their names.
   If it says **Paused**, open Tern on the PC to resume updates.
 - **One list**, grouped by what each chat needs:
   - **Needs you**, right under the headline: waiting for an answer, a failed helper, or a
-    route that ended unclear.
+    route that ended unclear. A failed helper goes back under its lead once another helper
+    of that lead, started after the failure, has finished in the same repo.
   - **Out of quota**, one group per provider and return time, soonest first. The heading
     says when it is back, and its button schedules every chat in the group for then.
   - **Working**, then **Done**, which folds to three and a count.

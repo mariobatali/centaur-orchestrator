@@ -835,6 +835,127 @@ local function check_footers(list: any, now: number)
 end
 
 
+-- A failed helper stops needing the owner once its lead got help another way: a helper of the same lead, in the
+-- same repo, completed a turn that started after the failure. One that was already running proves nothing.
+-- `failure_settled` answers from what `look_for_settled` has found so far; that reads a few records per call,
+-- because a hook only has 50 ms.
+local failure_settled, look_for_settled
+do
+	local READS, EVERY_S = 10, 10
+	local jobs: { [string]: any } = {} -- delegate id -> { repo, lead }, or false when its record names neither
+	local ended: { [string]: any } = {} -- "id/turn-N" -> { from, to, ok }
+	local settled: { [string]: boolean } = {} -- "id/turn-N" of a failure
+	local open: { [string]: any } = {} -- failures on screen that nothing has settled yet
+	local ids: { string }?, at, scanned, reads = nil, 1, 0, 0
+	local leads: { [number]: number } = {}
+
+	local function job_of(id: string): any
+		if jobs[id] == nil then
+			reads += 1
+			local doc = read_state_doc("job", { DELEGATE_JOBS .. id .. "/" }, 64 * 1024)
+			if not doc then
+				return nil
+			end
+			local repo, lead = str(doc.repo), tonumber(doc.parent_pane)
+			jobs[id] = if repo and lead then { repo = repo, lead = lead } else false
+		end
+		return jobs[id]
+	end
+
+	local function ended_turn(id: string, n: number): any
+		local name = id .. "/turn-" .. n
+		if ended[name] == nil then
+			reads += 1
+			local dir = DELEGATE_JOBS .. name .. "/"
+			local result = read_state_doc("result", { dir }, 256 * 1024)
+			local spec = result and read_state_doc("spec", { dir }, 256 * 1024)
+			local from, took = spec and tonumber(spec.started_at), result and tonumber(result.seconds)
+			if from then
+				ended[name] = { from = from, to = if took then from + took else nil, ok = result.status == "completed" }
+			end
+		end
+		return ended[name]
+	end
+
+	local function turns_of(id: string): { number }
+		local ok, names = pcall(tern.fs.list, DELEGATE_JOBS .. id)
+		local out = {}
+		for _, name in if ok and type(names) == "table" then names else {} do
+			local n = tonumber(string.match(name, "^turn%-(%d+)"))
+			if n and not table.find(out, n) then table.insert(out, n) end
+		end
+		table.sort(out, function(a, b) return a > b end)
+		return out
+	end
+
+	local function check_against(id: string)
+		local job = job_of(id)
+		if not job then
+			return
+		end
+		for name, f in open do
+			local failed = job_of(f.id)
+			if f.id == id or not failed or failed.repo ~= job.repo then
+				continue
+			end
+			if not leads[job.lead] then
+				reads += 1
+				leads[job.lead] = follow_moved_pane(job.lead)
+			end
+			local failure = if leads[job.lead] == f.lead then ended_turn(f.id, f.turn) else nil
+			if not failure or not failure.to then
+				continue
+			end
+			for _, n in turns_of(id) do -- newest first
+				local turn = ended_turn(id, n)
+				if turn and turn.from <= failure.to then
+					break
+				elseif turn and turn.ok then
+					settled[name], open[name] = true, nil
+					break
+				end
+			end
+		end
+	end
+
+	function failure_settled(id: string?, turn: number?, lead: number?): boolean
+		if not (id and turn and lead) then
+			return false
+		end
+		local name = id .. "/turn-" .. turn
+		if not settled[name] then
+			open[name] = { id = id, turn = turn, lead = lead }
+		end
+		return settled[name] == true
+	end
+
+	-- Call after every failure on screen went through `failure_settled`.
+	function look_for_settled(now: number)
+		if next(open) == nil then
+			ids = nil
+			return
+		end
+		if not ids then
+			if now - scanned < EVERY_S then
+				table.clear(open)
+				return
+			end
+			local ok, names = pcall(tern.fs.list, string.sub(DELEGATE_JOBS, 1, -2))
+			ids, at, scanned = if ok and type(names) == "table" then names else {}, 1, now
+			table.clear(leads)
+		end
+		reads = 0
+		while ids and at <= #ids and reads < READS do
+			check_against(ids[at])
+			at += 1
+		end
+		if ids and at > #ids then
+			ids = nil
+		end
+		table.clear(open) -- a failure that left the screen is not looked for again
+	end
+end
+
 local function publish(cx: any, force: boolean?)
 	list_fresh = false
 	if not cx or not cx.agents then
@@ -982,6 +1103,8 @@ local function publish(cx: any, force: boolean?)
 				routing_status = "Route to " .. (ROUTE_TARGETS[r.target] or r.target) .. " unclear · checking until " .. clock(routes_at + r.left)
 			end
 			it = schedule.items[key] or (r and r.item)
+			local lead = if parent then follow_moved_pane(parent) else nil
+			local failed = is_delegate and last ~= nil and string.match(last, "^%s*✗") ~= nil
 			local item = {
 				pane = a.pane,
 				state = state,
@@ -1001,7 +1124,8 @@ local function publish(cx: any, force: boolean?)
 				is_delegate = is_delegate,
 				delegate_id = rec and str(rec.delegate_id),
 				delegate_label = rec and str(rec.label),
-				parent_pane = if parent then follow_moved_pane(parent) else nil,
+				parent_pane = lead,
+				settled = if failed and rec and failure_settled(str(rec.delegate_id), tonumber(rec.turn), lead) then true else nil,
 				parked = parked,
 				reset = reset,
 				resume_at = if it and type(it.at) == "number" then it.at else nil,
@@ -1011,7 +1135,7 @@ local function publish(cx: any, force: boolean?)
 			}
 			table.insert(out, item)
 			if is_delegate then
-				table.insert(sig, if last and string.match(last, "^%s*✗") then "failed" else "delegate")
+				table.insert(sig, if item.settled then "settled" elseif failed then "failed" else "delegate")
 				table.insert(sig, (item.delegate_id or "") .. ":" .. tostring(item.parent_pane) .. ":" .. (item.delegate_label or ""))
 			end
 			table.insert(sig, table.concat({
@@ -1021,6 +1145,7 @@ local function publish(cx: any, force: boolean?)
 			}, ":"))
 		end
 	end
+	look_for_settled(now)
 	for key, recent in recent_resumes do
 		if now - recent.at >= RESUME_COOLDOWN_S then recent_resumes[key] = nil end
 	end

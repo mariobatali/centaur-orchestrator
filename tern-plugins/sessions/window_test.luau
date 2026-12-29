@@ -1887,6 +1887,69 @@ do
 	end
 end
 
+-- A failed helper is settled by a later helper of the same lead in the same repo, and by nothing else.
+do
+	local FAILED_FROM, FAILED_TO = 1000, 1500
+	local function job(id, lead, repo, turns)
+		h.files[DELEGATE_JOBS .. id .. "/job.json"] = { id = id, parent_pane = lead, repo = repo }
+		for n, t in turns do
+			local dir = DELEGATE_JOBS .. id .. "/turn-" .. n .. "/"
+			h.files[dir .. "spec.json"] = { started_at = t[1] }
+			if t[2] then h.files[dir .. "result.json"] = { status = t[2], seconds = t[3] } end
+		end
+	end
+	local function item()
+		for _, it in h.kv.agents.list do if it.pane == 1 then return it end end
+		return nil
+	end
+	local function settled_with(put)
+		h.files, h.panes, h.now = {}, nil, h.now + 100
+		job("judge-" .. h.now, 9, "repo-a", { { 10, "completed", 5 }, { FAILED_FROM, "failed", FAILED_TO - FAILED_FROM } })
+		h.files[DELEGATE_PANES .. "1.json"] = { delegate_id = "judge-" .. h.now, parent_pane = 9, turn = 2 }
+		put("other-" .. h.now)
+		h.agent(1, "idle", "✗ failed: spend limit")
+		h.run_until(h.now + 300)
+		return item().settled == true
+	end
+	check("settled: nobody else", not settled_with(function() end))
+	check("settled: a later helper finished", settled_with(function(id) job(id, 9, "repo-a", { { 1600, "completed", 60 } }) end))
+	check("settled: an older helper's later turn", settled_with(function(id)
+		job(id, 9, "repo-a", { { 20, "completed", 5 }, { 1600, "completed", 60 }, { 1700 } })
+	end))
+	check("settled: across a handoff of the lead", settled_with(function(id)
+		h.files[DELEGATE_MOVED .. "9.json"] = { to = 12 }
+		job(id, 12, "repo-a", { { 1600, "completed", 60 } })
+	end))
+	check("not settled: it ran alongside", not settled_with(function(id) job(id, 9, "repo-a", { { 1100, "completed", 900 } }) end))
+	check("not settled: another repo", not settled_with(function(id) job(id, 9, "repo-b", { { 1600, "completed", 60 } }) end))
+	check("not settled: another lead", not settled_with(function(id) job(id, 8, "repo-a", { { 1600, "completed", 60 } }) end))
+	check("not settled: still running", not settled_with(function(id) job(id, 9, "repo-a", { { 1600 } }) end))
+	check("not settled: it failed too", not settled_with(function(id) job(id, 9, "repo-a", { { 1600, "failed", 60 } }) end))
+
+	-- Many records: a hook reads a few at a time, the answer still comes, and it moves the page's revision.
+	local read, most, rev = tern.fs.read, 0, nil
+	local count = 0
+	tern.fs.read = function(p) if string.find(p, DELEGATE_JOBS, 1, true) then count += 1 end return read(p) end
+	local many = settled_with(function(id)
+		for i = 1, 200 do job("x" .. i .. "-" .. id, 8, "repo-a", { { 1600, "completed", 60 } }) end
+	end)
+	check("many records: not settled by others", not many)
+	rev = h.kv.agents.status_rev
+	job("late-" .. h.now, 9, "repo-a", { { 1600, "completed", 60 } })
+	for _ = 1, 120 do
+		count = 0
+		h.tick()
+		most = math.max(most, count)
+	end
+	tern.fs.read = read
+	check("many records: found", item().settled == true)
+	check("many records: revision moved", h.kv.agents.status_rev > rev)
+	check("many records: a few per hook, not " .. most, most <= 20)
+	h.agent(1, "idle", "review done")
+	h.tick()
+	check("a helper that did not fail is never settled", item().settled == nil)
+end
+
 if failures > 0 then
 	error("tests failed")
 end

@@ -125,6 +125,8 @@
 	}
 	[data-role='ledger-title'] {
 		flex: 0 0 44%;
+		box-sizing: border-box;
+		padding-right: 20px;
 	}
 	[data-role='ledger-sub'] {
 		flex: 1 1 0;

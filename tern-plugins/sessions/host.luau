@@ -1284,6 +1284,10 @@ local function view(state)
 				end
 			end
 			table.insert(list, head)
+			-- Without the PC's CSS its button would touch the first row's.
+			if has_button then
+				table.insert(list, ui.node("spacer", { key = "headpad-" .. tostring(agents[1].pane), size = "md" }))
+			end
 		end
 		for idx, a in agents do
 			if idx > 1 then

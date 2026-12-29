@@ -970,18 +970,13 @@ local function section_divider(key)
 end
 
 local function heading(key, spans, action)
-	if action then
-		return ui.node("col", { key = key, role = "ledger-head", gap = "sm" }, {
-			with(ui.text(spans), { key = "label" }),
-			ui.node("row", { key = "bar", role = "ledger-action-bar", gap = "sm", align = "center" }, { action }),
-		})
-	end
-	return ui.node("row", { key = key, role = "ledger-head", gap = "md", align = "center", min = { h = "2.1lines" } }, {
+	return ui.node("row", { key = key, role = "ledger-head", gap = "md", align = "center", justify = "between", min = if action then TAP_H else { h = "2.1lines" } }, {
 		with(ui.text(spans), { key = "label", grow = 1, basis = 0 }),
+		action,
 	})
 end
 
--- "Codex out until 5:42 PM" with its flush-left action button directly underneath: aligned cleanly with every other action bar.
+-- "Codex out until 5:42 PM   Resume both then": same row axis, right-aligned with the menu rail below.
 local function out_heading(g, i, state)
 	local tokens, busy = {}, false
 	for _, a in g.list do
@@ -1000,7 +995,7 @@ local function out_heading(g, i, state)
 	if #tokens > 0 and not busy then
 		local all = if #tokens == 1 then (if #g.list > 1 then "Resume 1" else "Resume") elseif #tokens == 2 and #g.list == 2 then "Resume both" elseif #tokens == #g.list then "Resume all" else "Resume " .. #tokens
 		action = ui.button(all .. (if g.reset then " then" else " when back"), {
-			key = "arm", role = "ledger-act", icon = "clock", variant = "default", min = { w = "22ch", h = TAP_H.h }, shrink = 0,
+			key = "arm", role = "ledger-act", icon = "clock", variant = "default", min = TAP_H, shrink = 0,
 			title = "Send “continue” once the quota is back",
 			actions = { click = if #tokens == 1 then "arm=" .. tokens[1] else "arm_all=" .. table.concat(tokens, " ") },
 		})
@@ -1284,6 +1279,9 @@ local function view(state)
 			if #list > 0 then
 				divs += 1
 				table.insert(list, section_divider("sec" .. divs))
+				if has_button then
+					table.insert(list, ui.node("spacer", { key = "secpad" .. divs, size = "xs" }))
+				end
 			end
 			table.insert(list, head)
 		end

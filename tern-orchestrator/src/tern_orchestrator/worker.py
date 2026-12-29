@@ -19,16 +19,20 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import DelegateError, gitinfo, handoff_writer, panel, providers, surface, tern
+from . import DelegateError, gitinfo, handoff_writer, panel, providers, surface, teamnotes, tern
 from .jobs import (
+    NOTES_FLAG,
     WORKER_FLAG,
     _process_birth,
     _state_lock,
     _turns,
+    board_link,
+    open_board,
     read_json,
     read_record,
     tab_label,
@@ -224,6 +228,7 @@ def run(
     def _env_for(target_provider: str) -> dict[str, str]:
         e = providers.strip_env(target_provider)
         e[WORKER_FLAG] = "1"
+        e[NOTES_FLAG] = job.get("notes", "off")
         e.setdefault("AGY_CLI_DISABLE_AUTO_UPDATE", "true")
         return e
 
@@ -381,6 +386,7 @@ def run(
             access=job["access"],
             resume=parsed["session_id"],
             in_git=job["git"] is not None,
+            board=board_link(job, spec.get("board"), turn_num),
         )
         return "a blocked command ended the run; resuming it once", argv
 
@@ -460,7 +466,7 @@ def run(
 
         orig_prompt = (turn / "prompt.md").read_text(encoding="utf-8", errors="replace") if (turn / "prompt.md").is_file() else ""
         cont_prompt = handoff_writer.build_continuation_prompt(
-            orig_prompt, handoff_md, from_sub=old_sub, to_sub=next_sub, writer=writer_used
+            teamnotes.without_board(orig_prompt), handoff_md, from_sub=old_sub, to_sub=next_sub, writer=writer_used
         )
         new_sid = str(uuid.uuid4())
         session_dir = str(turn.parent / "omp-sessions")
@@ -479,6 +485,9 @@ def run(
         note = f"{old_sub} hit quota; rerouting to {next_sub} ({next_model}) via {writer_used}"
         if screen is not None:
             screen.line(note, DIM)
+        if spec.get("board") and active_provider in providers.BOARD_PROVIDERS:
+            with suppress(DelegateError, OSError):  # the others then don't hear of it, no more
+                open_board(spec["board"]).leave(job["id"], turn_num)
         prev_parsed, prev_code = parsed, attempt.code
         suffix = f"-{failover_idx}"
         attempt = launch(

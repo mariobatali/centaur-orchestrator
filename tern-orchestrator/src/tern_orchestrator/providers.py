@@ -12,6 +12,8 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
 from typing import Any
 
 from . import DelegateError, panel
@@ -368,6 +370,93 @@ def find_exe(provider: Provider) -> list[str]:
     return [path]
 
 
+# -- the live board ----------------------------------------------------------------------
+
+# Each takes a tool server and a hook for one run, without touching the owner's own settings. omp delegates run
+# with extensions and MCP switched off, so they only have the notes at the end.
+BOARD_PROVIDERS = ("claude", "codex", "agy")
+_AGY_BOARD_RULE = "mcp(run-board_run-board/board)"  # <plugin>_<server>/<tool>
+_HOOK_SECONDS = 5
+
+
+@dataclass(frozen=True)
+class BoardLink:
+    server: tuple[str, ...]
+    badge: tuple[str, ...]
+    folder: str  # of the files that tell the CLI about both
+
+    @property
+    def hook(self) -> str | None:
+        """One command line. Each CLI hands it to another shell, so a path that needs quotes means no badge."""
+        return " ".join(self.badge) if all(re.fullmatch(r"[\w./:-]+", a, re.ASCII) for a in self.badge) else None
+
+
+def _board_files(provider: str, link: BoardLink) -> dict[str, Any]:
+    servers = {"mcpServers": {"run-board": {"command": link.server[0], "args": list(link.server[1:])}}}
+    run = {"type": "command", "command": link.hook, "timeout": _HOOK_SECONDS}
+    if provider == "claude":
+        hooks = {"PostToolUse": [{"matcher": "", "hooks": [run]}]} if link.hook else {}
+        return {"claude-mcp.json": servers, "claude-settings.json": {"hooks": hooks}}
+    if provider == "agy":
+        plugin = "agy/.agents/plugins/run-board"
+        return {
+            f"{plugin}/plugin.json": {"name": "run-board"},
+            f"{plugin}/mcp_config.json": servers,
+            f"{plugin}/hooks.json": {"run-board": {"PreInvocation": [run]}} if link.hook else {},
+        }
+    return {}
+
+
+def write_board_files(provider: str, link: BoardLink) -> None:
+    for name, value in _board_files(provider, link).items():
+        path = Path(link.folder) / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(value, indent=1), encoding="utf-8")
+
+
+def can_use_board(provider: str, link: BoardLink) -> bool:
+    """Asked before the brief is written, so it never speaks of a tool that isn't there."""
+    if provider == "codex":
+        return bool(_codex_board(link))
+    return provider != "agy" or _agy_permissions() is not None
+
+
+def _codex_board(link: BoardLink) -> list[str]:
+    """Codex takes both on its command line, in single quotes, since codex.cmd passes it through cmd.exe."""
+    if any(c in part for part in link.server for c in "'\"%&|<>^\n"):
+        return []
+    args = ", ".join(f"'{a}'" for a in link.server[1:])
+    argv = [
+        "-c",
+        f"mcp_servers.run-board={{ command = '{link.server[0]}', args = [{args}], default_tools_approval_mode = 'approve' }}",
+    ]
+    if link.hook:
+        # Codex runs a hook only when its hash is trusted. Vouch for this one alone: the flag that skips the
+        # check would also run whatever hooks the repo brings along.
+        hook = {"type": "command", "command": link.hook, "timeout": _HOOK_SECONDS, "async": False}
+        same = json.dumps({"event_name": "post_tool_use", "matcher": "", "hooks": [hook]}, sort_keys=True, separators=(",", ":"))
+        source = "C:\\<session-flags>\\config.toml" if os.name == "nt" else "/<session-flags>/config.toml"
+        argv += [
+            "-c",
+            f"hooks.PostToolUse=[{{ matcher = '', hooks = [{{ type = 'command', command = '{link.hook}', timeout = {_HOOK_SECONDS} }}] }}]",
+            "-c",
+            f"hooks.state={{ '{source}:post_tool_use:0:0' = {{ trusted_hash = 'sha256:{sha256(same.encode()).hexdigest()}' }} }}",
+        ]
+    return argv
+
+
+def _agy_permissions() -> dict[str, Any] | None:
+    """The owner's own rules, which a `permissions` in --settings would replace. None if they can't be read."""
+    path = Path.home() / ".gemini" / "antigravity-cli" / "settings.json"
+    try:
+        found = json.loads(path.read_text(encoding="utf-8-sig")).get("permissions", {})
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, AttributeError):
+        return None
+    return found if isinstance(found, dict) and isinstance(found.get("allow", []), list) else None
+
+
 def build_command(
     provider: str,
     exe: list[str],
@@ -381,6 +470,7 @@ def build_command(
     new_session_id: str | None = None,
     session_dir: str | None = None,
     in_git: bool = True,
+    board: BoardLink | None = None,
 ) -> tuple[list[str], str | None]:
     """The command line for one turn, and the text to write to its stdin (None: no stdin)."""
     if resume is not None and not _SAFE_VALUE.fullmatch(resume):
@@ -403,6 +493,10 @@ def build_command(
         else:
             argv += ["--permission-mode", "auto", "--permission-prompts", "none"]
             argv += ["--disallowedTools=Agent"]  # delegates don't delegate; also ~1,900 tokens
+        if board:
+            argv += [f"--mcp-config={Path(board.folder, 'claude-mcp.json')}"]
+            argv += [f"--settings={Path(board.folder, 'claude-settings.json')}"]
+            argv += ["--allowedTools=mcp__run-board__board"]
         if model:
             argv += ["--model", model]
         if effort:
@@ -422,6 +516,8 @@ def build_command(
         argv += ["-c", "approval_policy=never"]
         # An enabled=false key alone is an invalid transport on hosts without this server.
         argv += ["-c", "mcp_servers.tern-orchestrator={command='tern-orch',enabled=false}"]
+        if board:
+            argv += _codex_board(board)
         if effort:
             argv += ["-c", f"model_reasoning_effort={effort}"]
         if model:
@@ -438,6 +534,12 @@ def build_command(
         if read_only:
             settings["permissions"] = {"allow": [AGY_READ_RULE], "deny": [AGY_READ_DENY_RULE]}
             prompt = AGY_READ_NOTE + ("" if in_git else AGY_NO_GIT_NOTE) + prompt
+        if board:
+            if (rules := settings.get("permissions", _agy_permissions())) is None:
+                raise DelegateError("agy's own permission rules can't be read, so no rule for the board can be added to them")
+            # A call to a tool without a rule would end the whole run.
+            settings["permissions"] = {**rules, "allow": [*rules.get("allow", []), _AGY_BOARD_RULE]}
+            argv += ["--add-dir", str(Path(board.folder, "agy"))]
         argv += ["--settings", json.dumps(settings), "--output-format", "stream-json"]
         argv += ["--mode", "plan" if read_only else "auto"]
         if model:

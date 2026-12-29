@@ -41,6 +41,8 @@ def fake(tmp_path, monkeypatch):
     monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
     monkeypatch.setenv("TERN_ORCH_WORKTREES", str(tmp_path / "trees"))
     monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
+    for mine in ("CLAUDE_CODE_SESSION_ID", "CODEX_THREAD_ID"):  # or every made-up lead is the chat running the tests
+        monkeypatch.delenv(mine, raising=False)
     monkeypatch.delenv("TERN_PANE", raising=False)  # or workers rename the tab running the tests
     script = str(Path(__file__).with_name("fake_cli.py"))
     monkeypatch.setattr(providers, "find_exe", lambda p: [sys.executable, script])

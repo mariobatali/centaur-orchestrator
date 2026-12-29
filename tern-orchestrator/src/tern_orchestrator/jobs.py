@@ -7,6 +7,8 @@
             heartbeat         touched every second while the worker lives
             stop              created to ask the worker to stop
             result.json       written once, when the turn ends
+            board/            how the CLI is told about the live board, new for each turn
+    .state/boards/<run>/      the live board of delegates at work together (runboard.py)
 
 Files rather than memory, so a delegate outlives the chat that started it and any chat
 can pick it up.
@@ -27,11 +29,12 @@ import sys
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from contextlib import contextmanager, nullcontext, suppress
 from pathlib import Path
 from typing import Any
 
-from . import DelegateError, gitinfo, panel, providers, recall, teamnotes, tern
+from . import DelegateError, gitinfo, panel, providers, recall, runboard, teamnotes, tern
 
 _PROJECT = Path(__file__).resolve().parents[2]
 _ID = re.compile(r"[a-z]+-[0-9a-f]{6}")
@@ -39,8 +42,11 @@ _ID = re.compile(r"[a-z]+-[0-9a-f]{6}")
 STARTING_FOR = 60.0  # a tab opens PowerShell and its profile before the worker
 STALE_AFTER = 15.0
 MAX_TEXT = 12_000
+LOCK_WAIT_S = 30.0
 WORKER_FLAG = "TERN_ORCH_WORKER"
+NOTES_FLAG = "TERN_ORCH_NOTES"  # the delegate's notes mode, for the commands it runs
 ACTIVE = ("starting", "running")
+_DAMAGED = (OSError, ValueError, LookupError, TypeError, AttributeError, ArithmeticError)  # what a broken record can raise
 
 
 def state_home() -> Path:
@@ -107,7 +113,16 @@ def _state_lock(name: str = "jobs"):
         if os.name == "nt":
             import msvcrt
 
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            # LK_LOCK looks only once a second and gives up after ten, which a busy moment can outlast.
+            give_up = time.monotonic() + LOCK_WAIT_S
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= give_up:
+                        raise
+                    time.sleep(0.02)
         else:
             import fcntl
 
@@ -460,37 +475,233 @@ def _team(pane: int | None) -> str:
     return f"{_origin_window() or ''}/{pane}" if pane is not None else _CHAT
 
 
-def _team_notes(job: dict[str, Any], since: float = 0.0) -> list[teamnotes.Note]:
+def _lead() -> dict[str, Any]:
+    """Who is calling. Saved with each turn it starts. `lead_server` only for a server that has one chat."""
+    global _SHARED
+    pane = lead_pane()
+    chat = sure_chat_id(pane)
+    _SHARED = _SHARED or (chat or "").startswith("omp-")
+    return {"lead_pane": pane, "lead_chat": chat, "lead_server": None if _SHARED else _CHAT}
+
+
+def _lead_of(job_dir: Path) -> dict[str, Any]:
+    """Who leads that delegate: whoever started its last turn, unless that never got as far as a tab."""
+    for turn in reversed(_turns(job_dir)):
+        spec = read_record(turn / "spec.json")
+        if spec and not read_record(turn / "result.json").get("never_opened"):
+            return spec
+    return {}
+
+
+_SHARED = False  # OMP's chats all use one server: then an unknown id says nothing about who is calling
+
+
+def _same_lead(a: dict[str, Any], b: dict[str, Any], homes: dict[Any, int | None]) -> bool:
+    """Whether one chat leads both jobs. The only place that decides it for the board.
+
+    The app's own id for the chat settles it. An app that gives none is known by its tab and the tool server it
+    started, which is one per chat. A chat that was moved to another tab is still the same lead. When neither says
+    who it was, it is not the same. `homes` saves asking Tern twice.
+    """
+    ids = a.get("lead_chat"), b.get("lead_chat")
+    if all(ids):
+        if ids[0] == ids[1]:
+            return True
+    elif a.get("lead_server") and (a["lead_server"], a.get("lead_pane")) == (b.get("lead_server"), b.get("lead_pane")):
+        return True
+
+    def home(job: dict[str, Any]) -> int | None:
+        """The tab its lead was moved to, if it was."""
+        pane, chat, server = job.get("lead_pane"), job.get("lead_chat"), job.get("lead_server")
+        if not isinstance(pane, int):
+            return None
+        if (pane, chat, server) not in homes:
+            if not chat and server:  # the move names the chat by an id that its app never told us
+                left = moves(state_home() / "moved" / f"{pane}.json")
+                chat = next((m.get("chat") for m in left if m.get("server") == server), None)
+            homes[pane, job.get("lead_chat"), server] = moved_to(pane, chat=chat) if chat else None
+        return homes[pane, job.get("lead_chat"), server]
+
+    at = home(a), home(b)
+    return (at[0] is not None and at[0] in (b.get("lead_pane"), at[1])) or (at[1] is not None and at[1] == a.get("lead_pane"))
+
+
+def _siblings(job: dict[str, Any], lead: dict[str, Any]) -> list[tuple[Path, dict[str, Any], bool]]:
+    """The other delegates on the same repo that leave notes for this one: those of the same lead tab, and those of
+    the same chat, wherever it is now. The last value says whether it is surely the same chat."""
+    found, homes = [], {}
+    for job_dir in (state_home() / "jobs").glob("*-*"):
+        other = read_record(job_dir / "job.json")
+        if (
+            other.get("id") not in (None, job["id"])
+            and other.get("notes") in ("share", "blind")
+            and other.get("repo") == job["repo"]
+        ):
+            same = False
+            with suppress(DelegateError, *_DAMAGED):
+                same = _same_lead(_lead_of(job_dir), lead, homes)
+            if same or other.get("team") == job["team"]:
+                found.append((job_dir, other, same))
+    return found
+
+
+def _team_notes(siblings: list[tuple[Path, dict[str, Any], bool]], lead: dict[str, Any], since: float = 0.0) -> list[teamnotes.Note]:
     """What this job's other delegates left behind after `since`. Never a reason not to start."""
     found: list[teamnotes.Note] = []
     oldest = max(since, time.time() - teamnotes.MAX_AGE_S)
-    for job_dir in (state_home() / "jobs").glob("*-*"):
-        try:
-            other = read_record(job_dir / "job.json")
-            if (
-                other.get("id") in (None, job["id"])
-                or other.get("notes") not in ("share", "blind")
-                or (other.get("team"), other.get("repo")) != (job["team"], job["repo"])
-            ):
-                continue
-            found += _notes_left(job_dir, other["id"], oldest)
-        except (OSError, ValueError):
-            continue
+    homes: dict[Any, int | None] = {}
+    for job_dir, other, _ in siblings:
+        with suppress(DelegateError, *_DAMAGED):
+            found += _notes_left(job_dir, other["id"], oldest, posts=lambda spec: _same_lead(spec, lead, homes))
     return found
 
 
-def _notes_left(job_dir: Path, author: str, oldest: float) -> list[teamnotes.Note]:
+def _notes_left(job_dir: Path, author: str, oldest: float, live: bool = False, posts: Callable[[dict[str, Any]], bool] | None = None) -> list[teamnotes.Note]:
+    """The notes that end its answers. A turn that died before it wrote any (or, with `live`, is still going)
+    leaves what it had put on the board, if `posts` says so of the turn's spec."""
     found: list[teamnotes.Note] = []
     for turn in _turns(job_dir):
-        result = turn / "result.json"
-        if result.is_file() and (at := result.stat().st_mtime) > oldest:
+        result, left = turn / "result.json", []
+        if done := result.is_file():
+            if (at := result.stat().st_mtime) <= oldest:
+                continue
             text = read_record(result).get("text")
-            found += teamnotes.parse(text if isinstance(text, str) else "", author, at)
+            left = teamnotes.parse(text if isinstance(text, str) else "", author, at)
+        spec = {} if left else read_record(turn / "spec.json")
+        if (run := spec.get("board")) and (posts is None or posts(spec)):
+            with suppress(DelegateError, *_DAMAGED):
+                if not (done or live) and _turn_status(turn)[0] in ACTIVE:
+                    continue  # its teammates read those on the board
+                said = open_board(run).notes(author, int(turn.name.removeprefix("turn-")))
+                left = [teamnotes.Note(e.at, author, e.kind, e.text) for e in said if e.at > oldest]
+        found += left
     return found
+
+
+# -- the live board ------------------------------------------------------------------------
+
+_RUN = re.compile(r"\d{8}-\d{6}-[0-9a-f]{4}")
+
+
+def open_board(run: str) -> runboard.Board:
+    if not isinstance(run, str) or not _RUN.fullmatch(run):
+        raise DelegateError(f"no board called {run!r}")
+    return runboard.Board(_state_dir("boards") / run, lambda: _state_lock("boards"), _at_work)
+
+
+def _at_work(delegate_id: str, number: int) -> bool:
+    with suppress(DelegateError, *_DAMAGED):
+        last = _turns(_job_dir(delegate_id))[-1]
+        return last.name == f"turn-{number}" and _turn_status(last)[0] in ACTIVE
+    return False
+
+
+def _live_run(job_dir: Path) -> str | None:
+    """The board of a delegate that is at work."""
+    with suppress(*_DAMAGED):
+        last = _turns(job_dir)[-1]
+        run = read_record(last / "spec.json").get("board")
+        if isinstance(run, str) and _RUN.fullmatch(run) and _turn_status(last)[0] in ACTIVE:
+            return run
+    return None
+
+
+def _run_for(job: dict[str, Any], siblings: list[tuple[Path, dict[str, Any], bool]]) -> tuple[str | None, list[str]]:
+    """The board this turn belongs to, and who else is on it: that of the ones at work beside it, or a new one.
+    Only for delegates that share, so a judge's or an isolated explorer's CLI is never even told that there is one.
+    Never a reason not to start."""
+    if job.get("notes") != "share" or job["provider"] not in providers.BOARD_PROVIDERS or os.environ.get("TERN_ORCH_BOARD") == "off":
+        return None, []
+    with suppress(DelegateError, *_DAMAGED):
+        beside = [
+            (run, d, other, same)
+            for d, other, same in siblings
+            if other.get("notes") == "share" and (run := _live_run(d))
+        ]
+        strange = {run for run, _, _, same in beside if not same}  # a doubt about one of them is a doubt about the board
+        if run := next((run for run, *_ in beside if run not in strange), None):
+            return run, [_mate(d, other) for its, d, other, _ in beside if its == run]
+        runboard.prune(state_home() / "boards", live_runs)
+        return f"{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}", []
+    return None, []
+
+
+def live_runs(lead: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
+    """The boards in use, with one of the delegates on each. `lead`: only those where it leads everyone (`_lead`)."""
+    homes: dict[Any, int | None] = {}
+    found: dict[str, dict[str, Any]] = {}
+    others: set[str] = set()
+    for job_dir in (state_home() / "jobs").glob("*-*"):
+        with suppress(DelegateError, *_DAMAGED):
+            if run := _live_run(job_dir):
+                job = read_record(job_dir / "job.json")
+                if lead is not None and not _same_lead(_lead_of(job_dir), lead, homes):
+                    others.add(run)
+                found[run] = job
+    return {run: job for run, job in found.items() if run not in others}
+
+
+def from_repo_root(delegate_id: str, key: str) -> str:
+    """The same name for a file in every worktree: delegates on one repo each see it under another folder."""
+    path = Path(key.strip())
+    if path.is_absolute():
+        with suppress(DelegateError, *_DAMAGED):
+            root = gitinfo.repo_root(Path(read_record(_job_dir(delegate_id) / "job.json")["cwd"]))
+            if root and path.resolve().is_relative_to(root.resolve()):
+                return path.resolve().relative_to(root.resolve()).as_posix()
+    return key
+
+
+def board_of(delegate_id: str | None) -> str:
+    """For the lead: the board that delegate is or was last on, or the only one its delegates are using now."""
+    if delegate_id:
+        last, me = _lead_of(_job_dir(delegate_id)), _lead()
+        run = last.get("board")  # of the same turn as the lead
+        if not _same_lead(last, me, {}) or (run in live_runs() and run not in live_runs(me)):
+            raise DelegateError(f"{delegate_id} works for another chat, and a board is only for the chat that leads it")
+        if run:
+            return run
+        raise DelegateError(f"{delegate_id} has no board: judges, blind explorers and omp delegates work without one")
+    runs = live_runs(_lead())
+    if len(runs) == 1:
+        return next(iter(runs))
+    if not runs:
+        raise DelegateError("no delegate of this chat is at work with a board; name one with delegate_id to read an older board")
+    raise DelegateError("delegates are at work in several repos, so say whose board: " + ", ".join(j["id"] for j in runs.values()))
+
+
+def mates(run: str, but: str = "") -> list[str]:
+    """Who else is at work on that board, for a delegate or the lead to read."""
+    found = []
+    for job_dir in sorted((state_home() / "jobs").glob("*-*")):
+        if job_dir.name != but and _live_run(job_dir) == run:
+            found.append(_mate(job_dir, read_record(job_dir / "job.json")))
+    return found
+
+
+def _mate(job_dir: Path, job: dict[str, Any]) -> str:
+    tree = job.get("worktree")
+    branch = tree.get("branch") if isinstance(tree, dict) else None
+    where = f", branch {branch}" if branch else ", read-only" if job.get("access") == "read" else ""
+    return f"{job_dir.name} ({runboard.clean(job.get('label'))}{where})"
+
+
+def board_link(job: dict[str, Any], run: str | None, number: int) -> providers.BoardLink | None:
+    if not run:
+        return None
+    python, home = Path(sys.executable).as_posix(), state_home().resolve().as_posix()
+    link = providers.BoardLink(
+        server=(python, "-I", "-m", "tern_orchestrator.board_server", home, run, job["id"], str(number)),
+        badge=(python, "-I", "-S", Path(__file__).with_name("badge.py").as_posix(), job["provider"], f"{home}/boards/{run}", job["id"]),
+        folder=str(state_home().resolve() / "jobs" / job["id"] / f"turn-{number}" / "board"),
+    )
+    return link if providers.can_use_board(job["provider"], link) else None
 
 
 def board() -> dict[str, list[Any]]:
-    """Who works where, and what they noted, for `centaur status` and `centaur brief`."""
+    """Who works where, and what they noted, for `centaur status` and `centaur brief`. A delegate that must not
+    be influenced gets no notes this way either, and one that shares has those meant for it in its brief."""
+    delegate = NOTES_FLAG in os.environ
     agents, notes, oldest = [], [], time.time() - teamnotes.MAX_AGE_S
     for job_dir in (state_home() / "jobs").glob("*-*"):
         try:
@@ -510,10 +721,10 @@ def board() -> dict[str, list[Any]]:
                 "state": "working" if state in ACTIVE else {"completed": "done", "stopped": "stopped"}.get(state, "failed"),
                 "at": at,
             })
-            if job.get("notes") in ("share", "blind"):
+            if job.get("notes") in ("share", "blind") and not delegate:
                 notes += [
                     {"app": "Tern", "author": n.author, "kind": n.kind, "text": n.text, "folder": job["cwd"], "at": n.at}
-                    for n in _notes_left(job_dir, job["id"], oldest)
+                    for n in _notes_left(job_dir, job["id"], oldest, live=True)
                 ]
         except (OSError, ValueError, LookupError, TypeError, AttributeError):  # one damaged record
             continue
@@ -727,7 +938,8 @@ def spawn(
         raise DelegateError(f"cwd must be an existing absolute folder: {cwd}")
     folder = folder.resolve()
     exe = providers.find_exe(p)
-    lead = lead_pane()
+    caller = _lead()
+    lead = caller["lead_pane"]
 
     delegate_id = f"{provider}-{secrets.token_hex(3)}"
     tree = gitinfo.add_worktree(folder, worktree_home(), delegate_id) if worktree else None
@@ -755,7 +967,7 @@ def spawn(
         }
         known = recall.lines(prompt, folder) if notes == "share" else ""  # may take seconds: not under the lock
         with _state_lock():
-            turn = _start_turn(job, exe, prompt, number=1, resume=None, known=known)
+            turn = _start_turn(job, caller, exe, prompt, number=1, resume=None, known=known)
     except Exception:
         if tree:
             gitinfo.drop_unused_worktree(tree)
@@ -766,6 +978,7 @@ def spawn(
 
 
 def send(delegate_id: str, prompt: str) -> None:
+    caller = _lead()  # asks Tern: not under the lock
     with _state_lock():
         job_dir = _job_dir(delegate_id)
         job = read_json(job_dir / "job.json")
@@ -783,7 +996,7 @@ def send(delegate_id: str, prompt: str) -> None:
         # Unknown means now: better to miss a note than to repeat them all.
         last = read_record(_turns(job_dir)[-1] / "spec.json").get("started_at", time.time())
         turn = _start_turn(
-            job, exe, prompt, number=state["turn"] + 1, resume=state["session_id"], since=last
+            job, caller, exe, prompt, number=state["turn"] + 1, resume=state["session_id"], since=last
         )
     if turn is not None:
         _launch_worker(job, turn)
@@ -821,7 +1034,7 @@ def reroute_delegate(
         write_json(job_dir / "job.json", job)
         last = read_record(_turns(job_dir)[-1] / "spec.json").get("started_at", time.time())
         turn = _start_turn(
-            job, exe, prompt, number=state["turn"] + 1, resume=None, since=last, force_new_worker=True
+            job, _lead_of(job_dir), exe, prompt, number=state["turn"] + 1, resume=None, since=last, force_new_worker=True
         )
     if turn is not None:
         _launch_worker(job, turn)
@@ -834,6 +1047,7 @@ def reroute_delegate(
 
 def _start_turn(
     job: dict[str, Any],
+    lead: dict[str, Any],
     exe: list[str],
     prompt: str,
     number: int,
@@ -864,15 +1078,28 @@ def _start_turn(
         session_dir=session_dir,
         in_git=job["git"] is not None,
     )
+    prompt = teamnotes.without_board(prompt)  # a handoff quotes the old brief; this turn's own words come below
     mode = job.get("notes", "off")  # jobs from before there were notes
-    notes = _team_notes(job, since) if mode == "share" else []
-    full, shared = teamnotes.brief(prompt, notes, mode, known)
+    siblings = _siblings(job, lead) if mode == "share" else []
+    notes = _team_notes(siblings, lead, since)
+    run, beside = _run_for(job, siblings)
+    link = board_link(job, run, number)
+
+    def compose(link: providers.BoardLink | None) -> tuple[list[str], str | None, str, int, str]:
+        full, count = teamnotes.brief(prompt, notes, mode, known, beside if link else ())
+        try:
+            return (*build(prompt=full, board=link), full, count, known)
+        except DelegateError:  # agy's brief has to fit on a command line: the lead's own words come first
+            if link:
+                raise
+            return (*build(prompt=prompt), prompt, 0, "")
+
     try:
-        argv, stdin = build(prompt=full)
-        prompt = full
-    except DelegateError:  # agy's brief has to fit on a command line: the lead's own words come first
-        argv, stdin = build(prompt=prompt)
-        shared, known = 0, ""
+        made = compose(link)
+    except DelegateError:
+        if link is None:
+            raise
+        link, made = None, compose(None)
     if number == 1:
         job_dir.mkdir()
     turn = job_dir / f"turn-{number}"
@@ -880,7 +1107,17 @@ def _start_turn(
         turn.mkdir()  # also the lock: two chats can't start the same turn
     except FileExistsError:
         raise DelegateError(f"another chat just sent {job['id']} a prompt") from None
+    if link:
+        try:
+            providers.write_board_files(job["provider"], link)
+        except OSError:
+            link, made = None, compose(None)
+    argv, stdin, prompt, shared, known = made
+    run = run if link else None
     (turn / "prompt.md").write_text(prompt, encoding="utf-8", newline="")
+    if run:
+        with suppress(DelegateError, OSError):  # the others then don't hear that it started, no more
+            open_board(run).join(job["id"], number)
     reuse = (not force_new_worker) and number > 1 and _worker_alive(job_dir)
     if not reuse:
         # Revoke the old generation before making the spec visible.
@@ -898,6 +1135,8 @@ def _start_turn(
             "session_id": session,
             "started_at": time.time(),
             "team_notes": shared,
+            "board": run,
+            **{k: lead.get(k) for k in ("lead_pane", "lead_chat", "lead_server")},
             "earlier_notes": known.count("\n- "),
         },
     )
@@ -928,7 +1167,7 @@ def _launch_worker(job: dict[str, Any], turn: Path) -> None:
             if turn.is_dir() and not (turn / "claim.json").exists():
                 write_json(
                     turn / "result.json",
-                    {"status": "failed", "error": f"could not open a tab: {e}"},
+                    {"status": "failed", "error": f"could not open a tab: {e}", "never_opened": True},
                 )
         raise
     if isinstance(block_id, int):
@@ -936,11 +1175,13 @@ def _launch_worker(job: dict[str, Any], turn: Path) -> None:
             if not turn.is_dir() or _turns(job_dir)[-1] != turn or (job_dir / "shutdown").exists():
                 return
             job["pane"] = block_id
-            write_json(job_dir / "job.json", job)
+            saved = read_json(job_dir / "job.json") or job  # the worker may have moved to another provider by now
+            saved["pane"] = block_id
+            write_json(job_dir / "job.json", saved)
             owner = read_json(job_dir / "worker.json") or {}
             state, _ = _turn_status(turn)
             write_pane_record(
-                job,
+                saved,
                 block_id,
                 status=state,
                 turn=number,

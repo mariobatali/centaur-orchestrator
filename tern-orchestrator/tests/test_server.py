@@ -24,6 +24,7 @@ TOOLS = {
     "delegate_status",
     "delegate_wait",
     "delegate_send",
+    "delegate_board",
     "delegate_stop",
     "chat_handoff",
 }
@@ -76,7 +77,7 @@ def test_wait_times_out_without_stopping_anything(fake, repo):
 
 def test_wait_for_any_returns_when_the_first_finishes(fake, repo):
     results = call(
-        ("delegate_spawn", {"provider": "claude", "prompt": "SLEEP", "cwd": str(repo)}),
+        ("delegate_spawn", {"provider": "claude", "prompt": "SLEEP", "label": "slow", "cwd": str(repo)}),
         ("delegate_spawn", {"provider": "claude", "prompt": "quick", "cwd": str(repo)}),
         (
             "delegate_wait",
@@ -112,7 +113,7 @@ def test_delegates_can_not_spawn_delegates(fake, repo, monkeypatch):
     assert is_error and "itself a delegate" in message
 
 
-def test_stdio_server_lists_exactly_six_tools():
+def test_stdio_server_lists_exactly_these_tools():
     params = StdioServerParameters(
         command=sys.executable, args=["-m", "tern_orchestrator"], env=dict(os.environ)
     )

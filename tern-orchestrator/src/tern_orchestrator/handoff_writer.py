@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from . import DelegateError, panel, providers
+from . import DelegateError, panel, providers, teamnotes
 
 GLIMMER_HEALTH_URL = "http://127.0.0.1:8080/health"
 GLIMMER_BOOT_TIMEOUT_S = 45.0
@@ -387,6 +387,7 @@ def collect_turn_context(
     """Gather the original brief, partial progress, error, and live worktree diff."""
     prompt_file = turn / "prompt.md"
     brief = prompt_file.read_text(encoding="utf-8", errors="replace").strip() if prompt_file.is_file() else ""
+    brief = teamnotes.without_board(brief)  # whoever takes over has none
     logs: list[str] = []
     for log_path in sorted(turn.glob("stdout*.log")):
         text = log_path.read_text(encoding="utf-8", errors="replace")

@@ -600,7 +600,8 @@ def _leave_a_card(chat: str, block: int, *, pane_override: int | None = None) ->
                 max_seq = seq
         jobs.write_json(
             kept / f"{pane}.json",
-            {"pane": pane, "to": block, "chat": chat, "at": int(now), "at_exact": now, "seq": max_seq + 1, "earlier": earlier[:MOVES_KEPT]},
+            # For a chat whose app gives its helpers no id: the server that moves it is the one that started them.
+            {"pane": pane, "to": block, "chat": chat, "server": None if pane_override is not None or chat.startswith("omp-") else jobs._CHAT, "at": int(now), "at_exact": now, "seq": max_seq + 1, "earlier": earlier[:MOVES_KEPT]},
         )
     except OSError:
         return False  # it stays a tab

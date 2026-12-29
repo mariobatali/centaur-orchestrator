@@ -1,6 +1,7 @@
 """What the owner switched off is never reached, and a chat that was moved doesn't lead."""
 
 import json
+import time
 
 import pytest
 from test_server import call
@@ -271,12 +272,77 @@ def test_outside_tern_nothing_counts_as_moved(desk, monkeypatch):
     assert not spawn()[0]
 
 
-def test_moved_protection_tracks_chat_identity_and_direction(desk, monkeypatch):
+FIRST, SECOND = "00000000-0000-0000-0000-000011111111", "00000000-0000-0000-0000-000022222222"
+
+
+@pytest.fixture
+def claude(monkeypatch, tmp_path):
+    """`claude(session)`: Claude, and so its MCP server, starts now with that session. `saved` says if it has a transcript."""
+    folder = tmp_path / "claude" / "projects" / "p"
+    folder.mkdir(parents=True)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+
+    def start(session, saved=True):
+        monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", session)
+        monkeypatch.setattr(jobs, "_BEGAN", time.time() + 0.001)
+        if saved:
+            (folder / f"{session}.jsonl").write_text("{}", encoding="utf-8")
+
+    return start
+
+
+def test_a_moved_chat_stays_moved_after_a_clear(desk, claude):
+    """Claude keeps giving its MCP server the id from before the `/clear`, so that id can't free the pane."""
+    started, _, _, _ = desk
+    claude(FIRST)
+    time.sleep(0.02)
+    assert handover._leave_a_card("claude-22222222", 20, pane_override=10)  # what was on screen when Route was pressed
+    assert spawn()[0] and not started
+    claude(SECOND)  # opened again
+    assert spawn()[0] and not started
+    claude("00000000-0000-0000-0000-000033333333", saved=False)  # `--continue` can pass on an id that no chat has
+    assert spawn()[0] and not started
+    claude("00000000-0000-0000-0000-000033333333")  # a chat of its own, begun since
+    assert not spawn()[0] and len(started) == 1
+
+
+def test_a_handoff_after_a_clear_leaves_a_card(desk, claude, monkeypatch):
+    asked = []
+    listed = {"calls": [{"id": "claude-22222222"}]}
+    monkeypatch.setattr(handover, "_listed", lambda *a, **kw: asked.append(a) or listed["calls"])
+    claude(FIRST)
+    assert handover._called_from("claude-22222222", "a note of some length")  # the call is saved there
+    assert not handover._called_from("claude-11111111", "a note of some length")
+    listed["calls"] = [{"id": "claude-11111111"}, {"id": "claude-22222222"}]  # both once made this call: the app decides
+    assert handover._called_from("claude-11111111", "") and not handover._called_from("claude-22222222", "")
+    listed["calls"] = []  # not saved yet
+    assert handover._called_from("claude-11111111", "") and not handover._called_from("claude-22222222", "")
+    assert asked[0][2:] == ("--calling", "chat_handoff", "a note of some length")
+
+
+def test_each_chat_moved_out_of_a_pane_is_remembered(desk, claude):
+    started, _, _, open_tabs = desk
+    open_tabs.add(30)
+    assert handover._leave_a_card("claude-11111111", 20, pane_override=10)
+    assert handover._leave_a_card("claude-22222222", 30, pane_override=10)
+    time.sleep(0.02)
+    for session, to in ((FIRST, 20), (SECOND, 30)):
+        claude(session)
+        assert jobs.moved_to(10, chat=jobs.sure_chat_id(10)) == to
+    claude("00000000-0000-0000-0000-000033333333")
+    assert not spawn()[0] and len(started) == 1
+    assert handover._leave_a_card("claude-22222222", 20, pane_override=10)  # again: once is enough
+    rec = jobs.read_record(jobs.state_home() / "moved" / "10.json")
+    assert [m["chat"] for m in rec["earlier"]] == ["claude-11111111"] and "earlier" not in rec["earlier"][0]
+
+
+def test_moved_protection_tracks_chat_identity_and_direction(desk, claude, monkeypatch):
     started, _, _, open_tabs = desk
     open_tabs.update({10, 20})
     assert handover._leave_a_card("claude-11111111", 20, pane_override=10)
     # Different session reused in pane 10 is allowed.
-    monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "00000000-0000-0000-0000-000022222222")
+    time.sleep(0.02)
+    claude(SECOND)
     assert not spawn()[0] and len(started) == 1
     # Same moved session in pane 10 is still refused.
     monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", "00000000-0000-0000-0000-000011111111")
@@ -300,7 +366,7 @@ def test_moved_protection_tracks_chat_identity_and_direction(desk, monkeypatch):
     assert failed and "leads the work now" in said
 
 
-def test_explicit_handoff_with_empty_note_still_protects_old_chat(desk, monkeypatch, tmp_path):
+def test_explicit_handoff_with_empty_note_still_protects_old_chat(desk, claude, monkeypatch, tmp_path):
     started, _, _, open_tabs = desk
     open_tabs.add(20)
     monkeypatch.setenv("TERN_PANE", "10")

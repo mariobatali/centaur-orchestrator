@@ -606,47 +606,17 @@ end
 
 -- Whether auto-continue may type into this chat at all right now. Checked when a resume is armed and
 -- again at the moment it is sent, because hours pass in between.
--- Whether `[overflow] off` in core/routes.toml leaves OpenCode switched off. Only a single valid
--- `[overflow]` table containing a single valid `off = []` line turns it on; anything missing or
--- malformed fails closed (stays off).
+-- Whether `[overflow] off` in core/routes.toml leaves OpenCode switched off. Luau has no TOML parser and a pattern can be
+-- fooled, so `centaur sync-rules` parses it: only when the list is empty does it save the text it read. Any other file,
+-- and any edit since, leaves OpenCode off.
 local function opencode_off(): boolean
-	local ok, text = pcall(tern.fs.read, REPO_ROOT .. "/core/routes.toml", 64 * 1024)
-	if not ok or type(text) ~= "string" then
-		return true
-	end
-	local in_overflow = false
-	local overflow_count = 0
-	local off_count = 0
-	local found_enabled = false
-	local normalized = string.gsub(text, "\r\n", "\n")
-	normalized = string.gsub(normalized, "\r", "\n") .. "\n"
-	for line in string.gmatch(normalized, "([^\n]*)\n") do
-		local trimmed = string.match(line, "^%s*(.-)%s*$") or ""
-		if trimmed == "" or string.sub(trimmed, 1, 1) == "#" then
-			continue
-		end
-		if string.sub(trimmed, 1, 1) == "[" then
-			if string.match(trimmed, "^%[overflow%]%s*$") or string.match(trimmed, "^%[overflow%]%s*#") then
-				overflow_count += 1
-				in_overflow = true
-			else
-				in_overflow = false
-			end
-			continue
-		end
-		if in_overflow then
-			local key, rest = string.match(trimmed, "^([%w_%-]+)%s*=%s*(.*)$")
-			if key == "off" then
-				off_count += 1
-				if string.match(rest, "^%[%s*%]$") or string.match(rest, "^%[%s*%]%s*#") then
-					found_enabled = true
-				else
-					found_enabled = false
-				end
-			end
-		end
-	end
-	return not (overflow_count == 1 and off_count == 1 and found_enabled)
+	local ok, on = pcall(function()
+		local text = tern.fs.read(REPO_ROOT .. "/core/routes.toml", 256 * 1024)
+		local seen = tern.json.decode(tern.fs.read(DELEGATE_STATE .. "/opencode-on.json", 512 * 1024))
+		return type(text) == "string" and text ~= "" and type(seen.routes) == "string"
+			and string.gsub(text, "\r\n", "\n") == string.gsub(seen.routes, "\r\n", "\n")
+	end)
+	return not (ok and on == true)
 end
 
 -- Whether this chat runs on OpenCode while `[overflow] off` in core/routes.toml says that nothing goes there, which it

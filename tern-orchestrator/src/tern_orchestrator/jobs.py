@@ -339,6 +339,7 @@ def lead_pane() -> int | None:
 
 
 _CHAT = uuid.uuid4().hex  # each chat runs its own MCP server
+_BEGAN = time.time()  # when this one started
 
 
 def _short_chat_id(prefix: str, raw: str) -> str | None:
@@ -369,6 +370,30 @@ def caller_chat_id(pane: int | None = None) -> str | None:
     return None
 
 
+def _claude_saved(session: str) -> bool:
+    """Whether Claude has a transcript under this session id. After `--continue` it may pass on one that has none."""
+    if not re.fullmatch(r"[0-9A-Za-z-]+", session):
+        return False
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return any((root / "projects").glob(f"*/{session}.jsonl"))
+
+
+def sure_chat_id(pane: int | None) -> str | None:
+    """`caller_chat_id`, but only when it can prove that this isn't the chat that was moved out of the pane.
+
+    Claude and Codex give the id their MCP server was started with, which is the chat before a `/clear`. So it says
+    nothing about a move made while this server was already running, whatever chat was on screen then.
+    """
+    cid = caller_chat_id(pane)
+    if cid is None or pane is None or cid.startswith("omp-"):
+        return cid  # OMP's is read from its files on each call
+    if _BEGAN <= move_time(read_record(state_home() / "moved" / f"{pane}.json"))[0]:
+        return None
+    if cid.startswith("claude-") and not _claude_saved(os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()):
+        return None
+    return cid
+
+
 def move_time(rec: dict[str, Any]) -> tuple[float, int]:
     """Comparable timestamp for a moved-chat record: `(float_seconds, seq)`."""
     exact = rec.get("at_exact")
@@ -391,15 +416,17 @@ def moved_to(pane: int | None, *, chat: str | None = None) -> int | None:
     """The tab that leads this pane's chat now, if the chat was moved there and that tab is still open.
 
     Follows only moves at or after the previous hop so `A -> B -> A` leaves `A` as the lead and marks
-    `B` as moved away. When `chat` is known, a move recorded for a different chat id is ignored.
+    `B` as moved away. When `chat` is known, only a move of that chat counts, also one from before another
+    chat was moved out of the same pane.
     """
     if pane is None:
         return None
-    first = read_record(state_home() / "moved" / f"{pane}.json")
+    latest = read_record(state_home() / "moved" / f"{pane}.json")
+    before = latest.get("earlier")
+    moves = [latest, *(m for m in (before if isinstance(before, list) else []) if isinstance(m, dict))]
+    first = next((m for m in moves if _same_chat_id(m.get("chat"), chat)), {})
     to = first.get("to")
     if not isinstance(to, int) or to == pane:
-        return None
-    if not _same_chat_id(first.get("chat"), chat):
         return None
     prev_time = move_time(first)
     seen, at = {pane}, pane

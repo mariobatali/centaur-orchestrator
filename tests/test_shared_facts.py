@@ -259,6 +259,25 @@ class MachineTests(unittest.TestCase):
             shared = json.loads((home / ".omp" / "agent" / "centaur-panel.json").read_text(encoding="utf-8"))
             self.assertEqual(shared, routes.panel(routes.load_routes(REPO_ROOT)))
 
+    def test_sessions_hears_of_opencode_only_when_toml_says_so(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, home = self.workspace(tmp)
+            routes_toml, stamp = repo / "core" / "routes.toml", repo / "tern-orchestrator" / ".state" / "opencode-on.json"
+            text = routes_toml.read_text(encoding="utf-8")
+            self.sync(repo, home)
+            self.assertFalse(stamp.exists())
+            quoted = text + '\n[note]\nsays = """\n[overflow]\noff = []\n"""\n'
+            routes_toml.write_text(quoted, encoding="utf-8")
+            self.sync(repo, home)
+            self.assertFalse(stamp.exists())
+            on = text.replace('off = ["opencode"]', "off = []")
+            self.assertNotEqual(on, text)
+            routes_toml.write_text(on, encoding="utf-8")
+            self.assertEqual(self.sync(repo, home, check=True), 1)
+            self.sync(repo, home)
+            self.assertEqual(json.loads(stamp.read_text(encoding="utf-8")), {"routes": on})
+            self.assertEqual(self.sync(repo, home, check=True), 0)
+
     def test_a_model_change_reaches_every_generated_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             facts = {"generated": {"notes.md": "tern-rows"}}

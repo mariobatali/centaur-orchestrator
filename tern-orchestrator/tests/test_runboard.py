@@ -212,6 +212,9 @@ KEY = "sk-" + "a1B2" * 6
         ("the token count and the secret door", "the token count and the secret door"),
         (None, ""),
         ("GITHUB_TOKEN=" + "abc1234", "GITHUB_TOKEN=[key removed]"),
+        ("accessToken=" + "abcd123456", "accessToken=[key removed]"),
+        ("authtoken: " + "abcd123456", "authtoken: [key removed]"),
+        ('{"slackToken": "' + 'abcd123456"}', '{"slackToken": [key removed]}'),
         ("API_TOKEN: " + "abcdefgh123456", "API_TOKEN: [key removed]"),
         ("password=" + "hunter2", "password=[key removed]"),
         ("-----BEGIN\tRSA PRIVATE KEY----- abc", "[key removed]"),
@@ -461,8 +464,8 @@ def test_agy_keeps_the_owners_rules(link, tmp_path, monkeypatch):
     assert argv[argv.index("--add-dir") + 1] == str(Path(link.folder, "agy"))
     assert rules(access="read")[0]["allow"] == [providers.AGY_READ_RULE, providers._AGY_BOARD_RULE]
     settings.write_text("{broken")
-    given, argv = rules()  # better no board than the owner's rules gone
-    assert given is None and "--add-dir" not in argv
+    with pytest.raises(DelegateError, match="can't be read"):  # better no board than the owner's rules gone
+        rules()
 
 
 def test_a_path_that_needs_quotes_only_costs_the_badge(link):
@@ -534,7 +537,7 @@ def test_cleaning_twice_changes_nothing_whatever_it_is_given():
         assert runboard._key(runboard._key(text)) == runboard._key(text), ascii(text)
 
 
-@pytest.mark.parametrize("key", ["e\u200b\u0301.py", "\u0130x", "a\u2028b"])
+@pytest.mark.parametrize("key", ["e\u200b\u0301.py", "\u0130x", "a\u2028b", "src/a.py", "a"])
 def test_an_odd_name_still_has_one_holder(board, key):
     board.claim(A, 1, key)
     with pytest.raises(DelegateError, match=A):
@@ -586,7 +589,7 @@ def test_another_chat_cannot_open_the_board_and_a_moved_one_can(quick, repo, mon
         jobs.board_of(one)
     path = jobs.state_home() / "jobs" / one / "job.json"
     path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "parent_pane": 5}), "utf-8")
-    monkeypatch.setattr(jobs, "moved_to", lambda pane: 77 if pane == 5 else None)
+    monkeypatch.setattr(jobs, "moved_to", lambda pane, chat=None: 77 if pane == 5 else None)
     assert jobs.board_of(one) == spec(one)["board"]
 
 
@@ -651,3 +654,89 @@ def test_a_cli_without_a_board_does_not_inherit_the_words_about_it():
     full, _ = teamnotes.brief("Do it.", [], "share", "", ["codex-bbbbbb (parser)"])
     bare, _ = teamnotes.brief("Do it.", [], "share")
     assert teamnotes.BESIDE in full and teamnotes.without_board(full) == bare == teamnotes.without_board(bare)
+
+
+# -- and by the second ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("same", ["./src/a.py", "src//a.py", "SRC\\\\A.py", ".\\src\\a.py", "src/x/../a.py", "src/a.py.", "src./a.py ", "src/a.py/"])
+def test_every_way_to_write_a_path_is_one_claim(board, same):
+    board.claim(A, 1, "src/a.py")
+    with pytest.raises(DelegateError, match=A):
+        board.claim(B, 1, same)
+    board.claim(B, 1, "src/b.py")
+
+
+@pytest.mark.parametrize("nothing", ["", ".", "./", "..."])
+def test_a_path_to_nothing_is_no_claim(board, nothing):
+    with pytest.raises(DelegateError, match="key must name"):
+        board.claim(A, 1, nothing)
+
+
+def test_a_file_has_one_name_in_every_worktree(quick, repo):
+    names = set()
+    for provider in ("claude", "codex"):
+        one = jobs.spawn(provider, "a", str(repo), notes="share", worktree=True)
+        cwd = json.loads((jobs.state_home() / "jobs" / one / "job.json").read_text("utf-8"))["cwd"]
+        names.add(jobs.from_repo_root(one, str(Path(cwd, "src", "a.py"))))
+    assert names == {"src/a.py"}
+    elsewhere = str(repo.parent / "else.py")
+    assert jobs.from_repo_root(one, elsewhere) == elsewhere and jobs.from_repo_root(one, "parser tests") == "parser tests"
+
+
+def test_a_new_chat_in_the_same_tab_starts_its_own_board(quick, repo, monkeypatch):
+    monkeypatch.setattr(jobs, "sure_chat_id", lambda pane: "codex-old")
+    one = jobs.spawn("claude", "a", str(repo), notes="share")
+    monkeypatch.setattr(jobs, "sure_chat_id", lambda pane: "codex-new")
+    with pytest.raises(DelegateError, match="another chat"):
+        jobs.board_of(one)
+    with pytest.raises(DelegateError, match="no delegate of this chat"):
+        jobs.board_of(None)
+    two = jobs.spawn("claude", "a", str(repo), notes="share")
+    assert spec(two)["board"] != spec(one)["board"] and jobs.board_of(None) == spec(two)["board"]
+
+
+def test_of_two_chats_moved_out_of_a_tab_each_keeps_its_own(quick, repo, monkeypatch):
+    monkeypatch.setattr(jobs, "sure_chat_id", lambda pane: "codex-first")
+    one = jobs.spawn("claude", "a", str(repo), notes="share")
+    path = jobs.state_home() / "jobs" / one / "job.json"
+    path.write_text(json.dumps({**json.loads(path.read_text("utf-8")), "parent_pane": 5}), "utf-8")
+    monkeypatch.setattr(jobs.tern, "pane_info", lambda pane: {"alive": True})
+    moved = jobs._state_dir("moved") / "5.json"
+    moved.write_text(json.dumps({"to": 9, "at": 20, "chat": "codex-second", "earlier": [{"to": 8, "at": 10, "chat": "codex-first"}]}))
+    monkeypatch.setattr(jobs, "lead_pane", lambda: 9)
+    with pytest.raises(DelegateError, match="another chat"):
+        jobs.board_of(one)
+    monkeypatch.setattr(jobs, "lead_pane", lambda: 8)
+    assert jobs.board_of(one) == spec(one)["board"]
+
+
+def test_a_handoff_does_not_pass_on_the_words_about_the_board(tmp_path):
+    from tern_orchestrator import handoff_writer
+
+    (tmp_path / "prompt.md").write_text(teamnotes.brief("Do it.", [], "share", "", ["codex-bbbbbb (parser)"])[0], "utf-8")
+    told = handoff_writer.collect_turn_context(tmp_path, {"model": "m", "cwd": str(tmp_path), "git": None}, "codex", {}, "")
+    assert "Do it." in told and teamnotes.BESIDE not in told
+
+
+def test_a_lock_held_for_a_moment_is_waited_for_and_one_held_for_good_is_not(tmp_path, monkeypatch):
+    monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
+    order = []
+
+    def hold():
+        with jobs._state_lock("boards"):
+            order.append("held")
+            time.sleep(0.5)
+            order.append("let go")
+
+    other = threading.Thread(target=hold)
+    other.start()
+    while not order:
+        time.sleep(0.01)
+    with jobs._state_lock("boards"):
+        assert order == ["held", "let go"]
+        if os.name == "nt":
+            monkeypatch.setattr(jobs, "LOCK_WAIT_S", 0.1)
+            with pytest.raises(OSError), jobs._state_lock("boards"):
+                pass
+    other.join()

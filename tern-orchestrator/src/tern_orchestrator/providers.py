@@ -534,8 +534,10 @@ def build_command(
         if read_only:
             settings["permissions"] = {"allow": [AGY_READ_RULE], "deny": [AGY_READ_DENY_RULE]}
             prompt = AGY_READ_NOTE + ("" if in_git else AGY_NO_GIT_NOTE) + prompt
-        if board and (rules := settings.get("permissions", _agy_permissions())) is not None:
-            # A tool without a rule would end the whole run, so without one the board stays out.
+        if board:
+            if (rules := settings.get("permissions", _agy_permissions())) is None:
+                raise DelegateError("agy's own permission rules can't be read, so no rule for the board can be added to them")
+            # A call to a tool without a rule would end the whole run.
             settings["permissions"] = {**rules, "allow": [*rules.get("allow", []), _AGY_BOARD_RULE]}
             argv += ["--add-dir", str(Path(board.folder, "agy"))]
         argv += ["--settings", json.dumps(settings), "--output-format", "stream-json"]

@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import posixpath
 import re
 import secrets
 import stat
@@ -65,7 +66,7 @@ _SECRETS = (
 _SECRET_PAIR = re.compile(
     # A name that says it holds one. "unexpected token: name" and "cache_key=v2" are ordinary talk.
     r"""(?ix)\b((?:[\w-]*(?:secret|passw(?:or)?d|pwd|(?:api|access|private|signing|encryption|account)[_-]?key)[\w-]*
-      |\w+[_-]token|token(?=\s*=))["']?\s*[:=]\s*)
+      |\w+[_-]token|(?-i:[\w-]*[a-z]Token)|[\w-]*(?:access|auth|api|bearer|refresh|session|id)token|token(?=\s*=))["']?\s*[:=]\s*)
     (?!\[key\ removed\])(?:"[^"]{4,}"|'[^']{4,}'|[^\s"',;]{4,})"""
 )
 
@@ -104,9 +105,15 @@ def _clean_once(text: str) -> str:
 
 
 def _key(text: Any) -> str:
-    """The same for `src\\Parser.py` and `src/parser.py`. What is stored must read back as itself, or two
+    """The same for `.\\src\\Parser.py` and `src/parser.py`. What is stored must read back as itself, or two
     delegates could hold one thing."""
-    return _settled(lambda t: clean(t).replace("\\", "/").casefold(), text) if isinstance(text, str) else ""
+    return _settled(_key_once, text) if isinstance(text, str) else ""
+
+
+def _key_once(text: str) -> str:
+    text = re.sub("/+", "/", clean(text).replace("\\", "/")).casefold()
+    # Windows drops the dots and spaces that end a name.
+    return posixpath.normpath("/".join(p if p in (".", "..") else p.rstrip(". ") for p in text.split("/"))).rstrip(". ")
 
 
 @dataclass(frozen=True)

@@ -41,6 +41,7 @@ _ID = re.compile(r"[a-z]+-[0-9a-f]{6}")
 STARTING_FOR = 60.0  # a tab opens PowerShell and its profile before the worker
 STALE_AFTER = 15.0
 MAX_TEXT = 12_000
+LOCK_WAIT_S = 30.0
 WORKER_FLAG = "TERN_ORCH_WORKER"
 NOTES_FLAG = "TERN_ORCH_NOTES"  # the delegate's notes mode, for the commands it runs
 ACTIVE = ("starting", "running")
@@ -111,7 +112,16 @@ def _state_lock(name: str = "jobs"):
         if os.name == "nt":
             import msvcrt
 
-            msvcrt.locking(lock.fileno(), msvcrt.LK_LOCK, 1)
+            # LK_LOCK looks only once a second and gives up after ten, which a busy moment can outlast.
+            give_up = time.monotonic() + LOCK_WAIT_S
+            while True:
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError:
+                    if time.monotonic() >= give_up:
+                        raise
+                    time.sleep(0.02)
         else:
             import fcntl
 
@@ -544,7 +554,11 @@ def _run_for(job: dict[str, Any], siblings: list[tuple[Path, dict[str, Any]]]) -
     if job.get("notes") != "share" or job["provider"] not in providers.BOARD_PROVIDERS or os.environ.get("TERN_ORCH_BOARD") == "off":
         return None, []
     with suppress(DelegateError, *_DAMAGED):
-        beside = [(run, d, other) for d, other in siblings if other.get("notes") == "share" and (run := _live_run(d))]
+        beside = [
+            (run, d, other)
+            for d, other in siblings
+            if other.get("notes") == "share" and _same_chat_id(other.get("lead_chat"), job.get("lead_chat")) and (run := _live_run(d))
+        ]
         if beside:
             run = beside[0][0]
             return run, [_mate(d, other) for its, d, other in beside if its == run]
@@ -553,29 +567,48 @@ def _run_for(job: dict[str, Any], siblings: list[tuple[Path, dict[str, Any]]]) -
     return None, []
 
 
-def live_runs(team: str | None = None) -> dict[str, dict[str, Any]]:
-    """The boards in use, with one of the delegates on each. `team`: only that lead chat's."""
+def live_runs(pane: int | None = None, *, mine: bool = False) -> dict[str, dict[str, Any]]:
+    """The boards in use, with one of the delegates on each. `mine`: only those of the chat in `pane`."""
+    chat = sure_chat_id(pane) if mine else None
     found: dict[str, dict[str, Any]] = {}
     for job_dir in (state_home() / "jobs").glob("*-*"):
         if run := _live_run(job_dir):
             job = read_record(job_dir / "job.json")
-            if team is None or job.get("team") == team:
+            if not mine or _leads(job, pane, chat):
                 found[run] = job
     return found
+
+
+def _leads(job: dict[str, Any], pane: int | None, chat: str | None) -> bool:
+    """Whether the chat in `pane` gave out that job. A new chat in the same tab did not, and a chat that was moved
+    brought its delegates along. An app that doesn't say which chat is calling gets the benefit of the doubt."""
+    if job.get("team") == _team(pane) and _same_chat_id(job.get("lead_chat"), chat):
+        return True
+    old = job.get("parent_pane")
+    return pane is not None and isinstance(old, int) and moved_to(old, chat=job.get("lead_chat")) == pane
+
+
+def from_repo_root(delegate_id: str, key: str) -> str:
+    """The same name for a file in every worktree: delegates on one repo each see it under another folder."""
+    path = Path(key.strip())
+    if path.is_absolute():
+        with suppress(DelegateError, *_DAMAGED):
+            root = gitinfo.repo_root(Path(read_record(_job_dir(delegate_id) / "job.json")["cwd"]))
+            if root and path.resolve().is_relative_to(root.resolve()):
+                return path.resolve().relative_to(root.resolve()).as_posix()
+    return key
 
 
 def board_of(delegate_id: str | None) -> str:
     """For the lead: the board that delegate is or was last on, or the only one its delegates are using now."""
     if delegate_id:
-        job, pane = read_record(_job_dir(delegate_id) / "job.json"), lead_pane()
-        old = job.get("parent_pane")
-        # A chat that was moved here brought its delegates along.
-        if job.get("team") != _team(pane) and (pane is None or not isinstance(old, int) or moved_to(old) != pane):
+        pane = lead_pane()
+        if not _leads(read_record(_job_dir(delegate_id) / "job.json"), pane, sure_chat_id(pane)):
             raise DelegateError(f"{delegate_id} works for another chat, and a board is only for the chat that leads it")
         if run := read_record(_turns(_job_dir(delegate_id))[-1] / "spec.json").get("board"):
             return run
         raise DelegateError(f"{delegate_id} has no board: judges, blind explorers and omp delegates work without one")
-    runs = live_runs(_team(lead_pane()))
+    runs = live_runs(lead_pane(), mine=True)
     if len(runs) == 1:
         return next(iter(runs))
     if not runs:
@@ -872,6 +905,7 @@ def spawn(
             "parent_window": _origin_window(),
             "notes": notes,
             "team": _team(lead),
+            "lead_chat": sure_chat_id(lead),
             "repo": gitinfo.repo_key(folder),
             "pane": None,
             "created_at": time.time(),

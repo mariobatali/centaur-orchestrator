@@ -67,7 +67,7 @@ Notes come when a delegate is done. The live board is for the ones still at work
 repo, for the same lead chat, and at work at the same time, get one more tool, `board`.
 
 - **Post** a line the others can use now: `fact`, `fail`, `question` or `done`, up to 320 characters.
-- **Claim** a file or piece of work before starting it. Two delegates can't hold the same one. A claim ends when it is
+- **Claim** a file (by its path from the repo's root) or piece of work before starting it. Two delegates can't hold the same one. A claim ends when it is
   released, after 15 minutes (60 at most), or as soon as its holder's turn ends, however it ends.
 - **Read** what is new, who is at work and who holds what: the newest 16 lines, with places kept for the last four
   dead ends and the last four lines from the lead. The rest is a page away.
@@ -84,7 +84,8 @@ tool, op=read]`: counts only, once per arrival, and ordinary facts wait until th
 | `omp` | no board: its delegates run without MCP and extensions, and keep the notes |
 
 A judge or isolated explorer (`notes="blind"`) is started without the tool, the hook or any word that a board exists.
-`tern-orch agents` hides all notes from the commands a delegate runs. That keeps an honest agent independent; it is
+`tern-orch agents`, which feeds `centaur status` for you and your leads in any app, hides all notes from the commands a
+delegate runs. That keeps an honest agent independent; it is
 no wall against one that goes looking through `.state/` with a shell.
 
 It is one file per run, `.state/boards/<run>/log.ndjson`, written under a lock that a crash lets go of. Invisible

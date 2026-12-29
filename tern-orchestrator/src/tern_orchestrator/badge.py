@@ -61,11 +61,11 @@ def look(folder: str, me: str) -> str:
         urgent = urgent or name not in ("fact", "done")
         counts[name] = counts.get(name, 0) + 1
     tell = urgent or sum(counts.values()) >= ROUTINE
-    cursors, new = os.path.dirname(hint), f"{hint}.{os.getpid()}.tmp"
+    cursors, new = os.path.dirname(hint), f"{hint}.{os.urandom(4).hex()}.tmp"
     os.makedirs(cursors, exist_ok=True)
     if os.path.islink(cursors) or os.path.isjunction(cursors):
         return ""
-    with open(new, "w", encoding="ascii") as file:
+    with open(new, "x", encoding="ascii") as file:
         file.write(f"{size} {len(lines) if tell else told}")
     os.replace(new, hint)  # not written over: what stands there could be a link to some other file
     if not tell:

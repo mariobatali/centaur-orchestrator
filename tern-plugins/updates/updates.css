@@ -1,0 +1,37 @@
+/* The phone app ignores plugin CSS, so host.luau does the layout with Tern's own elements and this sheet
+   only polishes the desktop, in the same look as the Sessions page. */
+.sf-main[data-surface='plugin.updates.page'] {
+	--sans: 'Atkinson Hyperlegible', 'Atkinson Hyperlegible Next', 'Geist', -apple-system, 'SF Pro Text', system-ui, sans-serif;
+	font-family: var(--sans);
+	font-size: 14.5px;
+	line-height: 1.4;
+	font-variant-numeric: tabular-nums;
+	/* One readable column, centered; the scrollbar stays at the pane's edge. */
+	padding: 14px max(8px, calc(50% - 400px)) 24px;
+}
+.sf-main[data-surface='plugin.updates.page'] [data-role='ledger-top'] .sf-t-title {
+	font-size: 18px;
+	font-weight: 700;
+}
+.sf-main[data-surface='plugin.updates.page'] [data-role='ledger-head'] .sf-t-title {
+	font-size: 16px;
+	font-weight: 700;
+}
+.sf-main[data-surface='plugin.updates.page'] [data-role='ledger-sub'] { font-size: 13.5px; }
+.sf-main[data-surface='plugin.updates.page'] .sf-button {
+	font-size: 14px;
+	font-weight: 600;
+}
+.sf-main[data-surface='plugin.updates.page'] [data-role='ledger-row'] { padding: 4px 0; }
+/* Tapered hairlines: faint between rows, stronger between sections. */
+.sf-main[data-surface='plugin.updates.page'] [data-role='ledger-div']::before {
+	background: linear-gradient(90deg, color-mix(in srgb, var(--t1) 15%, transparent) 85%, transparent);
+}
+.sf-main[data-surface='plugin.updates.page'] [data-role='ledger-sec-div'] {
+	height: 1px !important;
+	min-height: 1px !important;
+	margin: 14px 0 8px;
+}
+.sf-main[data-surface='plugin.updates.page'] [data-role='ledger-sec-div']::before {
+	background: linear-gradient(90deg, color-mix(in srgb, var(--t1) 28%, transparent), color-mix(in srgb, var(--t1) 18%, transparent) 72%, transparent);
+}

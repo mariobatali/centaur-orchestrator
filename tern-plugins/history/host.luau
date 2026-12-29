@@ -143,6 +143,33 @@ local function clamp_custom(from_iso: any, to_iso: any, today: string): (string,
 	return f, t
 end
 
+-- history.mjs paints Codex and one cost type nearly white, which a light theme swallows, and a page can't tell
+-- which theme a phone uses. So the palette is swapped for one that reads on both: a PNG keeps it in one
+-- chunk of eleven colours, in the order of INK there. Any other picture passes through as it is.
+local PALETTE = "\0\0\0\128\132\142\128\132\142"
+	.. "\127\134\146\217\113\63\139\122\209\31\150\141" -- codex, claude, antigravity, omp
+	.. "\74\143\214\192\127\30\168\108\193\58\154\98" -- input, cache read, cache write, output
+
+local function crc32(bytes: string): number
+	local c = 0xFFFFFFFF
+	for i = 1, #bytes do
+		c = bit32.bxor(c, string.byte(bytes, i))
+		for _ = 1, 8 do
+			c = bit32.bxor(bit32.rshift(c, 1), if bit32.band(c, 1) == 1 then 0xEDB88320 else 0)
+		end
+	end
+	return bit32.bxor(c, 0xFFFFFFFF)
+end
+
+local function recolor(png: string): string
+	local at = string.find(png, "PLTE", 1, true)
+	if not at or string.sub(png, at - 4, at - 1) ~= string.pack(">I4", #PALETTE) then
+		return png
+	end
+	local chunk = "PLTE" .. PALETTE
+	return string.sub(png, 1, at - 1) .. chunk .. string.pack(">I4", crc32(chunk)) .. string.sub(png, at + #chunk + 4)
+end
+
 -- A picture history.mjs drew, sent once per change. Narrow pages use these because the phone app
 -- ignores this plugin's style sheet and an older one can't stack bars. Rows there use layout props only.
 local function picture(s: any, name: string, alt: string, w: number, h: number, stamp: any?): any
@@ -150,7 +177,7 @@ local function picture(s: any, name: string, alt: string, w: number, h: number, 
 	local key_at: any = if stamp ~= nil then stamp elseif doc then doc.updated else 0
 	if not seen or seen.at ~= key_at then
 		local ok, id = pcall(function()
-			return s.cx:blob(tern.fs.read(tern.plugin.data .. "/pictures/" .. name .. ".png", 256 * 1024), "image/png")
+			return s.cx:blob(recolor(tern.fs.read(tern.plugin.data .. "/pictures/" .. name .. ".png", 256 * 1024)), "image/png")
 		end)
 		seen = { at = key_at, id = if ok then id else nil }
 		s.blobs[name] = seen
@@ -162,19 +189,94 @@ local function dot(s: any, name: string): any
 	return picture(s, "dot-" .. name, "", 9, 9)
 end
 
--- Name and detail on the left, amounts on the right edge.
-local function pair(key: string, icon: string, title: string, detail: any, main: string, side: string): any
-	return role(node("row", { gap = "md", justify = "between" }, {
-		node("row", { gap = "md", grow = 1, shrink = 1 }, {
-			node("icon", { name = icon }),
-			node("col", { gap = "none", shrink = 1 }, { ui.text(ui.span(title, "strong")), detail }),
-		}),
-		node("col", { gap = "none", align = "end", shrink = 0 }, { ui.text(ui.span(main, "strong")), ui.text(ui.span(side, "muted")) }),
-	}), "history-row", key)
+-- Page parts -----------------------------------------------------------------
+-- The phone app ignores history.css, so everything that holds the page together is a prop here: sizes come in
+-- lines and cells, dividers are Tern's own rules. The same look as the Sessions page (../sessions).
+
+local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb; tools without a box keep it
+local TAP = { w = "6.2ch", h = TAP_H.h }
+local SLIM = { h = "2.1lines" } -- filters and steppers
+
+local function text(key: string, spans: any, props: any?): any
+	local n = ui.text(spans)
+	n.p = n.p or {}
+	n.p.key = key
+	for k, v in props or {} do n.p[k] = v end
+	return n
 end
 
-local function segmented(key: string, items: { any }, active: string): any
-	return node("tabs", { key = key, variant = "segmented", items = items, active = active })
+local function heading(key: string, title: string, about: string?): any
+	local spans = { ui.span(title, "title strong") }
+	if about then table.insert(spans, ui.span("  " .. about, "muted")) end
+	return node("row", { key = key, role = "ledger-head", align = "center", min = { h = "2.1lines" } }, {
+		text("label", spans, { grow = 1, basis = 0 }),
+	})
+end
+
+local function row_divider(key: string): any
+	return node("rule", { key = key, role = "ledger-div", max = { h = "0.55lines" } })
+end
+
+local function section_divider(key: string): any
+	return node("rule", { key = key, role = "ledger-sec-div", max = { h = "1.1lines" } })
+end
+
+local function space(key: string): any
+	return node("spacer", { key = key, size = "xs" })
+end
+
+local function problem(key: string, title: string, why: string): any
+	return node("row", { key = key, gap = "sm", align = "start" }, {
+		node("icon", { key = "ic", name = "warn", tone = "error" }),
+		text("why", { ui.span(title .. "  ", "strong error"), ui.span(why, "") }, { grow = 1, basis = 0 }),
+	})
+end
+
+-- What the page is about: slices as wide as their words, and only the current one is lit.
+local function slices(s: any, key: string, items: { any }, active: string): any
+	local kids = {}
+	for _, it in items do
+		table.insert(kids, ui.button(it[2], { key = it[1], variant = "quiet", on = it[1] == active, min = SLIM,
+			grow = if s.narrow then 1 else nil, actions = { click = key .. "=" .. it[1] } }))
+	end
+	return node("row", { key = key, role = "ledger-choices", gap = "none" }, kids)
+end
+
+-- How it is shown: a small joined switch. Its taps come as `select` events, with this key at the end of the id.
+local function switch(key: string, items: { any }, active: string): any
+	local tabs = {}
+	for _, it in items do table.insert(tabs, { id = it[1], label = it[2] }) end
+	return node("tabs", { key = key, variant = "segmented", items = tabs, active = active, shrink = 0 })
+end
+
+-- Name and detail on the left, amounts on the right edge. A wide page spreads them over one line of columns.
+local function pair(s: any, key: string, icon: string, title: string, detail: any, main: string, side: string): any
+	local name = text("name", ui.span(title, "strong"), { role = "ledger-title" })
+	local big = text("main", ui.span(main, "strong"), { wrap = "none", role = "ledger-title" })
+	local small = text("side", ui.span(side, "muted"), { wrap = "none", role = "ledger-sub" })
+	local kids: { any } = { node("icon", { key = "ic", name = icon }) }
+	if s.narrow then
+		table.insert(kids, node("col", { key = "what", grow = 1, basis = 0 }, { name, detail }))
+		table.insert(kids, node("col", { key = "much", align = "end", shrink = 0 }, { big, small }))
+	else
+		local function column(k: string, w: string, n: any): any
+			return node("col", { key = k, align = "end", min = { w = w }, shrink = 0 }, { n })
+		end
+		table.insert(kids, node("col", { key = "what", grow = 1, basis = 0 }, { name }))
+		table.insert(kids, node("col", { key = "about", min = { w = "26ch" }, max = { w = "26ch" }, shrink = 0 }, { detail }))
+		table.insert(kids, column("side", "15ch", small))
+		table.insert(kids, column("main", "15ch", big))
+	end
+	return node("row", { key = key, role = "ledger-row", gap = "md", align = "center", min = { h = "2.4lines" } }, kids)
+end
+
+-- A name, what it means, and its figure, on one line.
+local function fact(s: any, key: string, name: any, about: string?, value: string): any
+	return node("row", { key = key, role = "ledger-fact", gap = "md", align = "center", min = { h = "1.7lines" } }, {
+		node("row", { key = "name", gap = "sm", min = { w = if s.narrow then "17ch" else "24ch" }, shrink = 0 }, { name }),
+		text("about", ui.span(about or "", "muted"), { grow = 1, basis = 0, role = "ledger-sub" }),
+		text("value", ui.span(value, "strong"), { shrink = 0, wrap = "none", role = "ledger-title" }),
+	})
 end
 
 -- Data -----------------------------------------------------------------------
@@ -282,8 +384,8 @@ local function provider_row(s: any, p: any, g: any, metric: string, whole: numbe
 	if metric == "tokens" then
 		main, side = side, main
 	end
-	local about = ui.text(ui.span(share(g[metric], whole) .. " · " .. count(g.sessions, "session"), "muted"))
-	return pair(p, info.icon, info.name, if s.narrow then ui.row({ dot(s, p), about }) else role(about, "history-dot-" .. p), main, side)
+	local about = text("about", ui.span(share(g[metric], whole) .. " · " .. count(g.sessions, "session"), "muted"))
+	return pair(s, p, info.icon, info.name, if s.narrow then node("row", { key = "detail", gap = "sm" }, { dot(s, p), about }) else role(about, "history-dot-" .. p), main, side)
 end
 
 local function chart(s: any, r: any, picked: { any }, metric: string, who: string, stamp: any?): (any, string?)
@@ -325,12 +427,27 @@ local function chart(s: any, r: any, picked: { any }, metric: string, who: strin
 	if s.narrow then
 		return picture(s, s.range .. "-" .. who .. "-" .. metric .. (if even then "-share" else ""), "Usage over time. " .. (peak or ""), 1080, 480, stamp), peak
 	end
-	return role(node("chart", {
+	local plot = role(node("chart", {
 		kind = "bars", stacked = true, size = "lg", labels = labels, unit = if even then "%" elseif metric == "usd" then "$" else nil, max = if even then 100 else nil, series = series,
-	}), if who == "all" then "history-chart" else "history-chart-" .. who, "chart"), peak
+	}), if who == "all" then "history-chart" else "history-chart-" .. who, "chart")
+	plot.p.grow, plot.p.basis = 1, 0
+	local edge = { w = "1.4ch" } -- the first and last dates are wider than their bars
+	return node("row", { key = "plot" }, {
+		node("spacer", { key = "left", size = "none", min = edge, shrink = 0 }), plot, node("spacer", { key = "right", size = "none", min = edge, shrink = 0 }),
+	}), peak
 end
 
-local function content(s: any, r: any, stamp: any?): { any }
+-- What the chart shows. One app alone would always be 100%, so that choice shows for all apps only.
+local function chart_choices(s: any): { any }
+	local out = { switch("metric", { { "usd", "Cost" }, { "tokens", "Tokens" } }, s.metric) }
+	if s.who == "all" then
+		table.insert(out, switch("shape", { { "amount", "Amount" }, { "share", "Share %" } }, s.shape))
+	end
+	return out
+end
+
+-- The sections, then the page's headline and the line under it.
+local function content(s: any, r: any, stamp: any?): ({ any }, string?, string?)
 	local metric = s.metric
 	local picked: { any } = {}
 	for _, g in r.providers do
@@ -339,7 +456,7 @@ local function content(s: any, r: any, stamp: any?): { any }
 		end
 	end
 	if #picked == 0 then
-		return { node("empty", { key = "none", icon = "chart", title = "Nothing used in this time",
+		return { section_divider("none-sec"), node("empty", { key = "none", icon = "chart", title = "Nothing used in this time",
 			text = "Pick a longer range or another app." }) }
 	end
 	local t = { usd = 0, tokens = 0, input = 0, cached = 0, written = 0, output = 0, reasoning = 0, saved = 0, calls = 0, unpriced = 0, sessions = 0 }
@@ -369,57 +486,73 @@ local function content(s: any, r: any, stamp: any?): { any }
 	end)
 
 	local plot, peak = chart(s, r, picked, metric, s.who, stamp)
-	local total = if metric == "usd" then usd(t.usd) else short(t.tokens) .. " tokens"
-	local about = count(t.sessions, "session") .. " · " .. (if metric == "usd" then "API estimate, not your bill" else count(t.calls, "model call"))
-	-- One app alone would always be 100%, so the choice shows for all apps only.
-	local shape = if s.who == "all" then segmented("shape", { { id = "amount", label = "Amount" }, { id = "share", label = "Share %" } }, s.shape) else nil
-	local spend: { any } = if s.narrow
-		then {
-			ui.stats({ { label = r.from .. " – " .. r.to, value = total, sub = about } }),
-			node("row", { key = "shapes" }, { shape }),
-			plot,
-			node("row", { key = "ends", justify = "between" }, { ui.text(ui.span(r.from, "muted")), ui.text(ui.span(r.to, "muted")) }),
-		}
-		else {
-			role(ui.text(ui.span(total, "strong")), "history-total", "total"),
-			node("row", { key = "about", justify = "between" }, { ui.text(ui.span(about, "muted")), shape }),
-			plot,
-		}
-	if peak then
-		table.insert(spend, ui.text(ui.span(peak, "muted")))
+	local out: { any } = { section_divider("chart-sec") }
+
+	local shown = chart_choices(s)
+	local period = heading("period", r.from .. " – " .. r.to, count(t.sessions, "session"))
+	if s.narrow then
+		table.insert(out, period)
+		table.insert(out, node("row", { key = "shown", gap = "sm", justify = "between" }, shown))
+	else
+		period.p.grow, period.p.basis = 1, 0
+		table.insert(out, node("row", { key = "period-row", gap = "md", align = "center" }, {
+			period, node("row", { key = "shown", gap = "sm", shrink = 0 }, shown),
+		}))
 	end
-	for _, g in order do
-		table.insert(spend, provider_row(s, g.id, g, metric, t[metric]))
+	-- The top line of the chart is its tallest bar, so the peak is written there.
+	if peak then
+		table.insert(out, space("peak-gap"))
+		table.insert(out, text("peak", ui.span(peak, "muted"), { role = "ledger-sub" }))
+	end
+	table.insert(out, plot)
+	if s.narrow then
+		table.insert(out, node("row", { key = "ends", justify = "between" }, { text("from", ui.span(r.from, "muted")), text("to", ui.span(r.to, "muted")) }))
+	end
+	table.insert(out, space("plot-gap"))
+	for i, g in order do
+		if i > 1 then table.insert(out, row_divider("app-div" .. i)) end
+		table.insert(out, provider_row(s, g.id, g, metric, t[metric]))
 	end
 
-	local out = {
-		ui.card(if s.narrow then (if metric == "usd" then "Cost" else "Tokens") else r.from .. " – " .. r.to, spend, { key = "spend" }),
-		ui.stats({
-			{ label = "Processed tokens", value = short(t.tokens), sub = if s.range == "24h" then count(t.calls, "model call") else short(t.tokens / math.max(1, active)) .. " per active day" },
-			{ label = "Cache savings", value = usd(t.saved), sub = if t.usd > 0 then string.format("%.1fx the cost", t.saved / t.usd) else nil },
-			{ label = "Cached input", value = short(t.cached), sub = share(t.cached, t.cached + t.input) .. " of input" },
-			{ label = "Uncached input", value = short(t.input), sub = short(t.written) .. " written to cache" },
-			{ label = "Output", value = short(t.output), sub = "incl. " .. short(t.reasoning) .. " reasoning" },
-			{ label = "Unpriced", value = share(t.unpriced, t.calls), sub = "of calls, not in cost" },
-		}),
-	}
+	table.insert(out, section_divider("tokens-sec"))
+	table.insert(out, heading("tokens-head", "Tokens and cache"))
+	for i, f in {
+		{ "Processed tokens", if s.range == "24h" then count(t.calls, "model call") else short(t.tokens / math.max(1, active)) .. " per active day", short(t.tokens) },
+		{ "Cache savings", if t.usd > 0 then string.format("%.1fx the cost", t.saved / t.usd) else nil, usd(t.saved) },
+		{ "Cached input", share(t.cached, t.cached + t.input) .. " of input", short(t.cached) },
+		{ "Uncached input", short(t.written) .. " written to cache", short(t.input) },
+		{ "Output", "incl. " .. short(t.reasoning) .. " reasoning", short(t.output) },
+		{ "Unpriced", "of calls, not in cost", share(t.unpriced, t.calls) },
+	} :: { any } do
+		if i > 1 then table.insert(out, row_divider("fact-div" .. i)) end
+		table.insert(out, fact(s, "fact" .. i, text("label", ui.span(f[1], "")), f[2], f[3]))
+	end
 
 	local split = parts[1] + parts[2] + parts[3] + parts[4]
 	if split > 0 then
-		local tokens, names, legend, bar = { "muted", "dim", "accent", "strong" }, { "Input", "Cache read", "Cache write", "Output" }, {}, {}
+		local tokens, names, bar = { "info", "warning", "muted", "success" }, { "Input", "Cache read", "Cache write", "Output" }, {}
 		for i, v in parts do
 			table.insert(bar, { value = v / split, token = tokens[i], label = names[i] })
-			local label = ui.text({ ui.span(names[i] .. " ", "muted"), ui.span(usd(v), "strong") })
-			table.insert(legend, if s.narrow then ui.row({ dot(s, "part-" .. i), label }) else role(label, "history-part-" .. i, names[i]))
 		end
-		table.insert(out, ui.card("Cost by type", {
-			if s.narrow then picture(s, s.range .. "-" .. s.who .. "-split", "Cost by type", 1080, 24, stamp)
-				else role(node("meter", { parts = bar, size = "md" }), "history-split", "split"),
-			role(node("row", { gap = "lg", wrap = true }, legend), "history-legend", "legend"),
-		}, { key = "types" }))
+		table.insert(out, section_divider("types-sec"))
+		table.insert(out, heading("types", "Cost by type"))
+		table.insert(out, if s.narrow then picture(s, s.range .. "-" .. s.who .. "-split", "Cost by type", 1080, 24, stamp)
+			else role(node("meter", { parts = bar, size = "lg" }), "history-split", "split"))
+		table.insert(out, space("split-gap"))
+		for i, v in parts do
+			if i > 1 then table.insert(out, row_divider("part-div" .. i)) end
+			local label = text("label", ui.span(names[i], ""))
+			if s.narrow then
+				label = node("row", { key = "label", gap = "sm" }, { dot(s, "part-" .. i), label })
+			else
+				label.p.role = "history-part-" .. i
+			end
+			table.insert(out, fact(s, "part" .. i, label, share(v, split), usd(v)))
+		end
 	end
 
-	local list: { any } = {}
+	table.insert(out, section_divider("models-sec"))
+	table.insert(out, heading("models", "By model", tostring(#models)))
 	for i, x in models do
 		if i > TOP and not s.full then
 			break
@@ -427,15 +560,18 @@ local function content(s: any, r: any, stamp: any?): { any }
 		local m = x.m
 		local cost = if m.unpriced == m.calls then "No price" else usd(m.usd)
 		local tok = short(m.tokens) .. " tokens"
-		table.insert(list, pair(x.p .. "/" .. m.model, by_id[x.p].icon, m.model,
-			ui.text(ui.span(share(m[metric], t[metric]) .. " · " .. by_id[x.p].name, "muted")),
+		if i > 1 then table.insert(out, row_divider("model-div" .. i)) end
+		table.insert(out, pair(s, x.p .. "/" .. m.model, by_id[x.p].icon, m.model,
+			text("about", ui.span(share(m[metric], t[metric]) .. " · " .. by_id[x.p].name, "muted"), { role = "ledger-sub" }),
 			if metric == "usd" then cost else tok, if metric == "usd" then tok else cost))
 	end
 	if #models > TOP then
-		table.insert(list, ui.button(if s.full then "Show top " .. TOP else "Show all " .. #models, { key = "full", variant = "quiet", actions = { click = "full" } }))
+		table.insert(out, row_divider("full-div"))
+		table.insert(out, ui.button(if s.full then "Show top " .. TOP else "Show all " .. #models, { key = "full", variant = "quiet",
+			icon = if s.full then "chev-up" else "chev", min = TAP_H, actions = { click = "full" } }))
 	end
-	table.insert(out, ui.card("By model", list, { key = "models" }))
-	return out
+	return out, if metric == "usd" then usd(t.usd) else short(t.tokens) .. " tokens",
+		if metric == "usd" then "API estimate, not your bill" else count(t.calls, "model call")
 end
 
 local function custom_bar(s: any): any
@@ -445,88 +581,68 @@ local function custom_bar(s: any): any
 	local fy = tonumber(string.sub(s.custom_from, 1, 4)) :: number
 	local ty = tonumber(string.sub(s.custom_to, 1, 4)) :: number
 	local show_year = span > 330 or fy ~= this_year or ty ~= this_year
-	local summary = (if s.custom_from == s.custom_to then fmt_iso(s.custom_from, show_year)
-		else fmt_iso(s.custom_from, show_year) .. " – " .. fmt_iso(s.custom_to, show_year))
-		.. " · " .. count(span, "day")
-		.. (if custom_busy then " · Loading…" else "")
+	local summary = count(span, "day") .. (if custom_busy then " · Loading…" else "")
 	local at_from_max = s.custom_from == s.custom_to
 	local at_to_max = s.custom_to == today
-	local from_row = role(node("row", { key = "custom-from", wrap = true, gap = "sm" }, {
-		role(ui.text({ ui.span("From ", "muted"), ui.span(fmt_iso(s.custom_from, show_year), "strong") }), "history-custom-label"),
-		ui.button("−7d", { key = "custom_from_m7", variant = "quiet", actions = { click = "custom_from_m7" } }),
-		ui.button("−1d", { key = "custom_from_m1", variant = "quiet", actions = { click = "custom_from_m1" } }),
-		ui.button("+1d", { key = "custom_from_p1", variant = "quiet", disabled = at_from_max, actions = { click = "custom_from_p1" } }),
-		ui.button("+7d", { key = "custom_from_p7", variant = "quiet", disabled = at_from_max, actions = { click = "custom_from_p7" } }),
-	}), "history-custom-row", "custom-from")
-	local to_row = role(node("row", { key = "custom-to", wrap = true, gap = "sm" }, {
-		role(ui.text({ ui.span("To ", "muted"), ui.span(fmt_iso(s.custom_to, show_year), "strong") }), "history-custom-label"),
-		ui.button("−7d", { key = "custom_to_m7", variant = "quiet", disabled = at_from_max, actions = { click = "custom_to_m7" } }),
-		ui.button("−1d", { key = "custom_to_m1", variant = "quiet", disabled = at_from_max, actions = { click = "custom_to_m1" } }),
-		ui.button("+1d", { key = "custom_to_p1", variant = "quiet", disabled = at_to_max, actions = { click = "custom_to_p1" } }),
-		ui.button("+7d", { key = "custom_to_p7", variant = "quiet", disabled = at_to_max, actions = { click = "custom_to_p7" } }),
-		ui.button("Today", { key = "custom_to_today", variant = "quiet", disabled = at_to_max, actions = { click = "custom_to_today" } }),
-	}), "history-custom-row", "custom-to")
-	return role(node("col", { key = "custom", gap = "sm" }, {
-		ui.text(ui.span(summary, "muted")),
-		from_row,
-		to_row,
-	}), "history-custom", "custom")
+	-- The same four steps after both dates, so the columns match; Today sits by the date it sets.
+	local function steps(which: string, label: string, iso: string, back_off: boolean, on_off: boolean, last: any?): any
+		local name = text("label", { ui.span(label .. " ", "muted"), ui.span(fmt_iso(iso, show_year), "strong") }, { shrink = 0, wrap = "none" })
+		local buttons = {}
+		for _, b in { { "m7", "−7d", back_off }, { "m1", "−1d", back_off }, { "p1", "+1d", on_off }, { "p7", "+7d", on_off } } :: { any } do
+			table.insert(buttons, ui.button(b[2], { key = b[1], variant = "quiet", disabled = b[3], min = SLIM,
+				actions = { click = "custom_" .. which .. "_" .. b[1] } }))
+		end
+		local head = { name }
+		if last then table.insert(head, last) end
+		return node("row", { key = "custom-" .. which, gap = "sm", align = "center" }, {
+			node("row", { key = "head", gap = "sm", align = "center", grow = if s.narrow then 1 else nil, basis = if s.narrow then 0 else nil,
+				min = if s.narrow then nil else { w = "26ch" } }, head),
+			node("row", { key = "steps", gap = "none", shrink = 0 }, buttons),
+		})
+	end
+	return node("col", { key = "custom", gap = "sm" }, {
+		row_divider("custom-div"),
+		text("summary", ui.span(summary, "muted")),
+		steps("from", "From", s.custom_from, false, at_from_max),
+		steps("to", "To", s.custom_to, at_from_max, at_to_max, ui.button("Today", { key = "custom_to_today", variant = "quiet",
+			disabled = at_to_max, min = SLIM, shrink = 0, actions = { click = "custom_to_today" } })),
+	})
 end
 
 local function view(s: any): any
 	s.narrow = s.cx.cols < NARROW
-	local who = { { id = "all", label = "All" } }
-	for _, p in PROVIDERS do
-		table.insert(who, { id = p.id, label = p.short })
+	local body: { any } = {}
+	local total: string?, about: string? = nil, nil
+	local function show(r: any, stamp: any?)
+		local list
+		list, total, about = content(s, r, stamp)
+		for _, n in list do
+			table.insert(body, n)
+		end
 	end
-	local ranges = {}
-	for _, r in RANGES do
-		table.insert(ranges, { id = r[1], label = r[2] })
+	local function wait()
+		table.insert(body, section_divider("wait-sec"))
+		table.insert(body, node("skeleton", { key = "wait", shape = "card" }))
 	end
-	local status = if busy then (if doc then "Reading new calls…" else "Reading your logs, about a minute the first time…")
-		elseif doc then "Since " .. doc.since .. " · updated " .. os.date("%H:%M", doc.updated) else ""
-	local buttons = role(ui.row({
-		ui.button("Limits", { key = "limits", icon = "gauge", title = "Open Usage Limits", actions = { click = "limits" } }),
-		ui.button("Refresh", { key = "refresh", icon = "repeat", keys = if s.narrow then nil else { "r" }, busy = busy, actions = { click = "refresh" } }),
-	}), "history-bar", "buttons")
-	local metric = segmented("metric", { { id = "usd", label = "Cost" }, { id = "tokens", label = "Tokens" } }, s.metric)
-	local range, apps = segmented("range", ranges, s.range), segmented("who", who, s.who)
-	-- The phone's title bar already names the page.
-	local kids: { any } = if s.narrow
-		then {
-			ui.text(ui.span(status, "muted")),
-			node("row", { key = "head", gap = "sm", justify = "between" }, { metric, buttons }),
-			node("row", { key = "ranges" }, { range }),
-			node("row", { key = "apps" }, { apps }),
-		}
-		else {
-			role(ui.row({ ui.text({ ui.span("Usage History", "title"), ui.span("   " .. status, "muted") }), buttons }), "history-head", "head"),
-			role(ui.row({ metric, range, apps }), "history-bar", "filters"),
-		}
-	if s.range == "custom" then
-		table.insert(kids, custom_bar(s))
-	end
+
 	if failed then
-		table.insert(kids, ui.card("Couldn't read new calls", { ui.text(failed) }, { key = "failed", tone = "error" }))
+		table.insert(body, section_divider("failed-sec"))
+		table.insert(body, problem("failed", "Couldn't read new calls", failed))
 	end
 	if s.range == "custom" then
 		if custom_failed then
-			table.insert(kids, ui.card("Couldn't load custom range", { ui.text(custom_failed) }, { key = "custom-failed", tone = "error" }))
+			table.insert(body, section_divider("custom-failed-sec"))
+			table.insert(body, problem("custom-failed", "Couldn't load these dates", custom_failed))
 		end
 		if custom_doc and custom_doc.fromIso == s.custom_from and custom_doc.toIso == s.custom_to then
-			local stamp = tostring(custom_doc.updated) .. ":" .. custom_doc.fromIso .. ":" .. custom_doc.toIso .. ":" .. tostring(custom_applied_gen)
-			for _, n in content(s, custom_doc.range, stamp) do
-				table.insert(kids, n)
-			end
+			show(custom_doc.range, tostring(custom_doc.updated) .. ":" .. custom_doc.fromIso .. ":" .. custom_doc.toIso .. ":" .. tostring(custom_applied_gen))
 		elseif not custom_failed then
-			table.insert(kids, node("skeleton", { key = "wait", shape = "card" }))
+			wait()
 		end
 	elseif doc then
 		local r = doc.ranges[s.range]
 		if r then
-			for _, n in content(s, r) do
-				table.insert(kids, n)
-			end
+			show(r)
 		else
 			-- An older summary.json may be missing a newly added preset (e.g. 14d); try once per snapshot.
 			local at = if type(doc.updated) == "number" then doc.updated else 0
@@ -535,16 +651,57 @@ local function view(s: any): any
 				scan(true)
 			end
 			if not failed then
-				table.insert(kids, node("skeleton", { key = "wait", shape = "card" }))
+				wait()
 			end
 		end
-		if (doc.skipped or 0) > 0 then
-			table.insert(kids, ui.text(ui.span(count(doc.skipped, "log") .. " couldn't be read this time and will be tried again.", "warning")))
-		end
 	elseif not failed then
-		table.insert(kids, node("skeleton", { key = "wait", shape = "card" }))
+		wait()
 	end
-	return { main = ui.col(kids) }
+
+	-- The headline is the answer: what it came to.
+	local status = if busy then (if doc then "Reading new calls…" else "Reading your logs, about a minute the first time…")
+		elseif doc then "Since " .. doc.since .. " · updated " .. os.date("%H:%M", doc.updated) else nil
+	local head = { text("title", ui.span(total or "Usage history", "title strong"), { wrap = "none" }) }
+	if about or status then
+		table.insert(head, text("about", ui.span(about or status, "muted"), { role = "ledger-sub" }))
+	end
+	local kids: { any } = {
+		node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", min = TAP_H }, {
+			node("col", { key = "head", grow = 1, basis = 0 }, head),
+			ui.button("Limits", { key = "limits", icon = "gauge", variant = "quiet", min = TAP_H, shrink = 0,
+				title = "Open Usage Limits", actions = { click = "limits" } }),
+			ui.button("", { key = "refresh", icon = "repeat", variant = "quiet", min = TAP, shrink = 0, busy = busy,
+				title = if busy then "Reading new calls…" else "Refresh", aria = "Refresh", actions = { click = "refresh" } }),
+		}),
+	}
+	local apps: { any } = { { "all", "All" } }
+	for _, p in PROVIDERS do
+		table.insert(apps, { p.id, p.short })
+	end
+	local filters = { slices(s, "range", RANGES, s.range), slices(s, "who", apps, s.who) }
+	table.insert(kids, space("head-gap"))
+	table.insert(kids, node(if s.narrow then "col" else "row", { key = "filters", role = "ledger-filters", gap = "xs", justify = if s.narrow then nil else "between" }, filters))
+	if s.range == "custom" then
+		table.insert(kids, custom_bar(s))
+	end
+	if not total then -- no chart to put them on
+		table.insert(kids, space("shown-gap"))
+		table.insert(kids, node("row", { key = "shown", gap = "sm", justify = if s.narrow then "between" else nil }, chart_choices(s)))
+	end
+	for _, n in body do
+		table.insert(kids, n)
+	end
+	if (total and status) or (doc and (doc.skipped or 0) > 0) then
+		table.insert(kids, section_divider("foot-sec"))
+	end
+	if total and status then
+		table.insert(kids, text("status", ui.span(status, "muted"), { role = "ledger-sub" }))
+	end
+	if doc and (doc.skipped or 0) > 0 then
+		table.insert(kids, text("skipped", ui.span(count(doc.skipped, "log") .. " couldn't be read this time and will be tried again.", "warning"), { role = "ledger-sub" }))
+	end
+	-- One child, because Tern spaces the page root's own children far apart.
+	return { main = ui.col({ node("col", { key = "ledger", role = "ledger", gap = "xs" }, kids) }) }
 end
 
 local function saved(): any
@@ -603,26 +760,33 @@ tern.block.define("usage", {
 		return true
 	end,
 	event = function(s, ev, cx)
-		if ev.ev == "select" then
-			if ev.item == "usd" or ev.item == "tokens" then
+		local v = tostring(ev.value or "")
+		if ev.ev == "select" then -- the chart's two switches
+			local which = string.match(tostring(ev.id), "([^.]+)$")
+			if which == "metric" and (ev.item == "usd" or ev.item == "tokens") then
 				s.metric = ev.item
-			elseif ev.item == "amount" or ev.item == "share" then
+			elseif which == "shape" and (ev.item == "amount" or ev.item == "share") then
 				s.shape = ev.item
-			elseif ev.item == "all" then
-				-- Both strips have an "All"; the strip's node id says which one.
-				if string.find(tostring(ev.id), "who", 1, true) then s.who = "all" else s.range = "all" end
-			elseif by_id[ev.item] then
-				s.who = ev.item
 			else
-				s.range = ev.item
+				return
+			end
+			s.full = false
+			persist(s)
+		elseif ev.ev ~= "action" then
+			return
+		elseif ev.act == "who" or ev.act == "range" then
+			if ev.act == "who" and (v == "all" or by_id[v]) then
+				s.who = v
+			elseif ev.act == "range" and valid_range[v] then
+				s.range = v
+			else
+				return
 			end
 			s.full = false
 			if s.range == "custom" and (not custom_doc or custom_doc.fromIso ~= s.custom_from or custom_doc.toIso ~= s.custom_to) then
 				query_custom(s.custom_from, s.custom_to)
 			end
 			persist(s)
-		elseif ev.ev ~= "action" then
-			return
 		elseif ev.act == "refresh" then
 			scan()
 		elseif ev.act == "full" then

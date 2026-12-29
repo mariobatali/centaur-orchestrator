@@ -2113,18 +2113,15 @@ local function tick(cx: any)
 	pcall(handle_requests, cx)
 	pcall(run_schedule, cx)
 	pcall(run_reroute_wakes, cx)
-	if tern.fs.exists(REQUEST_OPEN) then
-		pcall(tern.fs.remove, REQUEST_OPEN)
+	if tern.fs.exists(REQUEST_OPEN) and pcall(tern.fs.remove, REQUEST_OPEN) then
 		pcall(open_sessions, cx)
 	end
 	local open_in = DATA .. "/open-inbox"
-	if tern.fs.exists(open_in) then
-		pcall(tern.fs.remove, open_in)
+	if tern.fs.exists(open_in) and pcall(tern.fs.remove, open_in) then
 		pcall(open_sessions, cx)
 	end
 	local open_us = DATA .. "/open-usage"
-	if tern.fs.exists(open_us) then
-		pcall(tern.fs.remove, open_us)
+	if tern.fs.exists(open_us) and pcall(tern.fs.remove, open_us) then
 		pcall(open_usage, cx)
 	end
 end

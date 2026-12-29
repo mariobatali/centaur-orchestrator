@@ -4,7 +4,7 @@ A **Session Manager** inside Tern (desktop and phone) for live agents,
 context/token usage, and scheduling or auto-continuing sessions that run out of
 quota mid-turn.
 
-<img src="../../docs/plugins/sessions.png" width="640" alt="Two phone screens with made-up projects: agents that need you, are out of quota or are working, with Route and Resume buttons, and the legend at the bottom.">
+<img src="../../docs/plugins/sessions.png" width="320" alt="The page on a phone, with made-up projects: a chat that needs you, one that resumes when Codex has quota again, one working with helpers and one done, each with a menu button, and quota left at the bottom.">
 
 Choose **Rename tabs** in the **⋯** menu or **Session Manager: Rename all agent tabs**
 in the command palette. A subscription model (or local Glimmer) uses recent chat
@@ -31,10 +31,11 @@ Split tabs, parked panes and delegate tabs keep their names.
   back**, **Cancel resume**, **Route to** each provider with quota left, its helpers, and its
   context, tokens and turns (from local Codex/Claude session logs, `tern_orchestrator`
   delegate state, and native `omp` transcripts — read-only, zero credentials, zero network).
-- **⋯ at the top** has auto-resume, usage limits, rename tabs, clean parked, and what the
-  marks on delegate tabs mean.
-- **Usage bar** at the bottom: one ring per provider, read from the Usage Limits plugin
-  (`../limits`). It turns amber at 75% and red at 95%; **out** means 100%. A provider that
+- **⋯ at the top** has auto-resume, rename tabs, clean parked, the other pages (Limits, History,
+  Downloads, Updates), and what the marks on delegate tabs mean.
+- **Usage bar** at the bottom: what is left with each provider, read from the Usage Limits plugin
+  (`../limits`) and in its order and colours: amber from 75% used, red from 90%; **out** means
+  100% used. A provider that
   already has an out-of-quota heading is left out. Tap the bar for the full page.
 - Work in progress and the latest result (for two minutes) show above the list; a hand-off
   shows on its own row.
@@ -78,7 +79,7 @@ Your own plugin's page can join them: write `plugin-data/inbox/pages/<id>.json` 
   - Everything is checked again right before sending. Moving the chat on yourself,
     cancelling, or switching the toggle off drops the resume.
   - Each stop is resumed once.
-  - Claude and Codex chats only. Gemini's error wording isn't known yet, and delegate
+  - Claude and Codex chats only. Antigravity's error wording isn't known yet, and delegate
     tabs are left to their lead.
 - **Route pauses a scheduled resume**, so only one chat carries on. If the route lands, the
   resume is dropped, and late **Resume** or **Route** clicks on the old turn are refused. If it

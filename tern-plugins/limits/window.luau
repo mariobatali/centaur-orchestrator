@@ -23,8 +23,7 @@ tern.command({
 })
 
 local function watch_open(cx: any)
-	if tern.fs.exists(OPEN_FILE) then
-		pcall(tern.fs.remove, OPEN_FILE)
+	if tern.fs.exists(OPEN_FILE) and pcall(tern.fs.remove, OPEN_FILE) then
 		pcall(open_usage, cx)
 	end
 end

@@ -163,7 +163,7 @@ tern.ui = {
 		})
 	end,
 	button = function(label, props)
-		assert(props.key and props.actions.click and h.tall(props.min), "a button must be 44px tall")
+		assert(props.key and props.actions.click and (if props.variant == "default" then props.min.h == "2.1lines" else h.tall(props.min)), "a filled button is 38px tall, anything else 44px")
 		assert(label ~= "" or (props.icon and props.title and props.aria and tonumber((tostring(props.min.w):gsub("ch$", ""))) >= 5.7), "icon only: 44px wide, a tooltip and a spoken name")
 		return { kind = "button", p = props, label = label }
 	end,
@@ -331,7 +331,7 @@ for _, key in { "a1", "a3", "a4", "a5" } do
 	assert(row and row.kind == "row" and #row.kids == 2 and not row.p.actions, key)
 	local open, more = row.kids[1], row.kids[2]
 	assert(open.p.actions.click == "open=" .. key:sub(2) and h.tall(open.p.min) and open.p.grow == 1, key)
-	assert(more.kind == "button" and more.p.variant == "default" and more.p.actions.click == "more=" .. key:sub(2) and more.p.shrink == 0, key)
+	assert(more.kind == "button" and more.p.variant == "quiet" and h.tall(more.p.min) and more.p.actions.click == "more=" .. key:sub(2) and more.p.shrink == 0, key)
 	assert(not find_key(open, "more") and not find_key(open, "reply"), "buttons must not sit inside what opens the chat")
 	assert(find_key(open, "title").p.wrap == "none" and find_key(open, "txt").p.wrap == "none" and find_key(open, "age").p.shrink == 0, "a long title is cut; nothing beside it leaves the row")
 	assert(#find_key(open, "text").kids == 2, "two lines at most")
@@ -361,10 +361,14 @@ assert(rows[1].p.key == "header" and find_key(byKey.header, "title").kids == "1 
 assert(not byKey["stale-note"] and not byKey["active-note"] and not byKey["feedback-note"])
 local tools = find_key(byKey.header, "tools").kids
 assert(#tools == 2 and tools[1].p.actions.click == "refresh=all" and tools[1].p.title == "Refresh" and tools[2].p.actions.click == "more=app")
--- No card boxes or primary gradient buttons; every main button uses Tern's bordered default style, and rows/sections use rule dividers.
+-- No card boxes. Only a button that does something to a chat is filled; tools have no box but keep a thumb's height.
 local function plain_look(n)
 	if type(n) ~= "table" then return end
-	assert(n.kind ~= "card" and (n.kind ~= "button" or n.p.variant == "default"))
+	assert(n.kind ~= "card")
+	if n.kind == "button" then
+		local does = string.find(n.p.actions.click, "^arm") ~= nil
+		assert(n.p.variant == (if does then "default" else "quiet") and (does or h.tall(n.p.min)), n.p.key)
+	end
 	if type(n.kids) == "table" then for _, k in n.kids do plain_look(k) end end
 end
 plain_look(h.host.view(state).main)
@@ -396,7 +400,10 @@ c, label = pick(app, "rename_tabs=")
 assert(c and label == "Rename tabs")
 c, label = pick(app, "clean_parked=")
 assert(c and label == "Clean parked 2")
-assert(pick(app, "usage=") == "usage=open")
+for _, page in { { "usage", "Limits" }, { "history", "History" }, { "downloads", "Downloads" }, { "updates", "Updates" } } do
+	local act, name = pick(app, page[1] .. "=")
+	assert(act == page[1] .. "=open" and name == page[2], page[1])
+end
 assert(words(find_key(app, "updated")):find("^Updated "))
 do
 	-- One model being out doesn't make its provider out, and the menu counts the chats that will resume.
@@ -406,7 +413,7 @@ do
 		{ label = "5h", used = 0.46, resets = h.now + 3600 }, { label = "7d Opus", used = 1, resets = h.now + 3600 },
 	} } } }
 	local strip = words(view()._dock)
-	assert(strip:find("Claude  ?46%%") and not strip:find("out", 1, true), strip)
+	assert(strip:find("Left 54%%") and not strip:find("out", 1, true), strip)
 	chat.resume_at, chat.route_held = h.now + 600, false
 	local _, set = pick(sheet_of("app"), "auto=")
 	assert(set == "Auto-resume 1 chat set to resume Off", set)
@@ -510,7 +517,7 @@ assert(h.files["data/requests/" .. state.pending.auto.id .. ".json"].on == true)
 snap.auto = true
 sync()
 assert(not notice())
-assert(words(find_key(view()._dock, "auto")) == "Auto-resume on", "the usage bar says it while it is on")
+assert(find_key(view()._dock, "auto").p.title == "Auto-resume is on", "the usage bar says it while it is on")
 click(pick(sheet_of("app"), "auto="))
 assert(h.files["data/requests/" .. state.pending.auto.id .. ".json"].on == false and not find_key(view()._dock, "auto"))
 h.now += 10
@@ -724,7 +731,32 @@ step(10)
 assert(renders == before + 2 and notice() == "Route to Codex failed: offline: login expired · now")
 local bar = view()._dock.kids[1]
 assert(bar.p.actions.click == "usage=open" and h.tall(bar.p.min) and bar.p.min.w == 1)
-assert(find_key(find_key(bar, "q-codex"), "ring").kind == "meter" and find_key(find_key(bar, "q-codex"), "ring").p.style == "ring")
+-- The strip reads like Usage Limits: the same order and icons, and what is left, with the same two levels.
+do
+	local kept, chats = state.quota, state.agents
+	local function used(n) return { reading = { windows = { { label = "5h", used = n } } } } end
+	state.agents = {}
+	state.quota = { stencil = used(0.9), antigravity = used(0.22), codex = used(0.75), claude = used(0.46) }
+	local strip, seen = view()._dock.kids[1], {}
+	for _, cell in strip.kids do
+		if string.sub(tostring(cell.p.key), 1, 2) == "q-" then
+			table.insert(seen, cell.p.key .. " " .. find_key(cell, "ic").p.name .. " " .. words(cell))
+		end
+	end
+	assert(table.concat(seen, ", ") == "q-claude provider-anthropic 54%, q-codex provider-openai 25%, q-antigravity provider-google 78%, q-stencil app-omp 10%", table.concat(seen, ", "))
+	assert(find_key(find_key(strip, "go"), "ic").p.name == "gauge" and words(find_key(strip, "go")) == "Limits" and words(find_key(strip, "left")) == "Left")
+	-- The level is the real figure's, not the rounded one's, and "nothing read" is only said when that is so.
+	state.quota = { claude = used(0.746), codex = used(0.896) }
+	h.tones = {}
+	view()
+	assert(h.tones["25%"] == "strong mono" and h.tones["10%"] == "strong warning mono", "levels like Usage Limits")
+	state.quota = {}
+	assert(words(view()._dock):find("No quota read yet", 1, true))
+	state.quota = { claude = { reading = { windows = { { label = "5h", used = 1, resets = h.now + 3600 } } } } }
+	state.agents = { { pane = 1, name = "Held", provider = "claude", state = "limited", since = h.now, reset = h.now + 3600, children = {} } }
+	assert(words(view()._dock) == "Limits", "a heading already says it is out: " .. words(view()._dock))
+	state.quota, state.agents = kept, chats
+end
 snap.last_op = { text = "Gave up", level = "warning", body = "Input unavailable", at = h.now }
 snap.status_rev += 1
 step(10)

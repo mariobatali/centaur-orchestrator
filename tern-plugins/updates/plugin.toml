@@ -6,6 +6,7 @@ description = "Keeps the agent apps up to date, and hands your phone Tern's newe
 icon = "download"
 host = "host.luau"
 window = "window.luau"
+styles = ["updates.css"]
 
 [[blocks]]
 id = "page"

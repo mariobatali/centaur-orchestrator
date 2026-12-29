@@ -1,21 +1,23 @@
 --!strict
 -- Opens the Downloads page, or goes to it when it is already open. The sessions plugin names its tab;
 -- name_tabs keeps it named "Downloads" even if the sessions plugin is not loaded.
+local function open_page(cx: any)
+	for _, pane in cx.session:panes() do
+		if pane.block == "saves.page" then
+			cx.layout:focus(pane.pane)
+			return
+		end
+	end
+	if not cx:new_block("saves.page", nil, "tab") then
+		cx:toast("error", "Downloads could not open")
+	end
+end
+
 tern.command({
 	id = "open",
 	title = "Downloads: Open",
 	icon = "download",
-	run = function(cx: any)
-		for _, pane in cx.session:panes() do
-			if pane.block == "saves.page" then
-				cx.layout:focus(pane.pane)
-				return
-			end
-		end
-		if not cx:new_block("saves.page", nil, "tab") then
-			cx:toast("error", "Downloads could not open")
-		end
-	end,
+	run = open_page,
 })
 
 local function name_tabs(cx: any)
@@ -30,11 +32,16 @@ local function name_tabs(cx: any)
 	end
 end
 
--- send_file.py leaves this file, so the page is there once something was sent. It never takes the owner's view.
+-- send_file.py leaves `open`, so the page is there once something was sent. That never takes the owner's view.
+-- The Sessions menu leaves `show`: someone tapped Downloads and wants to see it. Two files, so neither hides the other.
 local signal = tern.plugin.data .. "/open"
+local show = tern.plugin.data .. "/show"
 local function watch(cx: any)
 	if cx then
 		pcall(name_tabs, cx)
+		if tern.fs.exists(show) and pcall(tern.fs.remove, show) then
+			open_page(cx)
+		end
 		if tern.fs.exists(signal) and pcall(tern.fs.remove, signal) then
 			local open = false
 			for _, pane in cx.session:panes() do

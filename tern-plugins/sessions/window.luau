@@ -71,19 +71,36 @@ local function read_moved_doc(key: string): any
 	return read_state_doc(key, { DELEGATE_MOVED, LEGACY_DELEGATE_MOVED }, 64 * 1024)
 end
 
+local in_tick = false
+local tick_moved: { [number]: number } = {}
+
 local function follow_moved_pane(pane: number): number
+	if in_tick and tick_moved[pane] ~= nil then
+		return tick_moved[pane]
+	end
 	local cur = pane
+	local path: { number } = {}
 	local seen: { [number]: boolean } = {}
 	for _ = 1, 20 do
+		if in_tick and tick_moved[cur] ~= nil then
+			cur = tick_moved[cur]
+			break
+		end
 		if seen[cur] then
 			break
 		end
 		seen[cur] = true
+		table.insert(path, cur)
 		local doc = read_moved_doc(tostring(cur))
 		if type(doc) ~= "table" or type(doc.to) ~= "number" or doc.to == cur then
 			break
 		end
 		cur = doc.to
+	end
+	if in_tick then
+		for _, p in path do
+			tick_moved[p] = cur
+		end
 	end
 	return cur
 end
@@ -837,9 +854,9 @@ end
 
 -- A failed helper stops needing the owner once its lead got help another way: a helper of the same lead, in the
 -- same repo, completed a turn that started after the failure. One that was already running proves nothing.
--- `failure_settled` answers from what `look_for_settled` has found so far; that bounds reads and directory
--- listings per call (including across a job's turns and warm scans), because a hook only has 50 ms.
-local failure_settled, look_for_settled
+-- `failure_settled` answers from what `look_for_settled` has found so far; `look_for_settled` runs at most
+-- once per timer tick and bounds reads and directory listings per hook, because a hook only has 50 ms.
+local reset_settled_open, failure_settled, look_for_settled
 do
 	local OPS, MAX_STEPS, EVERY_S = 10, 80, 10
 	local JOB_LIMIT, TURN_LIMIT = 4 * 1024 * 1024, 1024 * 1024
@@ -889,12 +906,20 @@ do
 		if leads[pane] ~= nil then
 			return leads[pane], false
 		end
+		if in_tick and tick_moved[pane] ~= nil then
+			leads[pane] = tick_moved[pane]
+			return tick_moved[pane], false
+		end
 		local cur = pane
 		local path: { number } = {}
 		local seen: { [number]: boolean } = {}
 		for _ = 1, 20 do
 			if leads[cur] ~= nil then
 				cur = leads[cur]
+				break
+			end
+			if in_tick and tick_moved[cur] ~= nil then
+				cur = tick_moved[cur]
 				break
 			end
 			if seen[cur] then
@@ -1025,6 +1050,10 @@ do
 		return true
 	end
 
+	function reset_settled_open()
+		table.clear(open)
+	end
+
 	function failure_settled(id: string?, turn: number?, lead: number?): boolean
 		if not (id and turn and lead) then
 			return false
@@ -1070,6 +1099,7 @@ end
 
 local function publish(cx: any, force: boolean?)
 	list_fresh = false
+	reset_settled_open()
 	if not cx or not cx.agents then
 		return
 	end
@@ -1257,7 +1287,6 @@ local function publish(cx: any, force: boolean?)
 			}, ":"))
 		end
 	end
-	look_for_settled(now)
 	for key, recent in recent_resumes do
 		if now - recent.at >= RESUME_COOLDOWN_S then recent_resumes[key] = nil end
 	end
@@ -1944,6 +1973,7 @@ local function handle_requests(cx: any)
 	if not okl or type(names) ~= "table" then
 		return
 	end
+	local want_refresh = false
 	for _, name in names do
 		local path = REQUESTS .. "/" .. name
 		local okr, text = pcall(tern.fs.read, path, 16 * 1024)
@@ -1967,7 +1997,7 @@ local function handle_requests(cx: any)
 			end
 			if req.op == "refresh" then
 				last_refresh_id = id
-				publish(cx, true)
+				want_refresh = true
 			elseif req.op == "rename_tabs" then
 				rename_tabs(cx, id)
 			elseif req.op == "ask" and a and str(req.text) then
@@ -2088,6 +2118,9 @@ local function handle_requests(cx: any)
 				report(cx, id, "warning", "Session or route unavailable", nil)
 			end
 		end
+	end
+	if want_refresh then
+		publish(cx, true)
 	end
 end
 
@@ -2341,12 +2374,15 @@ local function tick(cx: any)
 	if not cx then
 		return
 	end
+	in_tick = true
+	table.clear(tick_moved)
 	local force_pub = pending_publish
 	pending_publish = false
 	pcall(flush_pending, cx)
 	pcall(pin_pages, cx)
 	pcall(settle_routes)
 	pcall(publish, cx, force_pub)
+	pcall(look_for_settled, os.time())
 	pcall(handle_requests, cx)
 	pcall(run_schedule, cx)
 	pcall(run_reroute_wakes, cx)
@@ -2361,6 +2397,8 @@ local function tick(cx: any)
 	if tern.fs.exists(open_us) and pcall(tern.fs.remove, open_us) then
 		pcall(open_usage, cx)
 	end
+	in_tick = false
+	table.clear(tick_moved)
 end
 
 tern.on("window_start", function(cx)

@@ -1993,41 +1993,86 @@ do
 		check("40-turn job: bounded ops per hook, not " .. peak, peak <= 12)
 	end
 
-	-- Warm scan with 4 failures and 160 cached jobs sharing the same lead/repo: directory listings stay bounded.
+	-- Warm scan with 4 simultaneous failures, 160 cached jobs sharing the lead/repo, and 5 queued refreshes in one tick.
 	do
 		h.files, h.panes, h.now = {}, nil, h.now + 100
 		local tag = tostring(h.now)
+		h.agents = {}
 		for f = 1, 4 do
 			job("wf" .. f .. "-" .. tag, 9, "repo-a", { { FAILED_FROM, "failed", FAILED_TO - FAILED_FROM } })
 			h.files[DELEGATE_PANES .. f .. ".json"] = { delegate_id = "wf" .. f .. "-" .. tag, parent_pane = 9, turn = 1 }
-			h.agent(f, "idle", "✗ failed: spend limit")
+			table.insert(h.agents, { pane = f, state = "idle", last_message = "✗ failed: spend limit", command = "claude", model = "opus", cwd = "x" })
 		end
 		for i = 1, 160 do
 			job("warm" .. i .. "-" .. tag, 9, "repo-a", { { 500, "completed", 10 } })
 		end
-		-- First pass populates jobs[] and ended[] caches, second pass is a warm scan.
+		-- Queue 5 refresh requests on the very first (cold) tick and again on a warm tick.
+		local function queue_refreshes(prefix)
+			for r = 1, 5 do
+				h.files[REQUESTS .. "/" .. prefix .. r .. ".json"] = { op = "refresh", id = prefix .. r }
+			end
+		end
 		local peak_list, peak_ops = 0, 0
-		for _ = 1, 120 do
+		queue_refreshes("cold-")
+		for t = 1, 120 do
+			if t == 85 then queue_refreshes("warm-") end
 			rcount, lcount = 0, 0
 			h.tick()
 			peak_list = math.max(peak_list, lcount)
 			peak_ops = math.max(peak_ops, rcount + lcount)
 		end
-		check("warm scan: bounded listings per hook, not " .. peak_list, peak_list <= 12)
-		check("warm scan: bounded total ops per hook, not " .. peak_ops, peak_ops <= 12)
-		-- Now add a qualifying replacement and verify all 4 failures settle.
+		check("warm scan + 5 refreshes: bounded listings per hook, not " .. peak_list, peak_list <= 10)
+		check("warm scan + 5 refreshes: bounded total ops per hook, not " .. peak_ops, peak_ops <= 10)
+		-- Now add a qualifying replacement and verify all 4 simultaneous failures settle.
 		job("warmfix-" .. tag, 9, "repo-a", { { 1600, "completed", 30 } })
 		for _ = 1, 60 do
 			rcount, lcount = 0, 0
 			h.tick()
 			peak_ops = math.max(peak_ops, rcount + lcount)
 		end
-		local all_settled = true
+		local settled_n = 0
 		for _, it in h.kv.agents.list do
-			if it.pane >= 1 and it.pane <= 4 and it.settled ~= true then all_settled = false end
+			if it.pane >= 1 and it.pane <= 4 and it.settled == true then settled_n += 1 end
 		end
-		check("warm scan: all 4 settle once replacement finishes", all_settled)
-		check("warm scan: replacement scan bounded, not " .. peak_ops, peak_ops <= 12)
+		check("warm scan: all 4 simultaneous failures settle, got " .. settled_n, settled_n == 4)
+		check("warm scan: replacement scan bounded, not " .. peak_ops, peak_ops <= 10)
+	end
+
+	-- 4 simultaneous failures sharing an 18-hop moved chain + 5 queued refreshes: each hop read at most once per tick.
+	do
+		h.files, h.panes, h.now = {}, nil, h.now + 100
+		local tag = tostring(h.now)
+		for hop = 1, 18 do
+			h.files[DELEGATE_MOVED .. (100 + hop) .. ".json"] = { to = 100 + hop + 1 }
+		end
+		h.agents = {}
+		for f = 1, 4 do
+			job("mf" .. f .. "-" .. tag, 101, "repo-a", { { FAILED_FROM, "failed", FAILED_TO - FAILED_FROM } })
+			h.files[DELEGATE_PANES .. f .. ".json"] = { delegate_id = "mf" .. f .. "-" .. tag, parent_pane = 101, turn = 1 }
+			table.insert(h.agents, { pane = f, state = "idle", last_message = "✗ failed: spend limit", command = "claude", model = "opus", cwd = "x" })
+		end
+		job("mfix-" .. tag, 119, "repo-a", { { 1600, "completed", 30 } })
+		for r = 1, 5 do
+			h.files[REQUESTS .. "/mv-" .. r .. ".json"] = { op = "refresh", id = "mv-" .. r }
+		end
+		local moved_reads, peak_moved = 0, 0
+		local prev_read = tern.fs.read
+		tern.fs.read = function(p, limit)
+			if string.find(p, DELEGATE_MOVED, 1, true) then moved_reads += 1 end
+			return prev_read(p, limit)
+		end
+		for _ = 1, 30 do
+			moved_reads = 0
+			h.tick()
+			peak_moved = math.max(peak_moved, moved_reads)
+		end
+		tern.fs.read = prev_read
+		local settled_n = 0
+		for _, it in h.kv.agents.list do
+			if it.pane >= 1 and it.pane <= 4 and it.settled == true then settled_n += 1 end
+		end
+		check("18-hop chain: all 4 settle across chain, got " .. settled_n, settled_n == 4)
+		check("18-hop chain: each hop read at most once per tick, not " .. peak_moved, peak_moved <= 18)
 	end
 	tern.fs.read, tern.fs.list = read, list
 

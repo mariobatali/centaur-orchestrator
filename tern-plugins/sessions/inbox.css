@@ -6,7 +6,35 @@
 .sf-layer[data-surface='plugin.inbox.inbox'] {
 	--sans: 'Atkinson Hyperlegible', 'Atkinson Hyperlegible Next', 'Geist', -apple-system, 'SF Pro Text', system-ui, sans-serif;
 	font-family: var(--sans);
+	font-size: 14.5px;
+	line-height: 1.4;
 	font-variant-numeric: tabular-nums;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-top'] .sf-t-title {
+	font-size: 18px;
+	font-weight: 700;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-head'] {
+	font-size: 15px;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-title'] {
+	font-size: 14.5px;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-title'] .sf-t-title {
+	font-size: 15.5px;
+	font-weight: 700;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-sub'] {
+	font-size: 13.5px;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-reply'],
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-act'],
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold'] {
+	font-size: 14px;
+	font-weight: 600;
+}
+.sf-dock[data-surface='plugin.inbox.inbox'] [data-role='quota-bar'] {
+	font-size: 14px;
 }
 /* One readable column, centered; the scrollbar stays at the pane's edge and the usage bar lines up with it. */
 .sf-main[data-surface='plugin.inbox.inbox'],
@@ -19,38 +47,65 @@
 	padding-bottom: 24px;
 	container: ledger / inline-size;
 }
-/* A ledger: hairlines, no boxes. The hover plate reaches a little past the text on both sides. */
+/* A ledger: stylish gradient-tapered dividers, crisp pressable buttons, no card boxes. */
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row'] {
 	position: relative;
-	border-top: 1px solid color-mix(in srgb, var(--t1) 7%, transparent);
+	padding-top: 3px;
+	padding-bottom: 3px;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']::before,
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold']::before {
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']::before {
 	content: '';
 	position: absolute;
-	inset: 0 -8px;
-	border-radius: 6px;
+	inset: 0 -10px;
+	border-radius: 8px;
 	background: var(--t1);
 	opacity: 0;
 	pointer-events: none;
+	transition: opacity 0.12s ease;
 }
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold'] {
-	position: relative;
-	border-top: 1px solid color-mix(in srgb, var(--t1) 7%, transparent);
-}
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']:hover::before,
-.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold']:hover::before {
-	opacity: 0.05;
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']:hover::before {
+	opacity: 0.055;
 }
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-open']:hover {
 	background: none;
 }
+/* Delicate inset tapered divider between rows inside a group (aligns under the chat title) */
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-div'] {
+	height: 1px !important;
+	min-height: 1px !important;
+	margin: 2px 4px 2px 44px;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-div']::before {
+	background: linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--t1) 15%, transparent) 0%,
+		color-mix(in srgb, var(--t1) 13%, transparent) 85%,
+		transparent 100%
+	);
+}
+/* Stronger full-width stylish divider separating sections */
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-sec-div'] {
+	height: 1px !important;
+	min-height: 1px !important;
+	margin: 14px 0 8px;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-sec-div']::before {
+	background: linear-gradient(
+		90deg,
+		color-mix(in srgb, var(--t1) 26%, transparent) 0%,
+		color-mix(in srgb, var(--t1) 18%, transparent) 72%,
+		transparent 100%
+	);
+}
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-more'] {
-	opacity: 0.5;
+	opacity: 0.82;
 }
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-row']:hover [data-role='ledger-more'],
 .sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-more']:focus-visible {
 	opacity: 1;
+}
+.sf-main[data-surface='plugin.inbox.inbox'] [data-role='ledger-fold-row'] {
+	padding-top: 6px;
 }
 /* Wide enough for columns: one line per chat, what it is | what is going on | since when. */
 @container ledger (min-width: 640px) {
@@ -58,13 +113,11 @@
 	[data-role='ledger-act'] {
 		min-height: 32px !important;
 	}
-	[data-role='ledger-row'] + [data-role='ledger-head']:has([data-role='ledger-act']) {
-		margin-top: 8px;
-	}
 	[data-role='ledger-open'],
 	[data-role='ledger-more'],
+	[data-role='ledger-reply'],
 	[data-role='ledger-fold'] {
-		min-height: 38px !important;
+		min-height: 36px !important;
 	}
 	[data-role='ledger-text'] {
 		flex-direction: row !important;
@@ -79,7 +132,7 @@
 		min-width: 0;
 	}
 	[data-role='ledger-age'] {
-		flex: 0 0 6ch;
+		flex: 0 0 5ch;
 		text-align: right;
 	}
 }

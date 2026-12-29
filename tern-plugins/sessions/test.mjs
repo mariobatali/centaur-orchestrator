@@ -325,37 +325,66 @@ for _, r in byKey.list.kids do
 	seen_keys[r.p.key] = true
 	assert(r.p.key ~= "a2", "a helper that is fine is told by its lead's row")
 end
--- Every row is the same: two lines that open the chat, then the one 44px control, outside of what opens it.
+-- Every row is the same: two lines that open the chat, optional Reply button for waiting chats, and the 44px menu button outside what opens it.
 for _, key in { "a1", "a3", "a4", "a5" } do
 	local row = byKey[key]
-	assert(row and row.kind == "row" and #row.kids == 2 and not row.p.actions, key)
-	local open, more = row.kids[1], row.kids[2]
+	local expect_kids = if key == "a5" then 3 else 2
+	assert(row and row.kind == "row" and #row.kids == expect_kids and not row.p.actions, key)
+	local open, more = row.kids[1], row.kids[#row.kids]
 	assert(open.p.actions.click == "open=" .. key:sub(2) and h.tall(open.p.min) and open.p.grow == 1, key)
-	assert(more.kind == "button" and more.p.actions.click == "more=" .. key:sub(2) and more.p.shrink == 0, key)
-	assert(not find_key(open, "more"), "the control must not sit inside what opens the chat")
+	assert(more.kind == "button" and more.p.variant == "default" and more.p.actions.click == "more=" .. key:sub(2) and more.p.shrink == 0, key)
+	if key == "a5" then
+		local reply_btn = row.kids[2]
+		assert(reply_btn.kind == "button" and reply_btn.label == "Reply" and reply_btn.p.variant == "default" and reply_btn.p.on == true and reply_btn.p.actions.click == "open=5")
+	end
+	assert(not find_key(open, "more") and not find_key(open, "reply"), "buttons must not sit inside what opens the chat")
 	assert(find_key(open, "title").p.wrap == "none" and find_key(open, "txt").p.wrap == "none" and find_key(open, "age").p.shrink == 0, "a long title is cut; nothing beside it leaves the row")
 	assert(#find_key(open, "text").kids == 2, "two lines at most")
 	assert(not words(row):find("hidden reply", 1, true) and not words(sheet_of(key:sub(2))):find("hidden reply", 1, true), "never leak hidden replies")
+end
+-- Long waiting titles wrap cleanly, Reply button targets the waiting pane, and held routes suppress Reply.
+do
+	local title = "Please choose the icon set for the hourly forecast strip"
+	local waiting
+	for _, item in state.agents do if item.pane == 5 then waiting = item end end
+	local old = waiting.name
+	waiting.name = title
+	local row = view().a5
+	assert(find_key(row, "reply") and find_key(row, "reply").p.actions.click == "open=5")
+	assert(find_key(row, "title").p.wrap ~= "none")
+	assert(words(find_key(sheet_of("5"), "name")) == title)
+	assert(find_key(row, "open").p.actions.click == "open=5")
+	waiting.route_held = true
+	assert(sub_of("a5") == "Route unclear")
+	assert(not find_key(view().a5, "reply"))
+	assert(pick(sheet_of("5"), "route="):find("^route=5:"))
+	waiting.name, waiting.route_held = old, false
 end
 -- The headline answers "does anything need me?"; under it only the list, no idle notice.
 assert(rows[1].p.key == "header" and find_key(byKey.header, "title").kids == "1 needs you")
 assert(not byKey["stale-note"] and not byKey["active-note"] and not byKey["feedback-note"])
 local tools = find_key(byKey.header, "tools").kids
 assert(#tools == 2 and tools[1].p.actions.click == "refresh=all" and tools[1].p.title == "Refresh" and tools[2].p.actions.click == "more=app")
--- Nothing on the page is a filled button, and no row or heading is a box.
+-- No card boxes or primary gradient buttons; every main button uses Tern's bordered default style, and rows/sections use rule dividers.
 local function plain_look(n)
 	if type(n) ~= "table" then return end
-	assert(n.kind ~= "card" and (n.kind ~= "button" or n.p.variant == "quiet"))
+	assert(n.kind ~= "card" and (n.kind ~= "button" or n.p.variant == "default"))
 	if type(n.kids) == "table" then for _, k in n.kids do plain_look(k) end end
 end
 plain_look(h.host.view(state).main)
+local has_row_div, has_sec_div = false, false
+for _, r in byKey.list.kids do
+	if r.kind == "rule" and r.p.role == "ledger-div" then has_row_div = true end
+	if r.kind == "rule" and r.p.role == "ledger-sec-div" then has_sec_div = true end
+end
+assert(has_row_div and has_sec_div, "rows and sections must be separated by rule dividers")
 -- Chats are grouped by what they need, in this order, and only the group's heading has its shared fact and action.
 local function layout()
 	local out = {}
 	for _, r in view().list.kids do
 		if r.p.role == "ledger-head" then table.insert(out, "[" .. words(r) .. "]")
 		elseif r.p.role == "ledger-row" then table.insert(out, r.p.key)
-		elseif r.p.key == "fold" then table.insert(out, "<" .. words(r) .. ">") end
+		elseif r.p.key == "fold-row" then table.insert(out, "<" .. words(r) .. ">") end
 	end
 	return table.concat(out, " ")
 end
@@ -390,7 +419,7 @@ assert(offers("1") == "route=" and offers("5") == "route=" and offers("3") == ""
 assert(offers("4") == "arm= now= route=")
 -- Colour is for state only, on small marks: a dot for failed, and the words that say what is wrong.
 for _, key in { "a1", "a3", "a4", "a5" } do assert(find_key(byKey[key], "av").kind == "avatar" and find_key(byKey[key], "av").p.status == nil) end
-assert(sub_of("a5") == "Waiting for you" and h.tones["Waiting for you"] == "warning")
+assert(sub_of("a5") == "Waiting for you" and h.tones["Waiting for you"] == "strong warning")
 -- Rename tabs via menu item (menu sends act without value).
 h.host.event(state, { ev = "action", act = "rename_tabs" }, cx)
 assert(h.toast == "Renaming agent tabs…" and h.files["data/requests/" .. h.now .. "-" .. 1 .. ".json"].op == "rename_tabs")
@@ -431,7 +460,7 @@ assert(child_click and find_key(child, "ic").p.name == "check")
 -- A failed helper becomes a row of its own that needs the owner, with its reason, its lead and a way on.
 h.panes[2].last = "✗ failed: sandbox error"
 sync()
-assert(sub_of("a2") == "Failed sandbox error" and h.tones["Failed"] == "error" and find_key(view().a2, "av").p.status == "error")
+assert(sub_of("a2") == "Failed sandbox error" and h.tones["Failed"] == "strong error" and find_key(view().a2, "av").p.status == "error")
 assert(find_key(view().header, "title").kids == "2 need you")
 assert(find_key(sheet_of("2"), "why").kids == "✗ failed: sandbox error" and h.tones["✗ failed: sandbox error"] == "error")
 assert(find_key(sheet_of("2"), "lead").kids:find("^Helper of ") and offers("2") == "route=")
@@ -535,10 +564,11 @@ do
 	assert(not state.pending["41"] and state.pending["42"] and #tern.fs.list("data/requests") == asked + 3)
 	state.pending = {}
 	-- Done folds to three and a count, and 1-9 never open what is folded away.
-	assert(layout():find("[Done 6]", 1, true) and view().fold and words(view().fold) == "3 more done" and h.tall(view().fold.p.min))
+	local fold_btn = find_key(view()["fold-row"], "fold")
+	assert(layout():find("[Done 6]", 1, true) and fold_btn and words(fold_btn) == "3 more done" and h.tall(fold_btn.p.min))
 	assert(h.host.key(state, { text = "8" }, cx) == false)
-	click(view().fold.p.actions.click)
-	assert(words(view().fold) == "Show fewer" and h.host.key(state, { text = "8" }, cx) == true)
+	click(fold_btn.p.actions.click)
+	assert(words(find_key(view()["fold-row"], "fold")) == "Show fewer" and h.host.key(state, { text = "8" }, cx) == true)
 	click("done=toggle")
 	h.panes, snap.list, snap.status_rev = kept, kept_list, 1.5
 	sync()
@@ -724,7 +754,7 @@ snap.at = h.now - 150
 step(0)
 assert(not state.stale)
 step(1)
-assert(state.stale and find_key(view().header, "title").kids == "Paused" and h.tones["Paused"] == "title warning")
+assert(state.stale and find_key(view().header, "title").kids == "Paused" and h.tones["Paused"] == "title strong warning")
 local stale_menu = sheet_of("app")
 assert(not pick(stale_menu, "auto=") and not pick(stale_menu, "rename_tabs=") and not pick(stale_menu, "clean_parked="))
 assert(pick(stale_menu, "legend=") and pick(stale_menu, "usage="))
@@ -770,7 +800,7 @@ assert(req.stop_token == "acp:chat:current" and req.pane == "4" and req.op == "n
 -- An alarm on hold after an unclear route says so, needs the owner, and can be cancelled or resumed by hand.
 h.panes[4].route_held, h.panes[4].resume_at = true, h.now + 100
 card("acp:chat:held")
-assert(sub_of("a4") == "Route unclear resume on hold" and h.tones["Route unclear"] == "warning")
+assert(sub_of("a4") == "Route unclear resume on hold" and h.tones["Route unclear"] == "strong warning")
 assert(not view()["h-out1"] and layout():find("^a%d a%d") and find_key(view().header, "title").kids:find("need you"))
 assert(find_key(sheet_of("4"), "why").kids:find("^Route unclear: a new chat may have opened"))
 assert(offers("4"):find("^now= cancel="))

@@ -364,7 +364,7 @@ local function quota_bar(doc, out, auto)
 				tip = tip .. " · resets " .. when(worst_reset)
 			end
 			-- The name stays calm: only the ring and the number carry the level.
-			local val_tok = if pct_i >= 95 then "error mono" elseif pct_i >= 75 then "warning mono" else "mono"
+			local val_tok = if pct_i >= 95 then "strong error mono" elseif pct_i >= 75 then "strong warning mono" else "strong mono"
 			table.insert(cells, ui.node("row", {
 				key = "q-" .. spec.id,
 				role = "quota-cell",
@@ -394,10 +394,13 @@ local function quota_bar(doc, out, auto)
 	table.insert(cells, ui.node("row", { key = "gap", grow = 1 }))
 	if auto then
 		table.insert(cells, with(ui.text(ui.span("Auto-resume on", "accent")), { key = "auto", shrink = 0, wrap = "none" }))
+	else
+		table.insert(cells, with(ui.text(ui.span("Limits", "muted")), { key = "limits-lbl", shrink = 0, wrap = "none" }))
 	end
+	table.insert(cells, ui.node("icon", { key = "go", name = "chev-r", tone = "muted" }))
 	return ui.node("row", {
 		key = "quota", role = "quota-bar", gap = "md", align = "center",
-		min = { w = 1, h = "2.45lines" }, max = { w = 1 }, aria = "Open usage limits",
+		min = { w = 1, h = "2.55lines" }, max = { w = 1 }, aria = "Open usage limits",
 		actions = { click = "usage=open" },
 	}, cells)
 end
@@ -606,7 +609,13 @@ local function poll(state)
 				state.opening = nil
 			end
 			pcall(refresh, state, snap)
-			state.cx:render()
+			-- A tab can close during refresh, after the pane check above.
+			local ok, err = pcall(function() state.cx:render() end)
+			if not ok then
+				if not string.find(tostring(err), "pane instance was unmounted", 1, true) then error(err) end
+				if running[state.cx.pane] == state then running[state.cx.pane] = nil end
+				return
+			end
 		end
 		poll(state)
 	end)
@@ -769,8 +778,8 @@ local PROVIDER_ICON = {
 }
 
 -- 44px tall and wide: the smallest thing a thumb hits reliably. Lines and cells, because Tern takes no pixels.
-local TAP_H = { h = "2.45lines" }
-local TAP = { w = "5.7ch", h = "2.45lines" }
+local TAP_H = { h = "2.55lines" }
+local TAP = { w = "5.7ch", h = TAP_H.h }
 local FULL = { w = 1 } -- Tern shrinks a clickable row to its content; this keeps the whole line tappable
 local DONE_SHOWN = 3
 
@@ -871,41 +880,42 @@ local function sub_line(a, state)
 	local function say(text, style) table.insert(spans, ui.span(text, style)) end
 	if not state.stale then
 		if target then
-			say(handoff_text(a, target), "accent")
+			say(handoff_text(a, target), "strong accent")
 			spin = true
 		elseif pending then
-			say(BUSY[pending.op], "accent")
+			say(BUSY[pending.op], "strong accent")
 			spin = true
-		elseif is_failed_delegate(a) then
-			say("Failed", "error")
-			local why = string.gsub(string.gsub(clip(a.last, MAX_LINE), "^%s*✗%s*", ""), "^failed:?%s*", "")
-			if why ~= "" then say("  " .. why, "muted") end
-		elseif a.state == "waiting_input" then
-			say("Waiting for you", "warning")
-			local repo = repo_name(a.cwd)
-			if repo then say("  " .. repo, "muted") end
 		elseif a.moved then
 			say("Moved to another chat", "muted")
 		elseif a.route_held then
-			say("Route unclear", "warning")
+			say("Route unclear", "strong warning")
 			if a.resume_at then say("  resume on hold", "muted") end
+		elseif is_failed_delegate(a) then
+			say("Failed", "strong error")
+			local why = string.gsub(string.gsub(clip(a.last, MAX_LINE), "^%s*✗%s*", ""), "^failed:?%s*", "")
+			if why ~= "" then say("  " .. why, "") end
+		elseif a.state == "waiting_input" then
+			say("Waiting for you", "strong warning")
 		elseif a.resume_at then
 			-- Its heading already names the time, so only a different one is worth saying.
 			if a.state == "limited" and a.reset and math.abs(a.resume_at - a.reset) <= 300 then
-				say("Will resume then", "accent")
+				say("Will resume then", "strong accent")
 			else
-				say("Resumes " .. (if a.resume_estimated then "~" else "") .. when(a.resume_at), "accent mono")
+				say("Resumes " .. (if a.resume_estimated then "~" else "") .. when(a.resume_at), "strong accent mono")
 			end
 		elseif a.children and #a.children > 0 then
-			local names = {}
-			for _, first in { true, false } do -- running ones first
-				for _, c in a.children do
-					if (c.state == "working") == first then table.insert(names, c.delegate_label or c.name) end
-				end
+			-- Keep the roster in the menu. The list has room for one short task or a count.
+			local total = #a.children
+			local child = a.children[1]
+			local name = child.delegate_label or child.name
+			if total == 1 then
+				say(if a.working then "1 of 1 helpers running" else "1 helper", if a.working then "strong" else "muted")
+				if #name <= 20 then say("  " .. name, "muted") end
+			elseif a.working then
+				say(if a.working == total then total .. " helpers running" else a.working .. " of " .. total .. " helpers running", "strong")
+			else
+				say(total .. " helpers done", "muted")
 			end
-			say((if a.working then a.working .. " of " .. #names .. " helpers running" elseif #names == 1 then "1 helper" else #names .. " helpers")
-				.. "  ", if a.working then "" else "muted")
-			say(table.concat(names, ", "), "muted")
 		end
 	end
 	if #spans == 0 then
@@ -916,40 +926,59 @@ local function sub_line(a, state)
 		if a.parked then table.insert(parts, "parked") end
 		say(if #parts > 0 then table.concat(parts, " · ") else (PROVIDER_NAME[a.provider] or LABEL[a.state]), "muted")
 	end
-	local text = with(ui.text(spans), { key = "txt", grow = 1, wrap = "none" })
+	local text = with(ui.text(spans), { key = "txt", grow = 1, wrap = if target or is_failed_delegate(a) then nil else "none" })
 	return ui.node("row", { key = "sub", role = "ledger-sub", gap = "sm", align = "center" }, if spin then { ui.node("spinner", { key = "busy" }), text } else { text })
 end
 
--- One chat: two lines that open it, and the same 44px control at the right of every row.
+-- The title and status open the chat. Action buttons stay outside it so every pressable control reads clearly.
 local function chat_row(a, state)
 	local p = tostring(a.pane)
-	local age_txt = if state.stale or a.state == "limited" then "" else ago(a.since)
-	-- Like unread mail: bold needs you, plain is under way, grey is over.
-	local name_style = if state.stale then "muted" elseif a.state == "waiting_input" or is_failed_delegate(a) or a.route_held then "strong"
-		elseif a.state == "idle" and not a.working and not a.resume_at and not handoff_target(a, state) then "muted" else ""
-	return ui.node("row", { key = "a" .. p, role = "ledger-row", align = "center" }, {
+	local reply = not state.stale and a.state == "waiting_input" and not (a.moved or a.route_held or is_failed_delegate(a) or state.pending[p] or a.routing_to)
+	local age_txt = if reply or state.stale or a.state == "limited" or os.time() - a.since < 60 then "" else ago(a.since)
+	-- Hierarchy: needs-you gets larger bold title, active rows get crisp bold, done stays calm muted.
+	local name_style = if state.stale then "muted" elseif a.state == "waiting_input" or is_failed_delegate(a) or a.route_held then "title strong"
+		elseif a.state == "idle" and not a.working and not a.resume_at and not handoff_target(a, state) then "muted" else "strong"
+	local long_title = name_style ~= "muted" and #a.name > 30 and string.find(a.name, " ", 1, true) ~= nil
+	local kids = {
 		ui.node("row", {
 			key = "open", role = "ledger-open", gap = "md", align = "center", grow = 1, basis = 0, min = TAP_H,
+			title = a.name, aria = (if reply then "Open to reply to " else "Open ") .. a.name,
 			actions = { click = "open=" .. p },
 		}, {
 			provider_avatar(a, state.stale),
 			ui.node("col", { key = "text", role = "ledger-text", grow = 1, basis = 0 }, {
-				with(ui.text(ui.span(a.name, name_style)), { key = "title", role = "ledger-title", wrap = "none" }),
+				with(ui.text(ui.span(a.name, name_style)), { key = "title", role = "ledger-title", wrap = if long_title then nil else "none" }),
 				sub_line(a, state),
 			}),
-			with(ui.text(ui.span(age_txt, "dim mono")), { key = "age", role = "ledger-age", shrink = 0, wrap = "none" }),
+			with(ui.text(ui.span(age_txt, "muted mono")), { key = "age", role = "ledger-age", shrink = 0, wrap = "none" }),
 		}),
-		ui.button("", {
-			key = "more", role = "ledger-more", icon = "more", variant = "quiet", min = TAP, shrink = 0,
-			title = "More for this chat", aria = "More for " .. a.name,
-			actions = { click = "more=" .. p },
-		}),
-	})
+	}
+	if reply then
+		table.insert(kids, ui.button("Reply", {
+			key = "reply", role = "ledger-reply", variant = "default", on = true, min = TAP_H, shrink = 0,
+			title = "Open to reply to " .. a.name, aria = "Reply to " .. a.name,
+			actions = { click = "open=" .. p },
+		}))
+	end
+	table.insert(kids, ui.button("", {
+		key = "more", role = "ledger-more", icon = "more", variant = "default", min = TAP, shrink = 0,
+		title = "More for this chat", aria = "More for " .. a.name,
+		actions = { click = "more=" .. p },
+	}))
+	return ui.node("row", { key = "a" .. p, role = "ledger-row", gap = "sm", align = "center" }, kids)
+end
+
+local function row_divider(key)
+	return ui.node("rule", { key = key, role = "ledger-div", max = { h = "0.35lines" } })
+end
+
+local function section_divider(key)
+	return ui.node("rule", { key = key, role = "ledger-sec-div", max = { h = "0.9lines" } })
 end
 
 local function heading(key, spans, action)
 	return ui.node("row", { key = key, role = "ledger-head", gap = "md", align = "center", justify = "between", min = if action then TAP_H else { h = "1.9lines" } }, {
-		with(ui.text(spans), { key = "label", grow = 1, wrap = "none" }),
+		with(ui.text(spans), { key = "label", grow = 1, basis = 0 }),
 		action,
 	})
 end
@@ -962,10 +991,10 @@ local function out_heading(g, i, state)
 		local pending = state.pending[tostring(a.pane)]
 		busy = busy or (pending ~= nil and pending.op == "arm")
 	end
-	local spans = { ui.span(PROVIDER_NAME[g.provider] or "Quota", "strong"), ui.span(" out", "error") }
+	local spans = { ui.span(PROVIDER_NAME[g.provider] or "Quota", "title strong"), ui.span(" out", "strong error") }
 	if g.reset then
 		table.insert(spans, ui.span(" until ", "muted"))
-		table.insert(spans, ui.span(when(g.reset), "mono"))
+		table.insert(spans, ui.span(when(g.reset), "strong mono"))
 	else
 		table.insert(spans, ui.span(", return time unknown", "muted"))
 	end
@@ -973,7 +1002,7 @@ local function out_heading(g, i, state)
 	if #tokens > 0 and not busy then
 		local all = if #tokens == 1 then (if #g.list > 1 then "Resume 1" else "Resume") elseif #tokens == 2 and #g.list == 2 then "Resume both" elseif #tokens == #g.list then "Resume all" else "Resume " .. #tokens
 		action = ui.button(all .. (if g.reset then " then" else " when back"), {
-			key = "arm", role = "ledger-act", variant = "quiet", min = TAP_H, shrink = 0,
+			key = "arm", role = "ledger-act", icon = "clock", variant = "default", min = TAP_H, shrink = 0,
 			title = "Send “continue” once the quota is back",
 			actions = { click = if #tokens == 1 then "arm=" .. tokens[1] else "arm_all=" .. table.concat(tokens, " ") },
 		})
@@ -1012,6 +1041,7 @@ local function chat_sheet(a, state)
 	if mline then
 		table.insert(facts, (string.gsub(string.gsub(mline .. " ", " ctx ", " context "), " tok ", " tokens "):gsub("%s+$", "")))
 	end
+	if #a.name > 34 then table.insert(body, sheet_note("name", a.name, "strong")) end
 	if #facts > 0 then table.insert(body, sheet_note("facts", table.concat(facts, " · "), "muted mono")) end
 	if a.is_delegate then
 		for _, lead in state.agents do
@@ -1030,11 +1060,24 @@ local function chat_sheet(a, state)
 		table.insert(body, sheet_note("why", "Route unclear: a new chat may have opened. Look for its tab before you resume here." ..
 			(if a.resume_at then " Resume " .. when(a.resume_at) .. " is on hold." else ""), "warning"))
 	end
+	local has_notes = #body > 0
+	local added_action_div = false
+	local function before_action()
+		if has_notes and not added_action_div then
+			table.insert(body, ui.node("rule", { key = "sdiv-act", role = "sheet-div", max = { h = "0.5lines" } }))
+			added_action_div = true
+		end
+	end
 	if can.arm then
+		before_action()
 		table.insert(body, menu_row("arm", "clock", "Resume when quota is back", if a.reset then when(a.reset) else nil, "arm=" .. stop))
 	end
-	if can.now then table.insert(body, menu_row("now", "play", "Resume now", nil, "now=" .. stop)) end
+	if can.now then
+		before_action()
+		table.insert(body, menu_row("now", "play", "Resume now", nil, "now=" .. stop))
+	end
 	if can.cancel then
+		before_action()
 		table.insert(body, menu_row("cancel", "x", if a.resume_at then "Cancel resume" else "Cancel hold", if a.resume_at then when(a.resume_at) else nil, "cancel=" .. stop, "error"))
 	end
 	if can.route then
@@ -1042,16 +1085,20 @@ local function chat_sheet(a, state)
 		if #opts == 0 then
 			table.insert(body, sheet_note("none", "No other provider has quota left to route to."))
 		end
+		if #opts > 0 then before_action() end
 		for _, opt in opts do
 			table.insert(body, menu_row("to-" .. opt.id, opt.icon, "Route to " .. opt.label, opt.detail, "route=" .. p .. ":" .. opt.id, if opt.low then "warning" else nil))
 		end
+	end
+	if a.children and #a.children > 0 and #body > 0 then
+		table.insert(body, ui.node("rule", { key = "sdiv-kids", role = "sheet-div", max = { h = "0.5lines" } }))
 	end
 	for _, c in a.children or {} do
 		table.insert(body, menu_row("c" .. tostring(c.pane), if c.state == "working" and not state.stale then "activity" else "check",
 			c.delegate_label or c.name, c.model or c.provider, "open=" .. tostring(c.pane), if c.state == "working" then "accent" else "muted"))
 	end
 	if #body == 0 then table.insert(body, sheet_note("none", "Nothing to do here. Tap the chat to open it.")) end
-	return clip(a.name, 34), body
+	return if #a.name > 34 then "Chat actions" else a.name, body
 end
 
 local function app_sheet(state, auto, renaming)
@@ -1212,20 +1259,20 @@ local function view(state)
 
 	-- The headline is the answer to "does anything need me?", and the heading of the chats right under it.
 	local n = #s.needs
-	local headline = if state.stale then ui.span("Paused", "title warning")
-		elseif n > 0 then ui.span(n .. (if n == 1 then " needs you" else " need you"), "title warning")
-		elseif #state.agents == 0 then ui.span("Sessions", "title")
-		else ui.span("Nothing needs you", "title")
+	local headline = if state.stale then ui.span("Paused", "title strong warning")
+		elseif n > 0 then ui.span(n .. (if n == 1 then " needs you" else " need you"), "title strong warning")
+		elseif #state.agents == 0 then ui.span("Sessions", "title strong")
+		else ui.span("Nothing needs you", "title strong")
 	local kids = {
 		ui.node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", justify = "between", min = TAP_H }, {
 			with(ui.text(headline), { key = "title", grow = 1, wrap = "none" }),
-			ui.node("row", { key = "tools", align = "center", shrink = 0 }, {
+			ui.node("row", { key = "tools", gap = "xs", align = "center", shrink = 0 }, {
 				ui.button("", {
-					key = "ref", icon = "repeat", variant = "quiet", min = TAP, busy = refreshing, disabled = refreshing,
+					key = "ref", icon = "repeat", variant = "default", min = TAP, busy = refreshing, disabled = refreshing,
 					title = if refreshing then BUSY.refresh else "Refresh", aria = if refreshing then BUSY.refresh else "Refresh",
 					actions = { click = "refresh=all" },
 				}),
-				ui.button("", { key = "more", icon = "more", variant = "quiet", min = TAP, title = "More", aria = "More for all chats", actions = { click = "more=app" } }),
+				ui.button("", { key = "more", icon = "more", variant = "default", min = TAP, title = "More", aria = "More for all chats", actions = { click = "more=app" } }),
 			}),
 		}),
 	}
@@ -1233,20 +1280,27 @@ local function view(state)
 	if notice then table.insert(kids, notice) end
 
 	local list = {}
-	local gaps = 0
+	local divs = 0
 	local function group(agents, head, has_button)
 		if head then
-			-- A heading with a button is 44px tall, which is gap enough.
-			if #list > 0 and not has_button then
-				gaps += 1
-				table.insert(list, ui.node("spacer", { key = "gap" .. gaps, size = "sm" }))
+			if #list > 0 then
+				divs += 1
+				table.insert(list, section_divider("sec" .. divs))
+				if has_button then
+					table.insert(list, ui.node("spacer", { key = "secpad" .. divs, size = "xs" }))
+				end
 			end
 			table.insert(list, head)
 		end
-		for _, a in agents do table.insert(list, chat_row(a, state)) end
+		for idx, a in agents do
+			if idx > 1 then
+				table.insert(list, row_divider("div-" .. tostring(a.pane)))
+			end
+			table.insert(list, chat_row(a, state))
+		end
 	end
 	local function plain(key, label, count)
-		return heading(key, { ui.span(label, "strong"), ui.span("  " .. count, "dim mono") })
+		return heading(key, { ui.span(label, "title strong"), ui.span("  " .. count, "strong muted mono") })
 	end
 	if n > 0 then group(s.needs, if state.stale then plain("h-needs", "Needs you", n) else nil) end
 	for i, g in s.out do group(g.list, out_heading(g, i, state)) end
@@ -1255,8 +1309,12 @@ local function view(state)
 		local shown = done_limit(state, s.done)
 		group(table.move(s.done, 1, shown, 1, {}), plain("h-done", "Done", #s.done))
 		if #s.done > DONE_SHOWN + 1 then
-			table.insert(list, ui.node("row", { key = "fold", role = "ledger-fold", align = "center", min = { w = 1, h = TAP_H.h }, actions = { click = "done=toggle" } }, {
-				with(ui.text(ui.span(if state.all_done then "Show fewer" else (#s.done - shown) .. " more done", "muted")), { key = "label" }),
+			table.insert(list, row_divider("div-fold"))
+			table.insert(list, ui.node("row", { key = "fold-row", role = "ledger-fold-row", align = "center" }, {
+				ui.button(if state.all_done then "Show fewer" else (#s.done - shown) .. " more done", {
+					key = "fold", role = "ledger-fold", variant = "default", min = TAP_H,
+					actions = { click = "done=toggle" },
+				}),
 			}))
 		end
 	end

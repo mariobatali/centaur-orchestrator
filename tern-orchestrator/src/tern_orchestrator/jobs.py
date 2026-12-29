@@ -346,6 +346,8 @@ def moved_to(pane: int | None) -> int | None:
     seen, at = {pane}, pane
     while at is not None:
         to = read_record(state_home() / "moved" / f"{at}.json").get("to")
+        if to == pane:
+            return None  # it came back
         if not isinstance(to, int) or to in seen:
             break
         seen.add(to)

@@ -1,0 +1,171 @@
+"""What the owner switched off is never reached, and a chat that was moved doesn't lead."""
+
+import json
+
+import pytest
+from test_server import call
+
+from tern_orchestrator import DelegateError, cli, handoff_writer, handover, jobs, panel, providers, server, tern
+
+ZEN = "opencode-zen/claude-opus-5-6"
+ROOMY = {"available": True, "quota_exhausted": False}
+
+
+def test_it_is_off_as_shipped():
+    assert panel.is_off("opencode") and panel.is_off("OpenCode") and not panel.is_off("stencil")
+    assert "opencode" not in panel.HANDOFF["order"]
+    assert not any("opencode" in m for m in panel.models("omp"))
+    assert panel.default_model("omp").startswith("stencil/")
+
+
+@pytest.mark.parametrize("sid", sorted(panel.SLOTS))
+def test_no_slot_falls_back_to_it(sid):
+    slot = panel.SLOTS[sid]
+    assert [fb["subscription"] for fb in panel.fallbacks_for(slot["provider"], slot["model"])] == ["stencil"]
+    assert panel.fallbacks_for(slot["provider"], slot["model"], tried={"stencil"}) == []
+    assert panel.fallback_model_for(sid, "opencode") is None
+    # A chat that already runs there is still recognised, so it can be moved away.
+    zen = next(fb["model"] for fb in panel.FALLBACKS[sid] if fb["subscription"] == "opencode")
+    assert panel.slot_for("omp", zen) == sid
+
+
+@pytest.mark.parametrize("model", [ZEN, ZEN.upper(), "opencode/some-model", "opencode-go/some-model", "gpt-6.3-astra", None])
+def test_no_command_is_ever_built_for_it(model):
+    with pytest.raises(DelegateError):
+        providers.build_command("omp", ["omp"], "hi", ".", model=model)
+    with pytest.raises(DelegateError):
+        providers.check_options(providers.get("omp"), model, "high", "write")
+
+
+def test_the_pass_and_local_models_still_run():
+    for model in ("stencil/openai/gpt-6.3-astra", "llama.cpp/muse-glimmer-30b"):
+        assert model in providers.build_command("omp", ["omp"], "hi", ".", model=model)[0]
+    assert providers.build_command("claude", ["claude"], "hi", ".", model=None)[0]
+
+
+def test_its_key_stays_out_of_every_worker():
+    base = {"OPENCODE_API_KEY": "x", "PATH": "p"}
+    assert providers.strip_env("omp", base) == {"PATH": "p"}
+
+
+@pytest.fixture
+def desk(monkeypatch, tmp_path):
+    """The real tools, with made-up quotas and no real tab or job."""
+    monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
+    monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
+    monkeypatch.setenv("TERN_ORCH_HANDOFFS", str(tmp_path / "handoffs"))
+    monkeypatch.setenv("TERN_PANE", "10")
+    monkeypatch.setattr(tern, "omp_chats", dict)
+    monkeypatch.setattr(tern, "tab_name", lambda block: "The new lead")
+    open_tabs = {20}
+    monkeypatch.setattr(tern, "pane_info", lambda block: {"alive": True} if block in open_tabs else None)
+    started = []
+    monkeypatch.setattr(jobs, "spawn", lambda *a, **kw: started.append(a) or "omp-123456")
+    monkeypatch.setattr(server, "_started", lambda jid, compact: {"delegate_id": jid, "status": "starting"})
+    states = {}
+    monkeypatch.setattr(server, "_describe", lambda p: states.get(p.name, ROOMY))
+
+    def moved(pane, to):
+        folder = tmp_path / "state" / "moved"
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / f"{pane}.json").write_text(json.dumps({"pane": pane, "to": to, "chat": "claude-1", "at": 1}), encoding="utf-8")
+
+    return started, states, moved, open_tabs
+
+
+def spawn(**more):
+    (failed, said), = call(("delegate_spawn", {"provider": "claude", "prompt": "hi", "cwd": "C:/x", **more}))
+    return failed, str(said)
+
+
+def test_a_confirmed_helper_is_refused_too(desk):
+    started = desk[0]
+    failed, said = spawn(provider="omp", model=ZEN, confirm_spend=True, confirm_effort=True)
+    assert failed and "switched off" in said and not started
+
+
+def test_a_dry_provider_stops_instead_of_moving_there(desk):
+    started, states, *_ = desk
+    spent = {"available": False, "quota_exhausted": True, "problem": "quota exhausted: 7d 100% used"}
+    states.update(agy=spent, omp={**ROOMY, "subscriptions": {"stencil": spent, "opencode": ROOMY}})
+    failed, said = spawn(provider="agy", model="gemini-4-neon", confirm_spend=True)
+    assert failed and "can't take this now" in said and not started
+    (failed, said), = call(("chat_handoff", {"to": "neon", "note": "n", "chat": "claude-1"}))
+    assert failed and "can't take over now" in said
+
+
+def test_a_follow_up_does_not_revive_a_job_that_ran_there(fake, repo, tmp_path):
+    job = tmp_path / "state" / "jobs" / "omp-abc123"
+    (job / "turn-1").mkdir(parents=True)
+    (job / "job.json").write_text(json.dumps({"id": "omp-abc123", "provider": "omp", "model": ZEN, "effort": "high", "access": "write",
+                                              "label": "x", "cwd": str(repo), "worktree": None, "git": None, "parent_pane": None}), encoding="utf-8")
+    (job / "turn-1" / "result.json").write_text(json.dumps({"status": "completed", "session_id": "s-1", "text": "ok"}), encoding="utf-8")
+    with pytest.raises(DelegateError, match="switched off"):
+        jobs.send("omp-abc123", "go on")
+    assert not (job / "turn-2").exists() and not fake
+
+
+def test_no_chat_is_moved_there(monkeypatch, tmp_path):
+    monkeypatch.setattr(tern, "new_tab", lambda *a: pytest.fail("opened a tab"))
+    monkeypatch.setattr(handover, "_centaur", lambda *a, **kw: pytest.fail("read a chat first"))
+    with pytest.raises(DelegateError, match="switched off"):
+        handover.start("opus", chat="claude-1", provider="omp", model=ZEN)
+    with pytest.raises(DelegateError, match="OpenCode is switched off"):
+        cli._resolve_reroute_target("OpenCode", "opus")
+
+
+def test_no_note_is_written_there_even_if_an_old_order_names_it(monkeypatch, tmp_path):
+    monkeypatch.setitem(panel.HANDOFF, "order", ("opencode", "stencil"))
+    monkeypatch.setattr(handoff_writer, "_run_omp_writer", lambda exe, model, *a, **kw: f"by {model}")
+    subs = {"opencode": ROOMY, "stencil": ROOMY}
+    assert handoff_writer.write_handoff("ctx", slot="opus", subs=subs, exe=["omp"])[1].startswith("stencil:")
+    del subs["stencil"]
+    assert handoff_writer.write_handoff("ctx", slot="opus", subs=subs, exe=["omp"])[1] == "deterministic"
+
+
+def test_its_budget_is_not_even_read(monkeypatch):
+    monkeypatch.setattr(handoff_writer, "read_opencode_spend", lambda **kw: pytest.fail("read the budget"))
+    assert handoff_writer.omp_subscriptions(["omp"], stencil_raw="{}") == {}
+
+
+# -- a chat that was moved ---------------------------------------------------------------
+
+
+def test_a_moved_chat_can_not_start_or_direct_helpers(desk, monkeypatch):
+    started, _, moved, _ = desk
+    sent = []
+    monkeypatch.setattr(jobs, "send", lambda *a: sent.append(a))
+    moved(10, 20)
+    failed, said = spawn()
+    assert failed and "The new lead" in said and not started
+    (failed, said), = call(("delegate_send", {"delegate_id": "claude-1", "prompt": "x"}))
+    assert failed and "leads the work now" in said and not sent
+    (failed, said), = call(("chat_handoff", {"to": "opus", "note": "n"}))
+    assert failed and "leads the work now" in said  # or there would be three
+    (failed, said), = call(("orchestrator_capabilities", {}))
+    assert not failed and "leads the work now" in said["this_chat_moved"]
+
+
+def test_the_owner_can_come_back_to_a_moved_chat(desk, monkeypatch):
+    started, _, moved, _ = desk
+    moved(10, 20)
+    assert not spawn(confirm_moved=True)[0] and len(started) == 1
+
+
+def test_a_chat_that_leads_is_left_alone(desk, monkeypatch):
+    started, _, moved, open_tabs = desk
+    assert not spawn()[0]
+    (_, said), = call(("orchestrator_capabilities", {}))
+    assert "this_chat_moved" not in said
+    moved(10, 30)  # to a tab that has been closed since: this one is all there is
+    assert not spawn()[0]
+    moved(30, 20)  # which had been moved on itself, to one that is open
+    assert spawn()[0]
+    moved(20, 10)  # and back here
+    assert not spawn()[0]
+    assert len(started) == 3
+
+
+def test_outside_tern_nothing_counts_as_moved(desk, monkeypatch):
+    monkeypatch.delenv("TERN_PANE")
+    assert not spawn()[0]

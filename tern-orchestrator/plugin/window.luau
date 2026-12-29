@@ -422,7 +422,7 @@ local function sync_moved(cx: WindowCx, live: { [number]: boolean }): boolean
 		for _, file in if ok and type(files) == "table" then files else {} do
 			local old = tonumber(string.match(tostring(file), "^(%d+)%.json$") or "")
 			local path = `{moved_dir}/{file}`
-			local doc = if old then read_json_file(path, 4096) else nil
+			local doc = if old then read_json_file(path, 64 * 1024) else nil
 			if not old or type(doc) ~= "table" or type(doc.to) ~= "number" or type(doc.at) ~= "number" then
 				continue
 			end

@@ -68,7 +68,7 @@ local function read_state_doc(key: string, dirs: { string }, limit: number): any
 end
 
 local function read_moved_doc(key: string): any
-	return read_state_doc(key, { DELEGATE_MOVED, LEGACY_DELEGATE_MOVED }, 4096)
+	return read_state_doc(key, { DELEGATE_MOVED, LEGACY_DELEGATE_MOVED }, 64 * 1024)
 end
 
 local function follow_moved_pane(pane: number): number

@@ -526,64 +526,106 @@ local function refresh_metrics()
 	if metrics.busy then metrics.pending = true else poll_metrics() end
 end
 
-local function line(value: string, style: string, key: string)
-	return with(ui.text(ui.span(value, style)), { key = key })
+-- Page parts -----------------------------------------------------------------
+-- The phone app ignores quota.css, so everything that holds the page together is a prop here: sizes come in
+-- lines and cells, dividers are Tern's own rules. The same look as the Sessions page (../sessions).
+
+local TAP_H = { h = "2.75lines" } -- at least 44px, for a thumb
+local TAP = { w = "6.2ch", h = TAP_H.h }
+local NAME_W, VALUE_W = { w = "10.5ch" }, { w = "10ch" } -- the outer columns, so every bar starts and ends in line
+
+local function text(key: string, spans: any, props: any?): any
+	return with(with(ui.text(spans), { key = key }), props or {})
 end
 
-local function card(title: string, meta: string, body: {any}, key: string)
-	return with(ui.card({ ui.span(title, "strong") }, body, {
-		icon = "gauge", meta = { ui.span(meta, "muted") },
-	}), { key = key })
+local function heading(key: string, spans: any, meta: any?, icon: string?): any
+	local kids = { text("label", spans, { grow = 1, basis = 0 }) }
+	if icon then table.insert(kids, 1, ui.node("icon", { key = "ic", name = icon })) end
+	if meta then table.insert(kids, text("meta", meta, { shrink = 0, wrap = "none", role = "ledger-meta" })) end
+	return ui.node("row", { key = key, role = "ledger-head", gap = "sm", align = "center", min = { h = "2.1lines" } }, kids)
 end
 
-local function bar(key: string, value: number, bad: number)
-	return ui.node("meter", { key = key, value = math.clamp(value, 0, 1), size = "md",
-		thresholds = { warn = WARN, bad = bad } })
+-- Between two rows of one group: starts under the bars, so the names stay a clean column.
+local function row_divider(key: string): any
+	return ui.node("row", { key = key, role = "ledger-div", gap = "md" }, {
+		ui.node("spacer", { key = "in", size = "none", min = NAME_W, max = NAME_W, shrink = 0 }),
+		ui.node("rule", { key = "line", grow = 1, basis = 0, max = { h = "0.55lines" } }),
+	})
 end
 
-local function resources_card()
+local function section_divider(key: string): any
+	return ui.node("rule", { key = key, role = "ledger-sec-div", max = { h = "1.1lines" } })
+end
+
+-- Three columns: what it is | how much, and when it changes | the figure to read first. A nil drops out.
+type Row = { name: string, about: string?, bar: any?, detail: any?, value: any, side: string? }
+local function ledger_row(key: string, r: Row): any
+	return ui.node("row", { key = key, role = "ledger-row", gap = "md", align = "center", min = { h = "2.1lines" } }, {
+		ui.node("col", { key = "name", role = "ledger-name", min = NAME_W, max = NAME_W, shrink = 0 }, {
+			text("name", ui.span(r.name, "strong")),
+			if r.about then text("about", ui.span(r.about, "muted"), { role = "ledger-sub" }) else nil,
+		}),
+		ui.node("col", { key = "mid", gap = "sm", grow = 1, basis = 0 }, {
+			r.bar,
+			if r.detail then text("detail", r.detail, { role = "ledger-sub" }) else nil,
+		}),
+		ui.node("col", { key = "value", align = "end", min = VALUE_W, shrink = 0 }, {
+			text("value", r.value, { wrap = "none", role = "ledger-value" }),
+			if r.side then text("side", ui.span(r.side, "muted"), { wrap = "none", role = "ledger-sub" }) else nil,
+		}),
+	})
+end
+
+local function level(used: number): string?
+	return if used >= BAD then "error" elseif used >= WARN then "warning" else nil
+end
+
+local function bar(key: string, fill: number?, used: number?, calm: string): any
+	return ui.node("meter", { key = key, value = fill and math.clamp(fill, 0, 1), size = "md",
+		tone = (used and level(used)) or calm })
+end
+
+local function problem(key: string, message: string): any
+	return ui.node("row", { key = key, gap = "sm", align = "start" }, {
+		ui.node("icon", { key = "ic", name = "warn", tone = "error" }),
+		text("why", ui.span(message, "error"), { grow = 1, basis = 0 }),
+	})
+end
+
+local function resources(kids: { any })
 	local m = metrics.data
-	local body = {}
-	local function number_text(n: any): string
-		return if type(n) == "number" then string.format("%.1f", n) else "—"
+	local function add(name: string, used: any, total: any, unit: string, detail: { string })
+		local known = type(used) == "number"
+		local whole = type(total) == "number" and total > 0
+		local share = if known and whole then used / total else nil
+		if #kids > 0 and name ~= "CPU" then table.insert(kids, row_divider("div-" .. name)) end
+		table.insert(kids, ledger_row("pc-" .. name, {
+			name = name,
+			bar = bar("bar", share, share, "muted"),
+			detail = if #detail > 0 then ui.span(table.concat(detail, " · "), "muted") else nil,
+			value = ui.span(if known then string.format("%.1f", used) .. unit else "—", (share and level(share) or "") .. " strong"),
+			side = if unit == " GB" and whole then "of " .. string.format("%.1f", total) .. " GB" else nil,
+		}))
 	end
-	local function resource(label: string, used: any, total: any, memory: boolean, extra: string)
-		local value = if memory then number_text(used) .. " / " .. number_text(total) .. " GB" .. extra
-			else number_text(used) .. "%"
-		table.insert(body, with(ui.text({ ui.span(label, "strong"), ui.span("   " .. value, "muted") }), { key = label }))
-		if type(used) == "number" and type(total) == "number" and total > 0 then
-			table.insert(body, bar(label .. "-meter", used / total, BAD))
-		end
+	local function degrees(list: { string }, value: any, what: string)
+		if type(value) == "number" then table.insert(list, what .. string.format("%.0f°C", value)) end
 	end
-	local cpu_extra = if type(m.cpu_temp_c) == "number" then string.format(" · %.0f°C", m.cpu_temp_c) else ""
-	resource("CPU", m.cpu_pct, 100, false, cpu_extra)
-	resource("RAM", m.ram_used_gb, m.ram_total_gb, true, "")
-	local gpu_parts = {}
-	if type(m.gpu_temp_c) == "number" then
-		table.insert(gpu_parts, string.format("%.0f°C", m.gpu_temp_c))
-	end
-	if type(m.gpu_hotspot_c) == "number" then
-		table.insert(gpu_parts, string.format("hot %.0f°C", m.gpu_hotspot_c))
-	end
-	local gpu_extra = if #gpu_parts > 0 then (" · " .. table.concat(gpu_parts, " · ")) else ""
-	resource("GPU", m.gpu_pct, 100, false, gpu_extra)
-	local vram_parts = {}
+	table.insert(kids, heading("pc", ui.span("This PC", "title strong"),
+		ui.span(if metrics.at then "updated " .. ago(metrics.at) .. " ago" else "Checking…", "muted")))
+	if metrics.err then table.insert(kids, problem("pc-error", metrics.err)) end
+	local cpu, gpu, vram = {}, {}, {}
+	degrees(cpu, m.cpu_temp_c, "")
+	if type(m.gpu_name) == "string" then table.insert(gpu, (string.gsub(m.gpu_name, "^AMD Radeon ", ""))) end
+	degrees(gpu, m.gpu_temp_c, "")
+	degrees(gpu, m.gpu_hotspot_c, "hot spot ")
 	if type(m.shared_gb) == "number" and m.shared_gb >= 0.5 then
-		table.insert(vram_parts, string.format("+ %.1fG shared", m.shared_gb))
+		table.insert(vram, string.format("+ %.1f GB shared", m.shared_gb))
 	end
-	if type(m.gpu_mem_temp_c) == "number" then
-		table.insert(vram_parts, string.format("%.0f°C", m.gpu_mem_temp_c))
-	end
-	local shared = if #vram_parts > 0 then (" · " .. table.concat(vram_parts, " · ")) else ""
-	resource("VRAM", m.vram_used_gb, m.vram_total_gb, true, shared)
-	if metrics.err then table.insert(body, line(metrics.err, "error", "error")) end
-	local meta = if metrics.at then "updated " .. ago(metrics.at) .. " ago" else "Checking…"
-	if type(m.gpu_name) == "string" then meta = string.gsub(m.gpu_name, "^AMD Radeon ", "") .. " · " .. meta end
-	return card("Machine Resources", meta, body, "machine")
-end
-
-local function button(label: string, action: string, variant: string, key: string, disabled: boolean)
-	return ui.button(label, { key = key, variant = variant, size = "md", disabled = disabled, actions = { click = action } })
+	degrees(vram, m.gpu_mem_temp_c, "")
+	add("CPU", m.cpu_pct, 100, "%", cpu)
+	add("RAM", m.ram_used_gb, m.ram_total_gb, " GB", {})
+	add("GPU", m.gpu_pct, 100, "%", gpu)
+	add("VRAM", m.vram_used_gb, m.vram_total_gb, " GB", vram)
 end
 
 -- Extra cards ---------------------------------------------------------------
@@ -603,6 +645,18 @@ end
 local function extra_nodes(): { any }
 	local doc = extra.doc
 	return if doc and os.time() - doc.at < EXTRA_MAX_AGE_S then doc.nodes else {}
+end
+
+-- Their buttons follow this page's: big enough for a thumb unless the other plugin chose a size.
+local function thumb_size(n: any)
+	if type(n) ~= "table" then return end
+	if n.k == "button" then
+		n.p = n.p or {}
+		n.p.min = n.p.min or { w = TAP.w, h = TAP.h }
+	end
+	for _, child in (if type(n.c) == "table" then n.c else {}) do
+		thumb_size(child)
+	end
 end
 
 -- Returns whether the cards changed.
@@ -643,57 +697,99 @@ end
 
 -- Usage ---------------------------------------------------------------------
 
-local function quota_card(p: Provider)
-	local body = {}
-	local reading = p.reading
-	local worst = 0
-	if reading then
-		for i, w in reading.windows do
-			local key = p.id .. i
-			if expired(w) then
-				table.insert(body, line(w.label .. " · reset " .. clock(w.resets :: number) .. ", awaiting reading", "muted", key))
-			else
-				worst = math.max(worst, w.used)
-				local style = if w.used >= BAD then "error" elseif w.used >= WARN then "warning" else "muted"
-				table.insert(body, with(ui.text({
-					ui.span(w.label, "strong"), ui.span("   " .. percent(w.used) .. " used", style),
-				}), { key = key }))
-				table.insert(body, bar(key .. "m", w.used, BAD))
-				local reset = if w.resets then clock(w.resets) .. " · in " .. span(w.resets - os.time()) else w.resets_text
-				if reset then table.insert(body, line("resets " .. reset, "dim", key .. "r")) end
-				if w.note then table.insert(body, line(w.note, "dim", key .. "n")) end
-			end
-		end
+-- "7d Opus" -> "7 days", "Opus"; "Claude/GPT 5h" -> "5 hours", "Claude/GPT".
+local function window_name(label: string): (string, string?)
+	for short, long in { ["5h"] = "5 hours", ["7d"] = "7 days" } do
+		if label == short then return long, nil end
+		if string.sub(label, 1, 3) == short .. " " then return long, string.sub(label, 4) end
+		if string.sub(label, -3) == " " .. short then return long, string.sub(label, 1, -4) end
 	end
-	if p.err then table.insert(body, line(p.err, "error", "error")) end
-	local meta = if reading then "updated " .. ago(reading.at) .. " ago" else "No reading yet"
-	if p.busy then meta = "Refreshing… · " .. meta end
-	return with(card(p.name, meta, body, p.id), {
-		tone = if worst >= BAD then "error" elseif worst >= WARN then "warning" else nil,
+	return label, nil
+end
+
+local function is_out(w: Window): boolean
+	return not expired(w) and w.used >= 0.995
+end
+
+local function window_row(key: string, w: Window): any
+	local name, about = window_name(w.label)
+	if expired(w) then
+		return ledger_row(key, { name = name, about = about, bar = bar("bar", nil, nil, "muted"),
+			detail = ui.span("Reset " .. clock(w.resets :: number) .. ", not read since", "muted"),
+			value = ui.span("—", "muted") })
+	end
+	local style = level(w.used) or ""
+	local out = is_out(w)
+	local detail: any = nil
+	if w.resets then
+		detail = { ui.span("resets ", "muted"), ui.span(clock(w.resets), if out then "strong" else ""),
+			ui.span(" · in " .. span(w.resets - os.time()), "muted") }
+	elseif w.resets_text then
+		detail = { ui.span("resets ", "muted"), ui.span(w.resets_text, "") }
+	elseif w.note then
+		detail = ui.span(if w.pill then (string.gsub(w.note, "^.- left of ", "Budget ")) else w.note, "muted")
+	end
+	local left = math.max(0, 1 - w.used)
+	return ledger_row(key, {
+		-- The bar is what is left, like a battery, so it says the same as the figure beside it.
+		name = if w.pill then "Budget" else name, about = about, bar = bar("bar", left, w.used, "accent"), detail = detail,
+		value = if w.pill then ui.span(w.pill, style .. " strong")
+			elseif out then ui.span("Out", "strong error")
+			-- A title span would drop the colour.
+			else { ui.span(`{100 - math.floor(w.used * 100 + 0.5)}%`, if style == "" then "title strong" else "strong " .. style), ui.span(" left", "muted") },
+		side = percent(w.used) .. " used",
 	})
 end
 
-local function usage_view()
-	local kids = {
-		with(ui.row({
-			line("Usage Limits", "strong", "title"),
-			with(ui.row({
-				button("History", "history", "default", "history", false),
-				button("Refresh", "refresh=all", "default", "refresh", false),
-			}), { key = "header-buttons" }),
-		}), { key = "header", role = "usage-header" }),
-		resources_card(),
-	}
-	for _, node in extra_nodes() do
-		table.insert(kids, node)
+local function quota(kids: { any }, p: Provider)
+	local reading = p.reading
+	local out = false
+	for _, w in (if reading then reading.windows else {}) do
+		local _, about = window_name(w.label)
+		out = out or (about == nil and is_out(w)) -- one model being out doesn't stop the rest
 	end
-	table.insert(kids, with(line("AI Quotas", "strong", "quotas"), { role = "usage-section" }))
+	local name = { ui.span(p.name, "title strong") }
+	if out then table.insert(name, ui.span(" out", "strong error")) end
+	table.insert(kids, heading(p.id, name, ui.span(if p.busy then "Refreshing…"
+		elseif reading then "updated " .. ago(reading.at) .. " ago" else "No reading yet", "muted"), p.icon))
+	if p.err then table.insert(kids, problem(p.id .. "-error", p.err)) end
+	for i, w in (if reading then reading.windows else {}) do
+		if i > 1 then table.insert(kids, row_divider(p.id .. "-div" .. i)) end
+		table.insert(kids, window_row(p.id .. i, w))
+	end
+end
+
+local function usage_view()
+	local busy = false
+	for _, p in providers do busy = busy or p.busy end
+	local kids: { any } = {
+		ui.node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", min = TAP_H }, {
+			text("title", ui.span("Quota left", "title strong"), { grow = 1, basis = 0, wrap = "none" }),
+			ui.button("History", { key = "history", icon = "chart", variant = "default", min = TAP_H, shrink = 0,
+				title = "Open Usage History", actions = { click = "history" } }),
+			ui.button("", { key = "refresh", icon = "repeat", variant = "default", min = TAP, shrink = 0, busy = busy,
+				title = if busy then "Refreshing…" else "Refresh", aria = "Refresh", actions = { click = "refresh=all" } }),
+		}),
+	}
+	local first = true
 	for _, id in { "claude", "codex", "antigravity", "stencil", "opencode" } do
 		for _, p in providers do
-			if p.id == id then table.insert(kids, quota_card(p)) end
+			if p.id == id then
+				if not first then table.insert(kids, section_divider(id .. "-sec")) end
+				first = false
+				quota(kids, p)
+			end
 		end
 	end
-	return ui.col(kids)
+	local added = extra_nodes()
+	if #added > 0 then table.insert(kids, section_divider("extra-sec")) end
+	for _, node in added do
+		thumb_size(node)
+		table.insert(kids, node)
+	end
+	table.insert(kids, section_divider("pc-sec"))
+	resources(kids)
+	return ui.node("col", { key = "ledger", role = "ledger" }, kids)
 end
 
 local function refresh_all()

@@ -1887,6 +1887,201 @@ do
 	end
 end
 
+-- A failed helper is settled by a later helper of the same lead in the same repo, and by nothing else.
+do
+	local FAILED_FROM, FAILED_TO = 1000, 1500
+	local function job(id, lead, repo, turns)
+		h.files[DELEGATE_JOBS .. id .. "/job.json"] = { id = id, parent_pane = lead, repo = repo }
+		for n, t in turns do
+			local dir = DELEGATE_JOBS .. id .. "/turn-" .. n .. "/"
+			h.files[dir .. "spec.json"] = { started_at = t[1] }
+			if t[2] then h.files[dir .. "result.json"] = { status = t[2], seconds = t[3] } end
+		end
+	end
+	local function item()
+		for _, it in h.kv.agents.list do if it.pane == 1 then return it end end
+		return nil
+	end
+	local function settled_with(put)
+		h.files, h.panes, h.now = {}, nil, h.now + 100
+		job("judge-" .. h.now, 9, "repo-a", { { 10, "completed", 5 }, { FAILED_FROM, "failed", FAILED_TO - FAILED_FROM } })
+		h.files[DELEGATE_PANES .. "1.json"] = { delegate_id = "judge-" .. h.now, parent_pane = 9, turn = 2 }
+		put("other-" .. h.now)
+		h.agent(1, "idle", "✗ failed: spend limit")
+		h.run_until(h.now + 300)
+		return item().settled == true
+	end
+	check("settled: nobody else", not settled_with(function() end))
+	check("settled: a later helper finished", settled_with(function(id) job(id, 9, "repo-a", { { 1600, "completed", 60 } }) end))
+	check("settled: an older helper's later turn", settled_with(function(id)
+		job(id, 9, "repo-a", { { 20, "completed", 5 }, { 1600, "completed", 60 }, { 1700 } })
+	end))
+	check("settled: across a handoff of the lead", settled_with(function(id)
+		h.files[DELEGATE_MOVED .. "9.json"] = { to = 12 }
+		job(id, 12, "repo-a", { { 1600, "completed", 60 } })
+	end))
+	check("not settled: it ran alongside", not settled_with(function(id) job(id, 9, "repo-a", { { 1100, "completed", 900 } }) end))
+	check("not settled: another repo", not settled_with(function(id) job(id, 9, "repo-b", { { 1600, "completed", 60 } }) end))
+	check("not settled: another lead", not settled_with(function(id) job(id, 8, "repo-a", { { 1600, "completed", 60 } }) end))
+	check("not settled: still running", not settled_with(function(id) job(id, 9, "repo-a", { { 1600 } }) end))
+	check("not settled: it failed too", not settled_with(function(id) job(id, 9, "repo-a", { { 1600, "failed", 60 } }) end))
+
+	-- Large job.json (>64 KB, e.g. many untracked file fingerprints) still settles.
+	do
+		local read = tern.fs.read
+		local big_id = nil
+		tern.fs.read = function(p, limit)
+			if big_id and p == DELEGATE_JOBS .. big_id .. "/job.json" and (not limit or limit < 70 * 1024) then
+				error("file exceeds limit")
+			end
+			return read(p, limit)
+		end
+		local ok_big = settled_with(function(id)
+			big_id = id
+			job(id, 9, "repo-a", { { 1600, "completed", 60 } })
+		end)
+		tern.fs.read = read
+		check("settled: large job.json (>64 KB)", ok_big)
+	end
+
+	-- Many records: reads and directory listings stay bounded per hook, the answer still comes, and revision moves.
+	local read, list = tern.fs.read, tern.fs.list
+	local most_reads, most_lists, most_ops, rev = 0, 0, 0, nil
+	local rcount, lcount = 0, 0
+	tern.fs.read = function(p, limit)
+		if string.find(p, DELEGATE_JOBS, 1, true) then rcount += 1 end
+		return read(p, limit)
+	end
+	tern.fs.list = function(dir)
+		if string.find(dir, string.sub(DELEGATE_JOBS, 1, -2), 1, true) then lcount += 1 end
+		return list(dir)
+	end
+	local many = settled_with(function(id)
+		for i = 1, 200 do job("x" .. i .. "-" .. id, 8, "repo-a", { { 1600, "completed", 60 } }) end
+	end)
+	check("many records: not settled by others", not many)
+	rev = h.kv.agents.status_rev
+	job("late-" .. h.now, 9, "repo-a", { { 1600, "completed", 60 } })
+	for _ = 1, 120 do
+		rcount, lcount = 0, 0
+		h.tick()
+		most_reads = math.max(most_reads, rcount)
+		most_lists = math.max(most_lists, lcount)
+		most_ops = math.max(most_ops, rcount + lcount)
+	end
+	check("many records: found", item().settled == true)
+	check("many records: revision moved", h.kv.agents.status_rev > rev)
+	check("many records: bounded ops per hook, not " .. most_ops, most_ops <= 12)
+
+	-- Cold scan with one 40-turn job (39 failed turns + 1 qualifying turn): stays bounded per tick and still settles.
+	do
+		h.files, h.panes, h.now = {}, nil, h.now + 100
+		local tag = tostring(h.now)
+		job("jf-" .. tag, 9, "repo-a", { { FAILED_FROM, "failed", FAILED_TO - FAILED_FROM } })
+		h.files[DELEGATE_PANES .. "1.json"] = { delegate_id = "jf-" .. tag, parent_pane = 9, turn = 1 }
+		local turns = { { 1600, "completed", 30 } }
+		for i = 2, 40 do table.insert(turns, { 1600 + i * 10, "failed", 5 }) end
+		job("manyturns-" .. tag, 9, "repo-a", turns)
+		h.agent(1, "idle", "✗ failed: spend limit")
+		local peak = 0
+		for _ = 1, 60 do
+			rcount, lcount = 0, 0
+			h.tick()
+			peak = math.max(peak, rcount + lcount)
+		end
+		check("40-turn job: settles across ticks", item().settled == true)
+		check("40-turn job: bounded ops per hook, not " .. peak, peak <= 12)
+	end
+
+	-- Warm scan with 4 simultaneous failures, 160 cached jobs sharing the lead/repo, and 5 queued refreshes in one tick.
+	do
+		h.files, h.panes, h.now = {}, nil, h.now + 100
+		local tag = tostring(h.now)
+		h.agents = {}
+		for f = 1, 4 do
+			job("wf" .. f .. "-" .. tag, 9, "repo-a", { { FAILED_FROM, "failed", FAILED_TO - FAILED_FROM } })
+			h.files[DELEGATE_PANES .. f .. ".json"] = { delegate_id = "wf" .. f .. "-" .. tag, parent_pane = 9, turn = 1 }
+			table.insert(h.agents, { pane = f, state = "idle", last_message = "✗ failed: spend limit", command = "claude", model = "opus", cwd = "x" })
+		end
+		for i = 1, 160 do
+			job("warm" .. i .. "-" .. tag, 9, "repo-a", { { 500, "completed", 10 } })
+		end
+		-- Queue 5 refresh requests on the very first (cold) tick and again on a warm tick.
+		local function queue_refreshes(prefix)
+			for r = 1, 5 do
+				h.files[REQUESTS .. "/" .. prefix .. r .. ".json"] = { op = "refresh", id = prefix .. r }
+			end
+		end
+		local peak_list, peak_ops = 0, 0
+		queue_refreshes("cold-")
+		for t = 1, 120 do
+			if t == 85 then queue_refreshes("warm-") end
+			rcount, lcount = 0, 0
+			h.tick()
+			peak_list = math.max(peak_list, lcount)
+			peak_ops = math.max(peak_ops, rcount + lcount)
+		end
+		check("warm scan + 5 refreshes: bounded listings per hook, not " .. peak_list, peak_list <= 10)
+		check("warm scan + 5 refreshes: bounded total ops per hook, not " .. peak_ops, peak_ops <= 10)
+		-- Now add a qualifying replacement and verify all 4 simultaneous failures settle.
+		job("warmfix-" .. tag, 9, "repo-a", { { 1600, "completed", 30 } })
+		for _ = 1, 60 do
+			rcount, lcount = 0, 0
+			h.tick()
+			peak_ops = math.max(peak_ops, rcount + lcount)
+		end
+		local settled_n = 0
+		for _, it in h.kv.agents.list do
+			if it.pane >= 1 and it.pane <= 4 and it.settled == true then settled_n += 1 end
+		end
+		check("warm scan: all 4 simultaneous failures settle, got " .. settled_n, settled_n == 4)
+		check("warm scan: replacement scan bounded, not " .. peak_ops, peak_ops <= 10)
+	end
+
+	-- 4 simultaneous failures sharing an 18-hop moved chain + 5 queued refreshes: each hop read at most once per tick.
+	do
+		h.files, h.panes, h.now = {}, nil, h.now + 100
+		local tag = tostring(h.now)
+		for hop = 1, 18 do
+			h.files[DELEGATE_MOVED .. (100 + hop) .. ".json"] = { to = 100 + hop + 1 }
+		end
+		h.agents = {}
+		for f = 1, 4 do
+			job("mf" .. f .. "-" .. tag, 101, "repo-a", { { FAILED_FROM, "failed", FAILED_TO - FAILED_FROM } })
+			h.files[DELEGATE_PANES .. f .. ".json"] = { delegate_id = "mf" .. f .. "-" .. tag, parent_pane = 101, turn = 1 }
+			table.insert(h.agents, { pane = f, state = "idle", last_message = "✗ failed: spend limit", command = "claude", model = "opus", cwd = "x" })
+		end
+		job("mfix-" .. tag, 119, "repo-a", { { 1600, "completed", 30 } })
+		for r = 1, 5 do
+			h.files[REQUESTS .. "/mv-" .. r .. ".json"] = { op = "refresh", id = "mv-" .. r }
+		end
+		local moved_reads, peak_moved = 0, 0
+		local prev_read = tern.fs.read
+		tern.fs.read = function(p, limit)
+			if string.find(p, DELEGATE_MOVED, 1, true) then moved_reads += 1 end
+			return prev_read(p, limit)
+		end
+		for _ = 1, 30 do
+			moved_reads = 0
+			h.tick()
+			peak_moved = math.max(peak_moved, moved_reads)
+		end
+		tern.fs.read = prev_read
+		local settled_n = 0
+		for _, it in h.kv.agents.list do
+			if it.pane >= 1 and it.pane <= 4 and it.settled == true then settled_n += 1 end
+		end
+		check("18-hop chain: all 4 settle across chain, got " .. settled_n, settled_n == 4)
+		check("18-hop chain: each hop read at most once per tick, not " .. peak_moved, peak_moved <= 18)
+	end
+	tern.fs.read, tern.fs.list = read, list
+
+	h.files, h.panes, h.now = {}, nil, h.now + 100
+	h.agent(1, "idle", "review done")
+	h.tick()
+	check("a helper that did not fail is never settled", item().settled == nil)
+end
+
 if failures > 0 then
 	error("tests failed")
 end

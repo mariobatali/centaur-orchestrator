@@ -85,7 +85,8 @@ local tern = {
 		list = function(dir)
 			local out = {}
 			for p in h.files do
-				if string.sub(p, 1, #dir + 1) == dir .. "/" then table.insert(out, string.sub(p, #dir + 2)) end
+				local name = if string.sub(p, 1, #dir + 1) == dir .. "/" then string.match(string.sub(p, #dir + 2), "^[^/]+") else nil
+				if name and not table.find(out, name) then table.insert(out, name) end
 			end
 			return out
 		end,
@@ -502,6 +503,26 @@ sync()
 assert(order() == "a5 a4 a3 a1", order())
 assert(find_key(view().header, "title").kids == "1 needs you")
 h.panes[2].last = "✗ failed: sandbox error"
+sync()
+-- Once another helper has done the work it is back under its lead, and only the menu still says it failed.
+h.panes[2].settled = true
+sync()
+assert(order() == "a5 a4 a3 a1", order())
+assert(find_key(view().header, "title").kids == "1 needs you" and sub_of("a1") == "1 helper review")
+child_click, child_words, child = pick(sheet_of("1"), "open=2")
+assert(child_click and child_words:find("failed", 1, true) and find_key(child, "ic").p.name == "x", child_words)
+-- With two idle helpers (one settled failure, one finished), the main list still keeps the failure inside the menu.
+table.insert(h.panes, { pane = 6, state = "idle", tab_name = "recheck", is_delegate = true, parent_pane = 1, delegate_label = "recheck", model = "gemini-helium", provider = "antigravity" })
+sync()
+assert(sub_of("a1") == "2 helpers done", sub_of("a1"))
+child_click, child_words, child = pick(sheet_of("1"), "open=2")
+assert(child_click and child_words:find("failed", 1, true) and find_key(child, "ic").p.name == "x", child_words)
+table.remove(h.panes)
+h.panes[2].parent_pane = 77 -- its lead is closed
+sync()
+assert(sub_of("a2") == "Failed, another helper finished since" and find_key(view().a2, "av").p.status == nil)
+assert(find_key(view().header, "title").kids == "1 needs you")
+h.panes[2].parent_pane, h.panes[2].settled = 1, nil
 sync()
 -- Menu actions: auto-resume toggle & clean parked.
 local snap = h.kv.agents

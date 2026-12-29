@@ -71,19 +71,36 @@ local function read_moved_doc(key: string): any
 	return read_state_doc(key, { DELEGATE_MOVED, LEGACY_DELEGATE_MOVED }, 64 * 1024)
 end
 
+local in_tick = false
+local tick_moved: { [number]: number } = {}
+
 local function follow_moved_pane(pane: number): number
+	if in_tick and tick_moved[pane] ~= nil then
+		return tick_moved[pane]
+	end
 	local cur = pane
+	local path: { number } = {}
 	local seen: { [number]: boolean } = {}
 	for _ = 1, 20 do
+		if in_tick and tick_moved[cur] ~= nil then
+			cur = tick_moved[cur]
+			break
+		end
 		if seen[cur] then
 			break
 		end
 		seen[cur] = true
+		table.insert(path, cur)
 		local doc = read_moved_doc(tostring(cur))
 		if type(doc) ~= "table" or type(doc.to) ~= "number" or doc.to == cur then
 			break
 		end
 		cur = doc.to
+	end
+	if in_tick then
+		for _, p in path do
+			tick_moved[p] = cur
+		end
 	end
 	return cur
 end
@@ -835,8 +852,254 @@ local function check_footers(list: any, now: number)
 end
 
 
+-- A failed helper stops needing the owner once its lead got help another way: a helper of the same lead, in the
+-- same repo, completed a turn that started after the failure. One that was already running proves nothing.
+-- `failure_settled` answers from what `look_for_settled` has found so far; `look_for_settled` runs at most
+-- once per timer tick and bounds reads and directory listings per hook, because a hook only has 50 ms.
+local reset_settled_open, failure_settled, look_for_settled
+do
+	local OPS, MAX_STEPS, EVERY_S = 10, 80, 10
+	local JOB_LIMIT, TURN_LIMIT = 4 * 1024 * 1024, 1024 * 1024
+	local jobs: { [string]: any } = {} -- delegate id -> { repo, lead }, or false when its record names neither
+	local ended: { [string]: any } = {} -- "id/turn-N" -> { from, to, ok }
+	local settled: { [string]: boolean } = {} -- "id/turn-N" of a failure
+	local open: { [string]: any } = {} -- failures on screen that nothing has settled yet
+	local ids: { string }?, at, scanned, ops = nil, 1, 0, 0
+	local leads: { [number]: number } = {}
+	local scan_moved: { [number]: any } = {} -- per-scan cache of single-hop moved/<pane>.json (number or false)
+	local scan_turns: { [string]: { number } } = {} -- per-scan cache of turn numbers for each job
+	local scan_pending: { [string]: boolean } = {} -- per-scan cache of turns without a finished result/spec
+	local scan_missing: { [string]: boolean } = {} -- per-scan cache of missing/unreadable job.json
+
+	local function clear_scan()
+		ids = nil
+		table.clear(leads)
+		table.clear(scan_moved)
+		table.clear(scan_turns)
+		table.clear(scan_pending)
+		table.clear(scan_missing)
+	end
+
+	-- Returns (value, paused). `paused = true` means budget was exhausted before reading.
+	local function job_of(id: string): (any, boolean)
+		if jobs[id] ~= nil then
+			return jobs[id], false
+		end
+		if scan_missing[id] then
+			return nil, false
+		end
+		if ops >= OPS then
+			return nil, true
+		end
+		ops += 1
+		local doc = read_state_doc("job", { DELEGATE_JOBS .. id .. "/" }, JOB_LIMIT)
+		if not doc then
+			scan_missing[id] = true
+			return nil, false
+		end
+		local repo, lead = str(doc.repo), tonumber(doc.parent_pane)
+		jobs[id] = if repo and lead then { repo = repo, lead = lead } else false
+		return jobs[id], false
+	end
+
+	local function resolve_lead(pane: number): (number?, boolean)
+		if leads[pane] ~= nil then
+			return leads[pane], false
+		end
+		if in_tick and tick_moved[pane] ~= nil then
+			leads[pane] = tick_moved[pane]
+			return tick_moved[pane], false
+		end
+		local cur = pane
+		local path: { number } = {}
+		local seen: { [number]: boolean } = {}
+		for _ = 1, 20 do
+			if leads[cur] ~= nil then
+				cur = leads[cur]
+				break
+			end
+			if in_tick and tick_moved[cur] ~= nil then
+				cur = tick_moved[cur]
+				break
+			end
+			if seen[cur] then
+				break
+			end
+			seen[cur] = true
+			table.insert(path, cur)
+			local nxt = scan_moved[cur]
+			if nxt == nil then
+				if ops >= OPS then
+					return nil, true
+				end
+				ops += 1
+				local doc = read_moved_doc(tostring(cur))
+				nxt = if type(doc) == "table" and type(doc.to) == "number" and doc.to ~= cur then doc.to else false
+				scan_moved[cur] = nxt
+			end
+			if not nxt then
+				break
+			end
+			cur = nxt
+		end
+		for _, p in path do
+			leads[p] = cur
+		end
+		return cur, false
+	end
+
+	local function ended_turn(id: string, n: number): (any, boolean)
+		local name = id .. "/turn-" .. n
+		if ended[name] ~= nil then
+			return ended[name], false
+		end
+		if scan_pending[name] then
+			return nil, false
+		end
+		-- Needs up to 2 reads (result.json + spec.json); pause before reading if budget can't fit both.
+		if ops + 2 > OPS then
+			return nil, true
+		end
+		ops += 1
+		local dir = DELEGATE_JOBS .. name .. "/"
+		local result = read_state_doc("result", { dir }, TURN_LIMIT)
+		local spec = nil
+		if result then
+			ops += 1
+			spec = read_state_doc("spec", { dir }, TURN_LIMIT)
+		end
+		local from, took = spec and tonumber(spec.started_at), result and tonumber(result.seconds)
+		if from then
+			ended[name] = { from = from, to = if took then from + took else nil, ok = result.status == "completed" }
+			return ended[name], false
+		end
+		scan_pending[name] = true
+		return nil, false
+	end
+
+	local function turns_of(id: string): ({ number }?, boolean)
+		if scan_turns[id] ~= nil then
+			return scan_turns[id], false
+		end
+		if ops >= OPS then
+			return nil, true
+		end
+		ops += 1
+		local ok, names = pcall(tern.fs.list, DELEGATE_JOBS .. id)
+		local out = {}
+		for _, name in if ok and type(names) == "table" then names else {} do
+			local n = tonumber(string.match(name, "^turn%-(%d+)"))
+			if n and not table.find(out, n) then table.insert(out, n) end
+		end
+		table.sort(out, function(a, b) return a > b end)
+		scan_turns[id] = out
+		return out, false
+	end
+
+	-- Returns true when finished with `id`, false when paused mid-job on budget (resume `id` next tick).
+	local function check_against(id: string): boolean
+		local job, paused = job_of(id)
+		if paused then
+			return false
+		end
+		if not job then
+			return true
+		end
+		for name, f in open do
+			if f.id == id then
+				continue
+			end
+			local failed, fpaused = job_of(f.id)
+			if fpaused then
+				return false
+			end
+			if not failed or failed.repo ~= job.repo then
+				continue
+			end
+			local lead, lpaused = resolve_lead(job.lead)
+			if lpaused then
+				return false
+			end
+			if lead ~= f.lead then
+				continue
+			end
+			local failure, epaused = ended_turn(f.id, f.turn)
+			if epaused then
+				return false
+			end
+			if not failure or not failure.to then
+				continue
+			end
+			local turns, tpaused = turns_of(id)
+			if tpaused or not turns then
+				return false
+			end
+			for _, n in turns do -- newest first
+				local turn, npaused = ended_turn(id, n)
+				if npaused then
+					return false
+				end
+				if turn and turn.from <= failure.to then
+					break
+				elseif turn and turn.ok then
+					settled[name], open[name] = true, nil
+					break
+				end
+			end
+		end
+		return true
+	end
+
+	function reset_settled_open()
+		table.clear(open)
+	end
+
+	function failure_settled(id: string?, turn: number?, lead: number?): boolean
+		if not (id and turn and lead) then
+			return false
+		end
+		local name = id .. "/turn-" .. turn
+		if not settled[name] then
+			open[name] = { id = id, turn = turn, lead = lead }
+		end
+		return settled[name] == true
+	end
+
+	-- Call after every failure on screen went through `failure_settled`.
+	function look_for_settled(now: number)
+		if next(open) == nil then
+			clear_scan()
+			return
+		end
+		ops = 0
+		if not ids then
+			if now - scanned < EVERY_S then
+				table.clear(open)
+				return
+			end
+			clear_scan()
+			ops += 1
+			local ok, names = pcall(tern.fs.list, string.sub(DELEGATE_JOBS, 1, -2))
+			ids, at, scanned = if ok and type(names) == "table" then names else {}, 1, now
+		end
+		local steps = 0
+		while ids and at <= #ids and ops < OPS and steps < MAX_STEPS do
+			steps += 1
+			if not check_against(ids[at]) then
+				break
+			end
+			at += 1
+		end
+		if ids and at > #ids then
+			clear_scan()
+		end
+		table.clear(open) -- a failure that left the screen is not looked for again
+	end
+end
+
 local function publish(cx: any, force: boolean?)
 	list_fresh = false
+	reset_settled_open()
 	if not cx or not cx.agents then
 		return
 	end
@@ -982,6 +1245,8 @@ local function publish(cx: any, force: boolean?)
 				routing_status = "Route to " .. (ROUTE_TARGETS[r.target] or r.target) .. " unclear · checking until " .. clock(routes_at + r.left)
 			end
 			it = schedule.items[key] or (r and r.item)
+			local lead = if parent then follow_moved_pane(parent) else nil
+			local failed = is_delegate and last ~= nil and string.match(last, "^%s*✗") ~= nil
 			local item = {
 				pane = a.pane,
 				state = state,
@@ -1001,7 +1266,8 @@ local function publish(cx: any, force: boolean?)
 				is_delegate = is_delegate,
 				delegate_id = rec and str(rec.delegate_id),
 				delegate_label = rec and str(rec.label),
-				parent_pane = if parent then follow_moved_pane(parent) else nil,
+				parent_pane = lead,
+				settled = if failed and rec and failure_settled(str(rec.delegate_id), tonumber(rec.turn), lead) then true else nil,
 				parked = parked,
 				reset = reset,
 				resume_at = if it and type(it.at) == "number" then it.at else nil,
@@ -1011,7 +1277,7 @@ local function publish(cx: any, force: boolean?)
 			}
 			table.insert(out, item)
 			if is_delegate then
-				table.insert(sig, if last and string.match(last, "^%s*✗") then "failed" else "delegate")
+				table.insert(sig, if item.settled then "settled" elseif failed then "failed" else "delegate")
 				table.insert(sig, (item.delegate_id or "") .. ":" .. tostring(item.parent_pane) .. ":" .. (item.delegate_label or ""))
 			end
 			table.insert(sig, table.concat({
@@ -1707,6 +1973,7 @@ local function handle_requests(cx: any)
 	if not okl or type(names) ~= "table" then
 		return
 	end
+	local want_refresh = false
 	for _, name in names do
 		local path = REQUESTS .. "/" .. name
 		local okr, text = pcall(tern.fs.read, path, 16 * 1024)
@@ -1730,7 +1997,7 @@ local function handle_requests(cx: any)
 			end
 			if req.op == "refresh" then
 				last_refresh_id = id
-				publish(cx, true)
+				want_refresh = true
 			elseif req.op == "rename_tabs" then
 				rename_tabs(cx, id)
 			elseif req.op == "ask" and a and str(req.text) then
@@ -1851,6 +2118,9 @@ local function handle_requests(cx: any)
 				report(cx, id, "warning", "Session or route unavailable", nil)
 			end
 		end
+	end
+	if want_refresh then
+		publish(cx, true)
 	end
 end
 
@@ -2104,12 +2374,15 @@ local function tick(cx: any)
 	if not cx then
 		return
 	end
+	in_tick = true
+	table.clear(tick_moved)
 	local force_pub = pending_publish
 	pending_publish = false
 	pcall(flush_pending, cx)
 	pcall(pin_pages, cx)
 	pcall(settle_routes)
 	pcall(publish, cx, force_pub)
+	pcall(look_for_settled, os.time())
 	pcall(handle_requests, cx)
 	pcall(run_schedule, cx)
 	pcall(run_reroute_wakes, cx)
@@ -2124,6 +2397,8 @@ local function tick(cx: any)
 	if tern.fs.exists(open_us) and pcall(tern.fs.remove, open_us) then
 		pcall(open_usage, cx)
 	end
+	in_tick = false
+	table.clear(tick_moved)
 end
 
 tern.on("window_start", function(cx)

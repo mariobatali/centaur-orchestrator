@@ -150,15 +150,14 @@ local function app_row(app: any): any
 			title = if app.behind then nil else "Check and update", actions = { click = "up:" .. app.id } })
 	end
 
-	local version = if have ~= "" then have else latest
 	local about, side = {}, button
 	if app.behind then
 		if have ~= "" then table.insert(about, ui.span(have .. " → ", "muted")) end
 		table.insert(about, ui.span(latest, "warning strong"))
-	elseif version ~= "" and button then
-		table.insert(about, ui.span(version, "muted"))
-	elseif version ~= "" then -- no button, so the right edge is free for it
-		side = text("version", ui.span(version, "muted"), { shrink = 0, wrap = "none", role = "ledger-sub" })
+	elseif have ~= "" and button then
+		table.insert(about, ui.span(have, "muted"))
+	elseif have ~= "" then -- no button, so the right edge is free for it
+		side = text("version", ui.span(have, "muted"), { shrink = 0, wrap = "none", role = "ledger-sub" })
 	end
 	if note ~= "" then
 		table.insert(about, ui.span((if #about > 0 then " · " else "") .. note, "muted"))
@@ -199,6 +198,7 @@ local function view(): any
 	local title = if #waiting == 1 then "1 update waiting" elseif #waiting > 1 then `{#waiting} updates waiting`
 		elseif #current > 0 and #unsure == 0 and not failed then "Everything is up to date"
 		elseif #current > 0 and not failed then "No updates waiting" else "Updates"
+	if failed and #waiting > 0 then title ..= " at the last check" end
 	local status = if checking then "Checking…" elseif applying() then "Updating…" elseif at then os.date("Checked %b %d, %H:%M", at) else ""
 	local kids: { any } = {
 		ui.node("row", { key = "header", role = "ledger-top", gap = "sm", align = "center", min = TAP_H }, {
@@ -225,10 +225,10 @@ local function view(): any
 	table.insert(kids, section_divider("auto-sec"))
 	table.insert(kids, ledger_row("automatic", {
 		text("name", ui.span("Automatic updates", "strong"), { role = "ledger-title" }),
-		sub("note", ui.span("Claude Code, Codex and Antigravity, while idle", "muted")),
+		sub("note", ui.span("Claude Code any time, Codex and Antigravity while idle", "muted")),
 	}, ui.button(if auto() then "On" else "Off", {
 		key = "auto", variant = "default", on = auto(), min = ACT, shrink = 0,
-		title = "Update Claude Code, Codex and Antigravity by themselves while idle", actions = { click = "auto" },
+		title = "Claude Code can update while it runs. Codex and Antigravity wait until they are idle", actions = { click = "auto" },
 	})))
 
 	local said = get("said", "string")

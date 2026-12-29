@@ -201,7 +201,8 @@ end
 
 local function view(): any
 	-- The headline is the answer: whether anything is ready to save.
-	local title = if #files == 1 then "1 file ready" elseif #files > 1 then `{#files} files ready`
+	local title = if trouble and #files > 0 then (if #files == 1 then "1 file sent" else `{#files} files sent`)
+		elseif #files == 1 then "1 file ready" elseif #files > 1 then `{#files} files ready`
 		elseif #expired > 0 then "No active links" else "Nothing here"
 	local hint = if #files > 0 then nil elseif #expired > 0 then "Tap Re-request to open one for 1 hour." else "Ask any agent to send you a file."
 	local head = { text("title", ui.span(title, "title strong")) }

@@ -658,7 +658,7 @@ local function offers(nodes: any, above: string, id: string, item: any): boolean
 	for _, n in (if type(nodes) == "table" then nodes else {}) do
 		if type(n) ~= "table" then continue end
 		local path = above .. "." .. tostring(type(n.p) == "table" and n.p.key)
-		if n.k == "tabs" and string.sub(id, -#path) == path then
+		if n.k == "tabs" and id == path then
 			for _, tab in (if type(n.p.items) == "table" then n.p.items else {}) do
 				if type(tab) == "table" and tab.id == item then return true end
 			end
@@ -872,7 +872,7 @@ tern.block.define("usage", {
 		if not alive(state) then return end
 		if ev.ev == "select" then -- a switch on another plugin's card: its key is the action
 			local id = tostring(ev.id)
-			if ev.item and offers(extra_nodes(), "", id, ev.item) then send_extra(string.match(id, "[^.]+$") or "", ev.item) end
+			if ev.item and offers(extra_nodes(), "main.ledger", id, ev.item) then send_extra(string.match(id, "[^.]+$") or "", ev.item) end
 		elseif ev.ev ~= "action" then
 			return
 		elseif ev.act == "refresh" then

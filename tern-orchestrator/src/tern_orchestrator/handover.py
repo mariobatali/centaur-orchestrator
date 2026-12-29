@@ -288,7 +288,11 @@ class _Splits:
     def below(self, hits: list[dict[str, Any]], apps: tuple[str, ...] = ()) -> list[dict[str, Any]]:
         """These chats and all that split off from them, or only those of some apps."""
         keys = {_key(c) for c in hits}
-        return [c for c in self.chats if _key(c) in keys or ((not apps or c.get("app") in apps) and keys.intersection(self.above[_key(c)]))]
+        return [
+            c for c in self.chats
+            if _key(c) in keys
+            or ((not apps or c.get("app") in apps) and keys.intersection(self.above[_key(c)]))
+        ]
 
     def moved_on(self, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
         return self.below(hits, ("Gemini",))
@@ -422,7 +426,10 @@ def find_chat_for_pane(
 
     def titled(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
         # A tab keeps its title through a split, so beside a hint the title may still be the parent's.
-        return _intersect_chats(candidates, title_hits) or (_intersect_chats(candidates, splits.below(title_hits)) if hint_hits is not None else [])
+        both = _intersect_chats(candidates, title_hits)
+        if not both and hint_hits is not None:
+            both = _intersect_chats(candidates, splits.below(title_hits))
+        return both
 
     # 3. Combine launch and live evidence; refuse contradictions (e.g. after /clear) and folder drift.
     if launch_hits is not None and hint_hits is None and title_hits is None:
@@ -499,7 +506,10 @@ def _same_line(one: str, other: str) -> bool:
         return True
     chats = _listed("--days", "30", "--app", one.split("-", 1)[0])
     splits = _Splits(chats)
-    return any({one, other} <= {c["id"] for c in splits.below([start])} for start in chats if start["id"] in (one, other))
+    return any(
+        {one, other} <= {c["id"] for c in splits.below([start])}
+        for start in chats if start["id"] in (one, other)
+    )
 
 
 def _recent_moved_conflict(chat_id: str, source_pane: int | None) -> dict | None:

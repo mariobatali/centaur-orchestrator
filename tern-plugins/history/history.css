@@ -57,7 +57,7 @@
 /* A bar takes 56% of its place, as BAR in host.luau says; the bands under it fill the rest. */
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .band { padding: 0 !important; gap: 0 !important; justify-content: center; }
 .sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .slot { flex: 0 0 56% !important; width: auto !important; max-width: none !important; }
-.sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .b { border-radius: 0 !important; }
+.sf-main[data-surface='plugin.history.usage'] [data-role^='history-chart'] .b { width: 100% !important; max-width: none !important; border-radius: 0 !important; }
 /* The bands: Tern's area chart behind the bars, tallest first, so its colours run the other way. Each area reaches
    down to zero behind the next, so the fills are solid: faint ones would mix. */
 .sf-main[data-surface='plugin.history.usage'] [data-role='history-plot'] { position: relative; }

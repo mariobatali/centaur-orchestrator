@@ -381,6 +381,43 @@ def test_opened_from_the_child_with_words_only_the_parent_has(split, pair):
                 handover.find_chat_for_pane(1, hints=[LATE])
 
 
+@pytest.mark.parametrize("app", ["Gemini", "Claude"])
+def test_two_launch_ids_must_be_one_line(split, pair, app):
+    by = split(app, b="a", d=None)
+    for n, c in by.items():
+        c["key"] = f"key-{n * 4}"
+    by["b"]["parent"] = by["a"]["key"]
+    for flags in ([by["a"], by["d"]], [by["d"], by["a"]]):
+        pair.panes[1]["args"] = ["acp", "--resume", flags[0]["key"], "--session-id", flags[1]["key"]]
+        with pytest.raises(DelegateError, match="launch flags conflict"):
+            handover.find_chat_for_pane(1, hints=[only("b")])
+    for flags in ([by["a"], by["b"]], [by["b"], by["a"]]):
+        pair.panes[1]["args"] = ["acp", "--resume", flags[0]["key"], "--session-id", flags[1]["key"]]
+        assert handover.find_chat_for_pane(1, hints=[only("b")]) == by["b"]
+
+
+@pytest.mark.parametrize("panes, chosen", [((1, 2), ("a", "b")), ((1, 1), ("a", "b")), ((1, 1), ("b", "b"))])
+def test_one_line_is_moved_once_however_the_clicks_fall(split, pair, monkeypatch, panes, chosen):
+    """From two tabs, or twice from one: whoever waited for the lock finds that the move it asked for is done."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    by = split("Gemini", b="a")
+    pair.panes[7] = {"alive": True}  # the tab a move opens
+    picks = iter([by[n] for n in chosen])
+    monkeypatch.setattr(handover, "find_chat_for_pane", lambda *a, **kw: next(picks))
+    monkeypatch.setattr(handover.handoff_writer, "write_handoff", lambda *a, **kw: time.sleep(0.5) or ("note", "test"))
+
+    def route(pane):
+        try:
+            return cli._reroute_chat_pane(pane, "claude")["moved"]
+        except DelegateError as exc:
+            assert "just routed" in str(exc)
+
+    with ThreadPoolExecutor(max_workers=2) as threads:
+        done = list(threads.map(route, panes))
+    assert len(pair.tabs) == 1 and done.count(None) == 1
+
+
 def test_a_chat_and_its_split_share_one_lock(split):
     by = split("Gemini", b="a", c="b", d="a")
     assert {handover.first_of(by[n]) for n in "abcd"} == {by["a"]["id"]}

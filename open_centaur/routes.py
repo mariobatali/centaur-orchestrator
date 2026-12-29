@@ -36,7 +36,8 @@ def overflow(data: dict[str, Any]) -> dict[str, Any]:
     """`[overflow]` with its defaults. tern-orchestrator's `panel.load_overflow` must read it the same way."""
     raw = data.get("overflow") or {}
     return {
-        "off": tuple(str(x).lower() for x in raw.get("off", PREPAID)),
+        # Only an empty list turns what is prepaid on, so a list that names something else doesn't.
+        "off": tuple(dict.fromkeys([*(str(x).lower() for x in off), *PREPAID])) if (off := raw.get("off", PREPAID)) else (),
         "stencil_week_max": float(raw.get("stencil_week_max", 50)),
         "confirm_spend": tuple(str(x).lower() for x in raw.get("confirm_spend", PREPAID)),
     }
@@ -83,6 +84,9 @@ def validate_routes(data: dict[str, Any]) -> None:
         names = spill.get(key, [])
         if not isinstance(names, list) or not all(isinstance(x, str) and x.strip() for x in names):
             raise ValueError(f"[overflow] {key} must be a list of subscriptions")
+    known = {str(fb.get("subscription")).lower() for s in slots.values() for fb in s.get("fallbacks") or () if isinstance(fb, dict)}
+    if unknown := [x for x in spill.get("off", []) if x.lower() not in known | set(PREPAID)]:
+        raise ValueError(f"[overflow] off names unknown subscriptions: {', '.join(unknown)}")
 
     for name, spec in data.get("wrappers", {}).items():
         efforts = spec.get("efforts")

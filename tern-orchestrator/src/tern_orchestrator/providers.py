@@ -345,7 +345,7 @@ def refuse_if_off(provider: str, model: str | None) -> None:
             f"{model} runs on a subscription the owner switched off ([overflow] off in core/routes.toml). No flag "
             "overrides that: use the next model `centaur route <task>` gives"
         )
-    if provider == "omp" and "/" not in (model or "") and panel.OVERFLOW["off"]:
+    if provider == "omp" and "/" not in (model or "") and panel.switched_off():
         raise DelegateError(f"{model!r} doesn't say which subscription omp should use, and it could pick one that is switched off")
 
 

@@ -14,7 +14,7 @@ from tern_orchestrator import handoff_writer, handover, jobs, panel, providers, 
 @pytest.fixture(autouse=True)
 def opencode_on(monkeypatch):
     """OpenCode ships switched off (see test_off_switch.py). These tests cover it for someone who turned it on."""
-    monkeypatch.setitem(panel.OVERFLOW, "off", ())
+    monkeypatch.setattr(panel, "switched_off", frozenset)
     monkeypatch.setitem(panel.HANDOFF, "order", ("subscriptions", "glimmer", "opencode", "stencil"))
 
 
@@ -640,7 +640,7 @@ def test_what_the_planner_calls_ready_the_launcher_starts(launcher, monkeypatch,
     data = routes.load_routes()
     data["overflow"]["off"] = off
     monkeypatch.setattr(routing, "load_routes", lambda: data)
-    monkeypatch.setitem(panel.OVERFLOW, "off", tuple(off))
+    monkeypatch.setattr(panel, "switched_off", lambda: frozenset(off))
 
     ask, started, states = launcher
     subs = ("claude", "codex", "agy", "stencil", "opencode")

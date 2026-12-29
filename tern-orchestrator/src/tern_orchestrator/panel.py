@@ -165,8 +165,10 @@ def load_overflow(path: Path | None = None) -> dict[str, Any]:
     raw = raw if isinstance(raw, dict) else {}
     cap = raw.get("stencil_week_max")
     ask, off = raw.get("confirm_spend"), raw.get("off")
+    named = [str(x).lower() for x in off] if isinstance(off, list) else []
     return {
-        "off": tuple(str(x).lower() for x in off) if isinstance(off, list) else DEFAULT_OVERFLOW["off"],
+        # Only an empty list turns what is prepaid on, so a list that names something else doesn't.
+        "off": () if off == [] else tuple(dict.fromkeys([*named, *PREPAID])),
         "stencil_week_max": float(cap)
         if isinstance(cap, (int, float)) and not isinstance(cap, bool)
         else DEFAULT_OVERFLOW["stencil_week_max"],
@@ -238,9 +240,14 @@ def subscription_for(provider: str, model: str | None = None) -> str:
     return provider
 
 
+def switched_off() -> frozenset[str]:
+    """What nothing may be sent to. Read again each time: switching off counts at once, also in a server or worker that
+    started before. Switching on needs a new one."""
+    return frozenset((*OVERFLOW["off"], *load_overflow()["off"]))
+
+
 def is_off(subscription: str) -> bool:
-    """Whether the owner switched it off in `[overflow]`: then nothing may be sent there."""
-    return subscription.lower() in OVERFLOW["off"]
+    return subscription.lower() in switched_off()
 
 
 def costs_money(subscription: str) -> bool:
@@ -279,6 +286,8 @@ def slot_for(
     slot_map = SLOTS if slots is None else slots
     fb_map = FALLBACKS if fallbacks is None else fallbacks
     target_model = (model or "").strip().lower()
+    if provider == "omp":
+        target_model = target_model.partition(":")[0]  # omp also takes the effort as `model:max`
     if target_model:
         for name, spec in slot_map.items():
             if spec["provider"] == provider and spec["model"].lower() == target_model:

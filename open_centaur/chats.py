@@ -334,7 +334,7 @@ def _agy_chats(home: Path, since: float) -> Reads:
         return
     with _database(db) as conn:
         rows = conn.execute("select conversation_id, title, preview, last_modified_time, workspace_uris from conversation_summaries where nesting_depth = 0").fetchall()
-        splits = _AgySplits({str(key): (_agy_log(root, key), str(preview or ""), folders) for key, _, preview, _, folders in rows}, _agy_named(conn))
+        splits = _AgySplits({str(key): (_agy_log(root, key), str(preview or ""), folders) for key, _, preview, _, folders in rows})
     for key, title, preview, modified, folders in rows:
         path = _agy_log(root, key)
         if (at := _stamp(modified)) >= since and path.is_file():
@@ -357,29 +357,22 @@ def _agy_chat(key: str, title: str, folders: str, at: float, path: Path, splits:
     return Chat("Gemini", key, title or first, model, _from_uri(where[0]) if where else "", max(at, path.stat().st_mtime), path, parent=parent)
 
 
-def _agy_named(conn: sqlite3.Connection) -> dict[str, set[str]]:
-    """The parents agy itself has saved. It has places for them that a split has so far left empty, and older ones lack."""
-    named: dict[str, set[str]] = {}
-    for query in ("select conversation_id, parent_conversation_id from conversation_summaries", "select conversation_id, parent_id from conversation_parents"):
-        with contextlib.suppress(sqlite3.Error):
-            for key, parent in conn.execute(query):
-                if parent:
-                    named.setdefault(str(key), set()).add(str(parent))
-    return named
-
-
 class _AgySplits:
     """Which chat another one split off from. When the owner sends a message again in other words, agy leaves the chat at
     the first wording and goes on in a new one, whose steps count on from there. Nothing names the parent, so every clue
     has to fit and only one chat may fit them: a wrong parent would hand the next lead somebody else's history."""
 
-    def __init__(self, saved: dict[str, tuple[Path, str, str]], named: dict[str, set[str]]) -> None:
-        self.saved, self.named = saved, named  # by key: the log, the preview and the folders
+    def __init__(self, saved: dict[str, tuple[Path, str, str]]) -> None:
+        self.saved = saved  # by key: the log, the preview and the folders
+        self.found: dict[str, str] = {}  # each looked up once, or a message sent ten times takes a thousand looks
         self.stopped: list[tuple[str, dict[str, Any]]] | None = None  # the chats that end on the owner's words, and those
 
     def parent(self, key: str, began: dict[str, Any]) -> str:
-        if named := self.named.get(key):
-            return next(iter(named & self.saved.keys() - {key}), "") if len(named) == 1 else ""
+        if key not in self.found:
+            self.found[key] = self._parent(key, began)
+        return self.found[key]
+
+    def _parent(self, key: str, began: dict[str, Any]) -> str:
         step, sent = began.get("step_index"), _stamp(began.get("created_at"))
         if not isinstance(step, int) or step <= 0 or not _agy_owner(began):
             return ""
@@ -798,10 +791,10 @@ def handoff(
 ) -> str:
     """What the next lead reads to carry on with this chat, in at most `budget` characters. Git is only read `inside`.
 
-    `_resent`: when the chat that split off from this one began. It did with this one's last message in other words, so
-    the first wording is left out, or the owner would seem to have asked twice."""
+    `_resent`: when the Gemini chat that split off from this one began. It did with this one's last message in other words,
+    so the first wording is left out, or the owner would seem to have asked twice."""
     now, everything = time.time() if now is None else now, parts(chat)
-    if _resent and everything and everything[-1].kind == "owner" and 0 <= _resent - everything[-1].at <= RESENT:
+    if chat.app == "Gemini" and everything and everything[-1].kind == "owner" and everything[-1].at < _resent:
         del everything[-1]
     if (handed := _handed_over(everything)) is not None:
         del everything[handed]

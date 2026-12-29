@@ -646,6 +646,39 @@ check("clean outcome", h.kv.agents.last_op.text == "Closed 2 parked panes")
 check("parked_cleanable drops to 0 after cleanup",
 	h.kv and h.kv.agents and h.kv.agents.parked_cleanable == 0)
 
+-- A chat that runs on OpenCode is never typed into while core/routes.toml has it off, which is the default ----------
+
+local ROUTES_FILE = REPO_ROOT .. "/core/routes.toml"
+for _, case in {
+	{ "no file", nil, 0 },
+	{ "named", "[quota]\noff = []\n[overflow]\n# off = []\noff = [\"opencode\"]\n[handoff]\noff = []\n", 0 },
+	{ "another name", "[overflow]\noff = [\"stencil\"]\n", 0 },
+	{ "switched on", "[quota]\nsession_max = 95\n\n[overflow]\nstencil_week_max = 50\noff = []\n\n[handoff]\n", 1 },
+} do
+	for _, model in { "opencode-zen/claude-opus-5-6", "OpenCode-Go/claude-opus-5-6" } do
+		start(true, USED_5H)
+		h.files[ROUTES_FILE] = case[2]
+		h.agents = { { pane = 1, state = "idle", last_message = CLAUDE_5H, command = "omp", model = model, cwd = "x" } }
+		h.tick()
+		h.request({ op = "now", pane = "1" })
+		h.tick()
+		check("opencode, " .. case[1] .. ": resume now", #h.asked == case[3])
+		start(true, USED_5H)
+		h.files[ROUTES_FILE] = "[overflow]\noff = []\n" -- the alarm was set while it was on
+		h.agents = { { pane = 1, state = "idle", last_message = CLAUDE_5H, command = "omp", model = model, cwd = "x" } }
+		h.tick()
+		h.request({ op = "arm", pane = "1" })
+		h.tick()
+		check("opencode, " .. case[1] .. ": alarm set", schedule.items["1"] ~= nil)
+		schedule.items["1"].at = os.time() - 1
+		h.files[ROUTES_FILE] = case[2]
+		local before = #h.asked
+		h.tick()
+		check("opencode, " .. case[1] .. ": scheduled", #h.asked - before == (if schedule.items["1"] then 0 else case[3]) and schedule.items["1"] == nil)
+		h.files[ROUTES_FILE] = nil
+	end
+end
+
 -- Superseded (parked / handed-off) lead chats & async route callback -----------------------------
 
 start(true, USED_5H)

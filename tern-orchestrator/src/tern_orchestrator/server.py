@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import inspect
 import json
@@ -627,12 +628,16 @@ ConfirmMoved = Annotated[
 
 def _moved_lead() -> str | None:
     """Why the chat that is calling isn't the lead any more. A timer it set for itself can still wake it."""
-    to = jobs.moved_to(jobs.lead_pane())
+    pane = jobs.lead_pane()
+    to = jobs.moved_to(pane)
     if to is None:
         return None
+    with contextlib.suppress(DelegateError):
+        if len(chats := tern.omp_chats()) > 1 and pane in chats:
+            return None  # OMP's chats share this server, so which of them is calling is only a good guess
     return (
         f"this chat was moved to tab {tern.tab_name(to) or 'another tab'!r} (block {to}), which leads the work now. If the "
-        "owner didn't type here since, delete any timer you set, change nothing, say in one line where the work went, and stop"
+        "owner didn't type here since (or start a new chat in this old tab), delete any timer you set, change nothing, say in one line where the work went, and stop"
     )
 
 
@@ -723,6 +728,8 @@ def delegate_spawn(
             sub_exhausted = bool(subs[sub_key].get("quota_exhausted"))
             sub_problem = subs[sub_key].get("problem") or sub_problem
             reserved = subs[sub_key].get("reason") == "reserved"
+        if sub_key == "glimmer":  # local: no subscription can run out under it
+            sub_exhausted = False
         if sub_key == "stencil" and (sub_key not in subs or subs[sub_key].get("reason") == "unknown"):
             raise DelegateError(
                 "how much of the omp pass is used this week is unknown, and helpers must leave the owner "
@@ -915,11 +922,13 @@ def delegate_send(
 def delegate_stop(
     delegate_id: DelegateId,
     close_tab: Annotated[bool, Field(description="Also close the delegate's tabs")] = False,
+    confirm_moved: ConfirmMoved = False,
 ) -> dict[str, Any]:
     """Stop a running delegate and everything it started. Its edits, worktree and branch are
     kept. On a finished one, use close_tab to tidy up."""
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and delegates can't stop others")
+    _refuse_moved_lead(confirm_moved)
     return jobs.stop(delegate_id, close_tab)
 
 
@@ -936,14 +945,14 @@ def chat_handoff(
     ] = "",
     chat: Annotated[str, Field(description="Another chat's id from `centaur chats`. Leave out for this one")] = "",
     effort: Literal["low", "medium", "high"] = "high",
+    confirm_moved: ConfirmMoved = False,
 ) -> dict[str, Any]:
     """Move a whole chat to another lead, only when the owner asks. Opens a new Tern tab where that model is
     told to read the conversation, the state of the files and your note, then to carry on with the owner.
     Commit or mention unfinished edits first, and tell the owner the new tab's name. This chat stays open, as a card under the new tab."""
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and only the owner's own chat can be moved")
-    if not chat:
-        _refuse_moved_lead(False)
+    _refuse_moved_lead(confirm_moved)
     target_provider: str | None = None
     target_model: str | None = None
     rerouted_from: str | None = None
@@ -958,17 +967,19 @@ def chat_handoff(
                 raise DelegateError(f"{to} can't take over now: {state.get('problem') or 'unavailable'}")
     params = getattr(ctx.session, "client_params", None)
     client = getattr(getattr(params, "client_info", None) or getattr(params, "clientInfo", None), "name", "") or ""
-    return handover.start(
-        to,
-        message=message,
-        note=note,
-        chat=chat,
-        client=client,
-        effort=effort,
-        provider=target_provider,
-        model=target_model,
-        rerouted_from=rerouted_from,
-    )
+    with jobs._state_lock(f"handoff-{jobs.lead_pane() or 'chat'}"):
+        _refuse_moved_lead(confirm_moved)  # again: the same call sent twice at once would open two leads
+        return handover.start(
+            to,
+            message=message,
+            note=note,
+            chat=chat,
+            client=client,
+            effort=effort,
+            provider=target_provider,
+            model=target_model,
+            rerouted_from=rerouted_from,
+        )
 
 
 def main() -> None:

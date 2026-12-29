@@ -339,7 +339,7 @@ local function provider_from_text(s: string): string?
 	if string.find(s, "stencil", 1, true) or string.find(s, "omp pass", 1, true) then
 		return "stencil"
 	end
-	if string.find(s, "opencode-zen", 1, true) or string.find(s, "opencode/", 1, true) then
+	if string.find(s, "opencode", 1, true) then
 		return "opencode"
 	end
 	if string.find(s, "llama.cpp", 1, true) or string.find(s, "glimmer", 1, true) then
@@ -376,7 +376,7 @@ local function provider_of(model: string?, command: string?): string?
 	if string.find(m, "stencil/", 1, true) then
 		return "stencil"
 	end
-	if string.find(m, "opencode-zen/", 1, true) or string.find(m, "opencode/", 1, true) then
+	if string.find(m, "opencode", 1, true) then
 		return "opencode"
 	end
 	if string.find(m, "llama.cpp/", 1, true) or string.find(m, "glimmer", 1, true) then
@@ -605,9 +605,22 @@ end
 
 -- Whether auto-continue may type into this chat at all right now. Checked when a resume is armed and
 -- again at the moment it is sent, because hours pass in between.
+-- Whether this chat runs on OpenCode while `[overflow] off` in core/routes.toml says that nothing goes there, which it
+-- does unless the list is empty. Such a chat can still be routed away.
+local function on_switched_off(a: any): boolean
+	if provider_of(str(a.model), str(a.command)) ~= "opencode" then
+		return false
+	end
+	local ok, text = pcall(tern.fs.read, REPO_ROOT .. "/core/routes.toml", 64 * 1024)
+	local section = if ok and type(text) == "string" then string.match("\n" .. text, "\n%[overflow%]([^\n]*\n.*)") else nil
+	section = section and (string.match(section, "^(.-)\n%[") or section)
+	return not (section and string.match(section, "\noff%s*=%s*%[%s*%]"))
+end
+
 local function auto_allowed(key: string, a: any): boolean
 	local r = schedule.routes[key]
 	return schedule.auto
+		and not on_switched_off(a)
 		and not route_busy(key)
 		and not (r and r.held)
 		and str(a.state) == "idle"
@@ -1741,6 +1754,8 @@ local function handle_requests(cx: any)
 				save_schedule()
 				record("success", if schedule.auto then "Auto-resume: ON" else "Auto-resume: OFF", id)
 				publish(cx, true)
+			elseif a and TURN_OPS[req.op] and on_switched_off(a) then
+				report(cx, id, "warning", "OpenCode is switched off", "Route this chat to another model to carry on.")
 			elseif a and (TURN_OPS[req.op] or req.op == "route") and moved_away(key, a) then
 				report(cx, id, "warning", "This turn moved to another chat", "To use the old one anyway, type in its tab.")
 			elseif route_busy(key) and TURN_OPS[req.op] then
@@ -1858,7 +1873,7 @@ local function run_schedule(cx: any)
 			if a.checking_stop or (a.stop_token and not a.stop_checked) then
 				continue
 			end
-			if str(a.state) == "working" or not is_agent_limited(a) or (it.msg and it.msg ~= said_last(a)) or (it.auto and not auto_allowed(key, a)) then
+			if str(a.state) == "working" or on_switched_off(a) or not is_agent_limited(a) or (it.msg and it.msg ~= said_last(a)) or (it.auto and not auto_allowed(key, a)) then
 				schedule.items[key] = nil
 				changed = true
 			elseif resume_now(cx, key) then

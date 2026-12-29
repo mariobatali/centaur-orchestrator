@@ -155,6 +155,8 @@ def _validate_argv(provider: str, argv: Any) -> None:
     if not isinstance(argv, list) or not argv or not all(isinstance(arg, str) for arg in argv):
         raise DelegateError("invalid worker argv")
     cli = providers.get(provider)
+    if provider == "omp":  # the command may have been saved before something was switched off
+        providers.refuse_if_off(provider, argv[argv.index("--model") + 1] if "--model" in argv[:-1] else None)
     # Only the repository's fixture, never arbitrary Python or a script named by the spec.
     fixture = Path(__file__).resolve().parents[2] / "tests" / "fake_cli.py"
     if os.environ.get("TERN_ORCH_HOME") and argv[:2] == [sys.executable, str(fixture)]:

@@ -501,6 +501,10 @@ def _run_omp_writer(
         effort,
     ]
     try:
+        providers.refuse_if_off("omp", model)  # any setting can name the model
+    except DelegateError:
+        return None
+    try:
         done = subprocess.run(
             argv,
             cwd=cwd if Path(cwd).is_dir() else None,

@@ -21,6 +21,7 @@ from typing import Any
 from . import DelegateError, handoff_writer, jobs, panel, providers, tern
 
 MOVE_DUP_WINDOW_S = 300
+ALL_DAYS = "36500"  # what split off yesterday can go back to a chat from long ago
 KEEP_S = 7 * 86400
 ACTIVE_S = 180  # a chat that is calling us wrote something this recently
 TIMEOUT_S = 60
@@ -206,7 +207,7 @@ def _guess_app(command: str, model: str) -> str | None:
         for word, name in _APPS:
             if word in typed:
                 return name
-    if mod.startswith(("stencil/", "opencode-zen/", "llama.cpp/")):
+    if mod.startswith(("stencil/", "opencode", "llama.cpp/")):
         return "OMP"
     apps = dict(_APPS)
     # Match executable basenames per shell segment (never directory path segments like \Users\pi\ or worktree-omp-...).
@@ -349,14 +350,21 @@ def find_chat_for_pane(
     #    and never silently discarded when a session/handoff token is missing).
     launch_hits: list[dict[str, Any]] | None = None
     launch_label = ""
-    if tokens := _SESSION.findall(command.lower()):
-        matched = [c for c in all_chats if any(_session_matches(c, t) for t in tokens)]
-        if not matched:
+    if tokens := list(dict.fromkeys(_SESSION.findall(command.lower()))):
+        named = [m for t in tokens if (m := [c for c in all_chats if _session_matches(c, t)])]
+        if not named:
             raise DelegateError(
                 f"pane {pane} resumed session {tokens[0]!r}, which was not found in saved chats "
                 "— pass --chat <id> to route the right one"
             )
-        launch_hits = matched
+        launch_hits = named[0]
+        for matched in named[1:]:  # two ids can only be one chat and what split off from it
+            launch_hits = _intersect_chats(splits.below(launch_hits), matched) or _intersect_chats(launch_hits, splits.below(matched))
+            if not launch_hits:
+                raise DelegateError(
+                    f"pane {pane} launch flags conflict ({' vs '.join(tokens)}) "
+                    "— pass --chat <id> to route the right one"
+                )
         launch_label = f"resume {tokens[0]}"
 
     for filename in dict.fromkeys(_HANDOFF.findall(command)):
@@ -504,7 +512,7 @@ def first_of(chat: dict[str, Any]) -> str:
     """The id of the chat this one goes back to along its proven splits, which is its own when it never split off."""
     if not chat.get("parent"):
         return chat["id"]
-    chats = [c for c in _listed("--days", "30", "--app", chat.get("app") or "") if _key(c) != _key(chat)] + [chat]
+    chats = [c for c in _listed("--days", ALL_DAYS, "--app", chat.get("app") or "") if _key(c) != _key(chat)] + [chat]
     above = _Splits(chats).above[_key(chat)]
     return next((c["id"] for c in chats if above and _key(c) == above[-1]), chat["id"])
 
@@ -513,7 +521,7 @@ def _same_line(one: str, other: str) -> bool:
     """Whether these are one chat that an app went on with in a second file."""
     if one == other:
         return True
-    chats = _listed("--days", "30", "--app", one.split("-", 1)[0])
+    chats = _listed("--days", ALL_DAYS, "--app", one.split("-", 1)[0])
     splits = _Splits(chats)
     return any(
         {one, other} <= {c["id"] for c in splits.below([start])}
@@ -521,13 +529,15 @@ def _same_line(one: str, other: str) -> bool:
     )
 
 
-def _recent_moved_conflict(chat_id: str, source_pane: int | None) -> dict | None:
-    """A move of this chat from another pane moments ago. Its parent and its child count as this chat."""
+def _recent_moved_conflict(chat_id: str, source_pane: int | None, asked: float | None = None) -> dict | None:
+    """A move of this chat from another pane moments ago. Its parent and its child count as this chat. From its own pane
+    it may be moved again, unless that move landed after this one was `asked` for: then both came from one click."""
     now = time.time()
     for path in (jobs.state_home() / "moved").glob("*.json"):
         doc = jobs.read_record(path)
         moved = str(doc.get("chat"))
-        if doc.get("pane") == source_pane or moved.split("-", 1)[0] != chat_id.split("-", 1)[0]:
+        landed = doc.get("at") if isinstance(doc.get("at"), (int, float)) else 0
+        if (doc.get("pane") == source_pane and (asked is None or landed < int(asked))) or moved.split("-", 1)[0] != chat_id.split("-", 1)[0]:
             continue
         at, dest = doc.get("at"), doc.get("to")
         if not isinstance(at, (int, float)) or not 0 <= now - at <= MOVE_DUP_WINDOW_S:
@@ -592,7 +602,7 @@ def _target_label(to: str, provider: str | None, model: str | None) -> str:
     if prov == "omp":
         if mod.startswith("stencil/"):
             return "omp pass"
-        if mod.startswith("opencode-zen/") or mod.startswith("opencode/"):
+        if mod.startswith("opencode"):
             return "OpenCode"
         return "OMP"
     return _TARGET_LABELS.get(prov, prov)

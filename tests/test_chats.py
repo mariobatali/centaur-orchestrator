@@ -657,15 +657,25 @@ class SplitTests(Home):
             self.child(f"c{n}-2222222{n}", preview=preview)
             self.assertEqual(self.parents()[f"gemini-2222222{n}"], f"p{n}-1111111{n}")
 
-    def test_a_parent_the_app_names_counts_unless_it_names_two(self):
-        self.gemini("aaaa-11111111", last=8)
-        self.gemini("dddd-44444444", last=8)
-        self.child(column="aaaa-11111111")
-        self.child("cccc-33333333", table="aaaa-11111111")
-        self.child("eeee-55555555", column="aaaa-11111111", table="dddd-44444444")
-        self.child("ffff-66666666", column="gone-99999999")
-        named = self.parents()
-        self.assertEqual([named[f"gemini-{n * 8}"] for n in "2356"], ["aaaa-11111111", "aaaa-11111111", "", ""])
+    def test_a_parent_the_app_names_is_no_proof_that_it_stopped(self):
+        self.gemini("aaaa-11111111", last=8)  # it went on, so what is on a screen can be this one's
+        self.child(column="aaaa-11111111", table="aaaa-11111111")
+        self.assertEqual(self.parents()["gemini-22222222"], "")
+
+    def test_a_message_sent_many_times_is_looked_up_once_each(self):
+        self.gemini("aaaa-11111111", last=4, says=[self.OPENING, "x", "wording 0"], answered=False)
+        keys = [f"r{n:02}-000000{n:02}" for n in range(1, 13)]
+        for n, key in enumerate(keys, 1):
+            self.child(key, last=4 if n < 12 else 6, began=n * 200, says=[f"wording {n}"], answered=n == 12)
+        looked, real = [], chats._AgySplits._parent
+        with patch.object(chats._AgySplits, "_parent", lambda self, key, began: looked.append(key) or real(self, key, began)):
+            found = self.parents()
+        self.assertLessEqual(len(looked), 13)
+        # Each wording came within half an hour of the one before, though the last is 40 minutes after the first.
+        self.assertEqual([found[f"gemini-000000{n:02}"] for n in range(2, 9)], keys[:7])
+        listed = self.find().chats
+        text = chats.handoff(chats.pick(listed, "gemini-00000008"), listed, now=NOW)
+        self.assertEqual((text.count("wording 8"), text.count("wording 0"), "aaaa-11111111 answers 2" in text), (1, 0, True))
 
     def test_a_claude_copy_names_its_parent(self):
         said = [("user", "paint the boss"), ("assistant", "Painted.")]

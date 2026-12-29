@@ -5,7 +5,7 @@ import json
 import pytest
 from test_server import call
 
-from tern_orchestrator import DelegateError, cli, handoff_writer, handover, jobs, panel, providers, server, tern
+from tern_orchestrator import DelegateError, cli, handoff_writer, handover, jobs, panel, providers, server, tern, worker
 
 ZEN = "opencode-zen/claude-opus-5-6"
 ROOMY = {"available": True, "quota_exhausted": False}
@@ -128,6 +128,41 @@ def test_its_budget_is_not_even_read(monkeypatch):
     assert handoff_writer.omp_subscriptions(["omp"], stencil_raw="{}") == {}
 
 
+def test_a_setting_that_names_it_as_another_writer_does_not_run_it(monkeypatch):
+    monkeypatch.setattr(handoff_writer.subprocess, "run", lambda *a, **kw: pytest.fail("ran it"))
+    assert handoff_writer._run_omp_writer(["omp"], "OpEnCoDe-Go/claude-opus-5-6:high", "high", "p", ".") is None
+
+
+@pytest.mark.parametrize("model", [["--model", ZEN], ["--model"], []])
+def test_a_command_saved_before_it_was_off_is_not_run(model):
+    with pytest.raises(DelegateError, match="switched off"):
+        worker._validate_argv("omp", [*providers.find_exe(providers.get("claude")), "-p", *model])
+
+
+def test_switching_it_off_counts_at_once(monkeypatch, tmp_path):
+    file = tmp_path / "routes.toml"
+    monkeypatch.setenv("CENTAUR_ROUTES", str(file))
+    monkeypatch.setitem(panel.OVERFLOW, "off", ())  # a server that started while it was on
+    file.write_text("[overflow]\noff = []\n", encoding="utf-8")
+    assert not panel.is_off("opencode") and providers.build_command("omp", ["omp"], "hi", ".", model=ZEN)
+    file.write_text('[overflow]\noff = ["opencode"]\n', encoding="utf-8")
+    with pytest.raises(DelegateError):
+        providers.build_command("omp", ["omp"], "hi", ".", model=ZEN)
+
+
+def test_a_chat_there_is_known_for_what_it_is():
+    assert handover._guess_app("", "opencode-go/claude-opus-5-6:high") == "OMP"
+    assert panel.slot_for("omp", "opencode-go/claude-opus-5-6:high") == "opus"
+
+
+def test_a_local_model_needs_no_subscription(desk):
+    started, states, *_ = desk
+    spent = {"available": False, "quota_exhausted": True, "problem": "7d 100% used"}
+    states.update(omp={**spent, "subscriptions": {"stencil": spent}})
+    assert not spawn(provider="omp", model="llama.cpp/muse-glimmer-30b")[0] and len(started) == 1
+    assert spawn(provider="omp", model="stencil/openai/gpt-6.3-astra")[0]
+
+
 # -- a chat that was moved ---------------------------------------------------------------
 
 
@@ -142,6 +177,11 @@ def test_a_moved_chat_can_not_start_or_direct_helpers(desk, monkeypatch):
     assert failed and "leads the work now" in said and not sent
     (failed, said), = call(("chat_handoff", {"to": "opus", "note": "n"}))
     assert failed and "leads the work now" in said  # or there would be three
+    (failed, said), = call(("chat_handoff", {"to": "opus", "note": "n", "chat": "claude-1"}))
+    assert failed and "leads the work now" in said  # nor by naming itself
+    monkeypatch.setattr(jobs, "stop", lambda *a: sent.append(a) or {"status": "stopped"})
+    (failed, said), = call(("delegate_stop", {"delegate_id": "claude-1"}))
+    assert failed and "leads the work now" in said and not sent
     (failed, said), = call(("orchestrator_capabilities", {}))
     assert not failed and "leads the work now" in said["this_chat_moved"]
 
@@ -150,6 +190,21 @@ def test_the_owner_can_come_back_to_a_moved_chat(desk, monkeypatch):
     started, _, moved, _ = desk
     moved(10, 20)
     assert not spawn(confirm_moved=True)[0] and len(started) == 1
+    monkeypatch.setattr(handover, "start", lambda *a, **kw: {"moved": "x"})
+    (failed, said), = call(("chat_handoff", {"to": "opus", "note": "n", "confirm_moved": True}))
+    assert not failed, said
+
+
+def test_it_does_not_guess_which_of_several_omp_chats_is_calling(desk, monkeypatch, tmp_path):
+    started, _, moved, _ = desk
+    moved(10, 20)
+    logs = {pane: tmp_path / f"{pane}.jsonl" for pane in (10, 11)}
+    for log in logs.values():
+        log.write_text("x", encoding="utf-8")
+    monkeypatch.setattr(tern, "omp_chats", lambda: logs)
+    assert not spawn()[0]
+    del logs[11]
+    assert spawn()[0]
 
 
 def test_a_chat_that_leads_is_left_alone(desk, monkeypatch):

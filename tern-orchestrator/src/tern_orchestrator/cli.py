@@ -834,10 +834,11 @@ def _reroute_chat_pane(
     )
     chat_id = saved["id"]
     # Hold through publication of the moved card. Separate chats can still route concurrently, but not one and its split.
+    asked = time.time()
     lock = "route-" + re.sub(r"[^a-zA-Z0-9-]", "_", handover.first_of(saved))
     try:
         with jobs._state_lock(lock):
-            if chat is None and (conflict := handover._recent_moved_conflict(chat_id, pane)):
+            if chat is None and (conflict := handover._recent_moved_conflict(chat_id, pane, asked)):
                 raise DelegateError(
                     f"chat {chat_id} was just routed from pane {conflict['pane']} to pane {conflict['to']}; "
                     f"pass --chat {chat_id} to force"

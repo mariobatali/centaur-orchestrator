@@ -316,13 +316,16 @@ class OpenCodeOffTests(unittest.TestCase):
         for table in ({}, {"overflow": {}}, {"overflow": {"stencil_week_max": 40}}):
             self.assertEqual(routes.overflow(table)["off"], ("opencode",))
         self.assertEqual(routes.overflow({"overflow": {"off": []}})["off"], ())
+        self.assertEqual(routes.overflow({"overflow": {"off": ["Stencil"]}})["off"], ("stencil", "opencode"))
+        with self.assertRaisesRegex(ValueError, "unknown subscriptions: opencod"):
+            routes.validate_routes({**routes.load_routes(REPO_ROOT), "overflow": {"off": ["opencod"]}})
         self.assertIn("opencode", routes.load_routes(REPO_ROOT)["overflow"]["off"])
 
     def test_the_launcher_reads_the_switch_the_same_way(self):
         panel = launcher_panel()
         with tempfile.TemporaryDirectory() as tmp:
             file = Path(tmp) / "routes.toml"
-            for text, off in (("[overflow]\noff = []\n", ()), ("[overflow]\n", ("opencode",)), ("", ("opencode",)), ("not toml [", ("opencode",)), ('[overflow]\noff = "x"\n', ("opencode",))):
+            for text, off in (("[overflow]\noff = []\n", ()), ("[overflow]\n", ("opencode",)), ("[overflow]\noff = ['stencil']\n", ("stencil", "opencode")), ("[overflow]\noff = true\n", ("opencode",)), ("", ("opencode",)), ("not toml [", ("opencode",)), ('[overflow]\noff = "x"\n', ("opencode",))):
                 file.write_text(text, encoding="utf-8")
                 self.assertEqual(panel.load_overflow(file)["off"], off, text)
             self.assertEqual(panel.load_overflow(Path(tmp) / "gone.toml")["off"], ("opencode",))

@@ -915,9 +915,7 @@ local function sub_line(a, state)
 			elseif a.working then
 				say(if a.working == total then total .. " helpers running" else a.working .. " of " .. total .. " helpers running", "strong")
 			else
-				local failed = 0
-				for _, c in a.children do if c.settled then failed += 1 end end
-				say(if failed > 0 then total .. " helpers, " .. failed .. " failed" else total .. " helpers done", "muted")
+				say(total .. " helpers done", "muted")
 			end
 		end
 	end

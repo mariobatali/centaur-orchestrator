@@ -837,47 +837,129 @@ end
 
 -- A failed helper stops needing the owner once its lead got help another way: a helper of the same lead, in the
 -- same repo, completed a turn that started after the failure. One that was already running proves nothing.
--- `failure_settled` answers from what `look_for_settled` has found so far; that reads a few records per call,
--- because a hook only has 50 ms.
+-- `failure_settled` answers from what `look_for_settled` has found so far; that bounds reads and directory
+-- listings per call (including across a job's turns and warm scans), because a hook only has 50 ms.
 local failure_settled, look_for_settled
 do
-	local READS, EVERY_S = 10, 10
+	local OPS, MAX_STEPS, EVERY_S = 10, 80, 10
+	local JOB_LIMIT, TURN_LIMIT = 4 * 1024 * 1024, 1024 * 1024
 	local jobs: { [string]: any } = {} -- delegate id -> { repo, lead }, or false when its record names neither
 	local ended: { [string]: any } = {} -- "id/turn-N" -> { from, to, ok }
 	local settled: { [string]: boolean } = {} -- "id/turn-N" of a failure
 	local open: { [string]: any } = {} -- failures on screen that nothing has settled yet
-	local ids: { string }?, at, scanned, reads = nil, 1, 0, 0
+	local ids: { string }?, at, scanned, ops = nil, 1, 0, 0
 	local leads: { [number]: number } = {}
+	local scan_moved: { [number]: any } = {} -- per-scan cache of single-hop moved/<pane>.json (number or false)
+	local scan_turns: { [string]: { number } } = {} -- per-scan cache of turn numbers for each job
+	local scan_pending: { [string]: boolean } = {} -- per-scan cache of turns without a finished result/spec
+	local scan_missing: { [string]: boolean } = {} -- per-scan cache of missing/unreadable job.json
 
-	local function job_of(id: string): any
-		if jobs[id] == nil then
-			reads += 1
-			local doc = read_state_doc("job", { DELEGATE_JOBS .. id .. "/" }, 64 * 1024)
-			if not doc then
-				return nil
-			end
-			local repo, lead = str(doc.repo), tonumber(doc.parent_pane)
-			jobs[id] = if repo and lead then { repo = repo, lead = lead } else false
-		end
-		return jobs[id]
+	local function clear_scan()
+		ids = nil
+		table.clear(leads)
+		table.clear(scan_moved)
+		table.clear(scan_turns)
+		table.clear(scan_pending)
+		table.clear(scan_missing)
 	end
 
-	local function ended_turn(id: string, n: number): any
+	-- Returns (value, paused). `paused = true` means budget was exhausted before reading.
+	local function job_of(id: string): (any, boolean)
+		if jobs[id] ~= nil then
+			return jobs[id], false
+		end
+		if scan_missing[id] then
+			return nil, false
+		end
+		if ops >= OPS then
+			return nil, true
+		end
+		ops += 1
+		local doc = read_state_doc("job", { DELEGATE_JOBS .. id .. "/" }, JOB_LIMIT)
+		if not doc then
+			scan_missing[id] = true
+			return nil, false
+		end
+		local repo, lead = str(doc.repo), tonumber(doc.parent_pane)
+		jobs[id] = if repo and lead then { repo = repo, lead = lead } else false
+		return jobs[id], false
+	end
+
+	local function resolve_lead(pane: number): (number?, boolean)
+		if leads[pane] ~= nil then
+			return leads[pane], false
+		end
+		local cur = pane
+		local path: { number } = {}
+		local seen: { [number]: boolean } = {}
+		for _ = 1, 20 do
+			if leads[cur] ~= nil then
+				cur = leads[cur]
+				break
+			end
+			if seen[cur] then
+				break
+			end
+			seen[cur] = true
+			table.insert(path, cur)
+			local nxt = scan_moved[cur]
+			if nxt == nil then
+				if ops >= OPS then
+					return nil, true
+				end
+				ops += 1
+				local doc = read_moved_doc(tostring(cur))
+				nxt = if type(doc) == "table" and type(doc.to) == "number" and doc.to ~= cur then doc.to else false
+				scan_moved[cur] = nxt
+			end
+			if not nxt then
+				break
+			end
+			cur = nxt
+		end
+		for _, p in path do
+			leads[p] = cur
+		end
+		return cur, false
+	end
+
+	local function ended_turn(id: string, n: number): (any, boolean)
 		local name = id .. "/turn-" .. n
-		if ended[name] == nil then
-			reads += 1
-			local dir = DELEGATE_JOBS .. name .. "/"
-			local result = read_state_doc("result", { dir }, 256 * 1024)
-			local spec = result and read_state_doc("spec", { dir }, 256 * 1024)
-			local from, took = spec and tonumber(spec.started_at), result and tonumber(result.seconds)
-			if from then
-				ended[name] = { from = from, to = if took then from + took else nil, ok = result.status == "completed" }
-			end
+		if ended[name] ~= nil then
+			return ended[name], false
 		end
-		return ended[name]
+		if scan_pending[name] then
+			return nil, false
+		end
+		-- Needs up to 2 reads (result.json + spec.json); pause before reading if budget can't fit both.
+		if ops + 2 > OPS then
+			return nil, true
+		end
+		ops += 1
+		local dir = DELEGATE_JOBS .. name .. "/"
+		local result = read_state_doc("result", { dir }, TURN_LIMIT)
+		local spec = nil
+		if result then
+			ops += 1
+			spec = read_state_doc("spec", { dir }, TURN_LIMIT)
+		end
+		local from, took = spec and tonumber(spec.started_at), result and tonumber(result.seconds)
+		if from then
+			ended[name] = { from = from, to = if took then from + took else nil, ok = result.status == "completed" }
+			return ended[name], false
+		end
+		scan_pending[name] = true
+		return nil, false
 	end
 
-	local function turns_of(id: string): { number }
+	local function turns_of(id: string): ({ number }?, boolean)
+		if scan_turns[id] ~= nil then
+			return scan_turns[id], false
+		end
+		if ops >= OPS then
+			return nil, true
+		end
+		ops += 1
 		local ok, names = pcall(tern.fs.list, DELEGATE_JOBS .. id)
 		local out = {}
 		for _, name in if ok and type(names) == "table" then names else {} do
@@ -885,29 +967,53 @@ do
 			if n and not table.find(out, n) then table.insert(out, n) end
 		end
 		table.sort(out, function(a, b) return a > b end)
-		return out
+		scan_turns[id] = out
+		return out, false
 	end
 
-	local function check_against(id: string)
-		local job = job_of(id)
+	-- Returns true when finished with `id`, false when paused mid-job on budget (resume `id` next tick).
+	local function check_against(id: string): boolean
+		local job, paused = job_of(id)
+		if paused then
+			return false
+		end
 		if not job then
-			return
+			return true
 		end
 		for name, f in open do
-			local failed = job_of(f.id)
-			if f.id == id or not failed or failed.repo ~= job.repo then
+			if f.id == id then
 				continue
 			end
-			if not leads[job.lead] then
-				reads += 1
-				leads[job.lead] = follow_moved_pane(job.lead)
+			local failed, fpaused = job_of(f.id)
+			if fpaused then
+				return false
 			end
-			local failure = if leads[job.lead] == f.lead then ended_turn(f.id, f.turn) else nil
+			if not failed or failed.repo ~= job.repo then
+				continue
+			end
+			local lead, lpaused = resolve_lead(job.lead)
+			if lpaused then
+				return false
+			end
+			if lead ~= f.lead then
+				continue
+			end
+			local failure, epaused = ended_turn(f.id, f.turn)
+			if epaused then
+				return false
+			end
 			if not failure or not failure.to then
 				continue
 			end
-			for _, n in turns_of(id) do -- newest first
-				local turn = ended_turn(id, n)
+			local turns, tpaused = turns_of(id)
+			if tpaused or not turns then
+				return false
+			end
+			for _, n in turns do -- newest first
+				local turn, npaused = ended_turn(id, n)
+				if npaused then
+					return false
+				end
 				if turn and turn.from <= failure.to then
 					break
 				elseif turn and turn.ok then
@@ -916,6 +1022,7 @@ do
 				end
 			end
 		end
+		return true
 	end
 
 	function failure_settled(id: string?, turn: number?, lead: number?): boolean
@@ -932,25 +1039,30 @@ do
 	-- Call after every failure on screen went through `failure_settled`.
 	function look_for_settled(now: number)
 		if next(open) == nil then
-			ids = nil
+			clear_scan()
 			return
 		end
+		ops = 0
 		if not ids then
 			if now - scanned < EVERY_S then
 				table.clear(open)
 				return
 			end
+			clear_scan()
+			ops += 1
 			local ok, names = pcall(tern.fs.list, string.sub(DELEGATE_JOBS, 1, -2))
 			ids, at, scanned = if ok and type(names) == "table" then names else {}, 1, now
-			table.clear(leads)
 		end
-		reads = 0
-		while ids and at <= #ids and reads < READS do
-			check_against(ids[at])
+		local steps = 0
+		while ids and at <= #ids and ops < OPS and steps < MAX_STEPS do
+			steps += 1
+			if not check_against(ids[at]) then
+				break
+			end
 			at += 1
 		end
 		if ids and at > #ids then
-			ids = nil
+			clear_scan()
 		end
 		table.clear(open) -- a failure that left the screen is not looked for again
 	end

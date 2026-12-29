@@ -646,6 +646,104 @@ check("clean outcome", h.kv.agents.last_op.text == "Closed 2 parked panes")
 check("parked_cleanable drops to 0 after cleanup",
 	h.kv and h.kv.agents and h.kv.agents.parked_cleanable == 0)
 
+-- A chat that runs on OpenCode is never typed into while core/routes.toml has it off, which is the default ----------
+
+local ROUTES_FILE = REPO_ROOT .. "/core/routes.toml"
+local STAMP_FILE = REPO_ROOT .. "/tern-orchestrator/.state/opencode-on.json"
+local ON = "[overflow]\noff = []\n"
+-- What core/routes.toml says, and the text `centaur sync-rules` last parsed and found to switch OpenCode on, if any.
+local function routes_file(text, seen)
+	h.files[ROUTES_FILE] = text
+	h.files[STAMP_FILE] = if seen then { routes = seen } else nil
+end
+for _, case in {
+	{ "no file", nil, ON, 0 },
+	{ "never synced", ON, nil, 0 },
+	{ "named", "[overflow]\noff = [\"opencode\"]\n", nil, 0 },
+	{ "switched off since", "[overflow]\noff = [\"opencode\"]\n", ON, 0 },
+	{ "trailing garbage", "[overflow]\noff = []oops\n", ON, 0 },
+	{ "not toml further down", ON .. "this is not toml", ON, 0 },
+	{ "broken table further down", ON .. "[x]\nbroken = [oops", ON, 0 },
+	{ "quoted duplicate key", "[overflow]\n\"off\" = [\"opencode\"]\noff = []\n", ON, 0 },
+	{ "duplicate table, spaced", "[ overflow ]\noff = [\"opencode\"]\n" .. ON, ON, 0 },
+	{ "only inside a string", "x = \"\"\"\n" .. ON .. "\"\"\"\n", ON, 0 },
+	{ "both empty", "", "", 0 },
+	{ "switched on", ON, ON, 1 },
+	{ "switched on, other line ends", "[overflow]\r\noff = []\r\n", ON, 1 },
+} do
+	for _, model in { "opencode-zen/claude-opus-5-6", "OpenCode-Go/claude-opus-5-6:high", "OpenCode-Go/stencil/demo" } do
+		start(true, USED_5H)
+		routes_file(case[2], case[3])
+		h.agents = { { pane = 1, state = "idle", last_message = CLAUDE_5H, command = "omp", model = model, cwd = "x" } }
+		h.tick()
+		h.request({ op = "now", pane = "1" })
+		h.tick()
+		check("opencode, " .. case[1] .. ": resume now", #h.asked == case[4])
+		start(true, USED_5H)
+		routes_file(ON, ON) -- the alarm was set while it was on
+		h.agents = { { pane = 1, state = "idle", last_message = CLAUDE_5H, command = "omp", model = model, cwd = "x" } }
+		h.tick()
+		h.request({ op = "arm", pane = "1" })
+		h.tick()
+		check("opencode, " .. case[1] .. ": alarm set", schedule.items["1"] ~= nil)
+		schedule.items["1"].at = os.time() - 1
+		routes_file(case[2], case[3])
+		local before = #h.asked
+		h.tick()
+		check("opencode, " .. case[1] .. ": scheduled", #h.asked - before == (if schedule.items["1"] then 0 else case[4]) and schedule.items["1"] == nil)
+		routes_file(nil, nil)
+	end
+end
+
+-- Ask and rerouted-delegate wake must both refuse OpenCode while switched off.
+for _, case in {
+	{ "off", "[overflow]\noff = [\"opencode\"]\n", 0 },
+	{ "on", "[overflow]\noff = []\n", 1 },
+} do
+	start(false, USED_5H)
+	routes_file(case[2], ON)
+	h.agents = { { pane = 10, state = "idle", last_message = "Ready.", command = "omp", model = "OpEnCode-Go/claude-opus-5-6:high", cwd = "x" } }
+	h.tick()
+	h.request({ op = "ask", pane = "10", text = "continue" })
+	h.tick()
+	check("opencode ask (" .. case[1] .. ")", #h.asked == case[3] and (case[3] == 1 or (last_op and last_op.text == "OpenCode is switched off")))
+
+	start(false, USED_5H)
+	table.clear(reroutes)
+	routes_file(case[2], ON)
+	reroutes["agy-oc:1"] = { delegate_id = "agy-oc", turn = 1, parent_pane = 10, from = "agy", to = "claude", model = "claude-opus-5-6", at = h.now }
+	h.files[DELEGATE_JOBS .. "agy-oc/turn-1/result.json"] = { status = "completed" }
+	h.agents = { { pane = 10, state = "idle", last_message = "Ready.", command = "omp", model = "OpEnCode-Go/claude-opus-5-6:high", cwd = "x" } }
+	h.tick()
+	check("opencode wake (" .. case[1] .. ")", #h.asked == case[3] and (reroutes["agy-oc:1"] ~= nil) == (case[3] == 0))
+	if case[3] == 0 then
+		-- Once the lead moves off OpenCode, the pending wake delivers to the new lead pane.
+		h.files[DELEGATE_MOVED .. "10.json"] = { pane = 10, to = 20 }
+		h.agents = { { pane = 20, state = "idle", last_message = "Ready.", command = "claude", model = "opus", cwd = "x" } }
+		h.now += RETRY_S
+		h.tick()
+		check("opencode wake delivers after move", #h.asked == 1 and string.sub(h.asked[1], 1, 3) == "20:")
+	end
+	routes_file(nil, nil)
+end
+
+-- The window accepts route=opencode only when off = [] and publishes opencode_off.
+start(false, USED_5H)
+routes_file("[overflow]\noff = [\"opencode\"]\n", ON)
+h.agent(1, "idle", CLAUDE_5H)
+h.tick()
+check("route opencode off: snapshot flags off", h.kv.agents.opencode_off == true)
+h.request({ op = "route", pane = "1", target = "opencode" })
+h.tick()
+check("route opencode off: refused", #h.ran == 0 and last_op and last_op.text == "OpenCode is switched off")
+routes_file(ON, ON)
+h.tick()
+check("route opencode on: snapshot flags on", h.kv.agents.opencode_off == false)
+h.request({ op = "route", pane = "1", target = "opencode" })
+h.tick()
+check("route opencode on: accepted", #h.ran == 1 and h.ran[1][6] == "opencode")
+routes_file(nil, nil)
+
 -- Superseded (parked / handed-off) lead chats & async route callback -----------------------------
 
 start(true, USED_5H)

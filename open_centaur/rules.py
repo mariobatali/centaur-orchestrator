@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+import tomllib
 from pathlib import Path
 
 from open_centaur import machine as machine_mod
@@ -136,6 +137,12 @@ def _generated_files(prof: str, r_root: Path, home: Path | None) -> list[tuple[P
         for target in get_rule_targets(home=home)
         if harness_of(target) == "omp"
     ]
+    # Tern's Sessions page can't either. It turns OpenCode on only while the file is word for word the one that was
+    # checked here, so with OpenCode off (the default) there is nothing to write.
+    text = (r_root / "core" / "routes.toml").read_text(encoding="utf-8")
+    if tomllib.loads(text).get("overflow", {}).get("off") == []:
+        stamp = r_root / "tern-orchestrator" / ".state" / "opencode-on.json"
+        out.append((stamp, json.dumps({"routes": text}, ensure_ascii=False) + "\n"))
     return out
 
 

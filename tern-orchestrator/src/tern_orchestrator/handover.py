@@ -18,9 +18,11 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import DelegateError, handoff_writer, jobs, panel, tern
+from . import DelegateError, handoff_writer, jobs, panel, providers, tern
 
 MOVE_DUP_WINDOW_S = 300
+MOVES_KEPT = 200  # earlier chats remembered per pane
+ALL_DAYS = "36500"  # what split off yesterday can go back to a chat from long ago
 KEEP_S = 7 * 86400
 ACTIVE_S = 180  # a chat that is calling us wrote something this recently
 TIMEOUT_S = 60
@@ -49,7 +51,7 @@ The owner moved it here from {model} ({app}). They are with you in this tab, so 
 CARRY_ON = "Then do the owner's next message. It is at the very end."
 CATCH_UP = "Then tell the owner in a few lines where things stand and what you would do next, and wait for them."
 CARD = "becomes a card under the new tab when your answer is done, still open"
-NEXT = "The tab is open, but nothing here shows that the new lead has started. Tell the owner to look at it, and stop working on this chat."
+NEXT = "The tab is open, but nothing here shows that the new lead has started. Tell the owner to look at it, delete any timer you set for yourself, and stop working on this chat."
 
 
 def folder() -> Path:
@@ -184,8 +186,14 @@ def _live_subject(chat: str, here: bool, source_pane: int | None) -> str | None:
 
 def _called_from(chat: str, note: str) -> bool:
     """Whether this very call is saved in that chat, so the tab it runs in is the one being moved."""
-    words = _plain_words(note)
-    return bool(words) and any(c["id"] == chat for c in _listed("--days", "2", "--calling", "chat_handoff", words))
+    caller = jobs.caller_chat_id(jobs._origin_pane())
+    needle = _plain_words(note) or chat
+    saved_in = _listed("--days", "2", "--calling", "chat_handoff", needle)
+    if not saved_in:
+        return caller == chat.lower()
+    # An older chat may have made the same call, and the app's own id can be the chat before a `/clear`. This call was
+    # saved just now, so its chat is the one written last. The app's id only settles a tie.
+    return max(saved_in, key=lambda c: (c.get("at") or 0, c["id"].lower() == caller))["id"].lower() == chat.lower()
 
 
 def _norm_folder(path: str) -> str:
@@ -206,7 +214,7 @@ def _guess_app(command: str, model: str) -> str | None:
         for word, name in _APPS:
             if word in typed:
                 return name
-    if mod.startswith(("stencil/", "opencode-zen/", "llama.cpp/")):
+    if mod.startswith(("stencil/", "opencode", "llama.cpp/")):
         return "OMP"
     apps = dict(_APPS)
     # Match executable basenames per shell segment (never directory path segments like \Users\pi\ or worktree-omp-...).
@@ -261,11 +269,57 @@ def _intersect_chats(base: list[dict[str, Any]], other: list[dict[str, Any]]) ->
     return [c for c in base if c["id"] in ids]
 
 
+def _key(chat: dict[str, Any]) -> tuple[str, str]:
+    return chat.get("app") or "", chat.get("key") or chat["id"]
+
+
+class _Splits:
+    """Which chats split off from which, by the parents `centaur chats` has proven.
+
+    A Gemini parent stopped for good where its child begins, so what points at it points at the child too. A Claude child
+    is a copy, and its parent can go on beside it in another tab: there, only what is on screen tells the two apart.
+    """
+
+    def __init__(self, chats: list[dict[str, Any]]) -> None:
+        self.chats = chats
+        by_key = {_key(c): c for c in chats}
+        self.above: dict[tuple[str, str], list[tuple[str, str]]] = {}  # nearest first
+        for start in by_key:
+            line, at = [start], start
+            while (parent := by_key[at].get("parent")) and (at := (at[0], parent)) in by_key:
+                if at in line:  # a loop proves nothing
+                    line = [start]
+                    break
+                line.append(at)
+            self.above[start] = line[1:]
+
+    def below(self, hits: list[dict[str, Any]], apps: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        """These chats and all that split off from them, or only those of some apps."""
+        keys = {_key(c) for c in hits}
+        return [
+            c for c in self.chats
+            if _key(c) in keys
+            or ((not apps or c.get("app") in apps) and keys.intersection(self.above[_key(c)]))
+        ]
+
+    def moved_on(self, hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        return self.below(hits, ("Gemini",))
+
+    def newest(self, hits: list[dict[str, Any]], apps: tuple[str, ...] = ()) -> list[dict[str, Any]]:
+        """Without the chats another one of these split off from. Two that split off side by side both stay."""
+        older = {up for c in hits if not apps or c.get("app") in apps for up in self.above[_key(c)]}
+        return [c for c in hits if _key(c) not in older]
+
+
 def find_chat_for_pane(
     pane: int, *, cwd: str = "", model: str = "", command: str = "", title: str = "",
     hints: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
-    """Identify the saved chat for a live pane using positive evidence. Never guess by recency."""
+    """Identify the saved chat for a live pane using positive evidence. Never guess by recency.
+
+    An app can go on with a chat in a second file. The launch then names the first and the screen the second, which
+    counts as one chat only along proven splits, and its newest file is the one meant.
+    """
     live = tern.pane_info(pane) or {}
     cwd = live.get("cwd") or cwd
     command = "\n".join(filter(None, (live.get("command"), " ".join(live.get("args") or []), command)))
@@ -290,6 +344,7 @@ def find_chat_for_pane(
     all_chats = [c for c in _listed(*query) if not app or c.get("app") == app]
     if not all_chats:
         raise DelegateError(f"no saved chat found for pane {pane}" + (f" in {cwd}" if cwd else ""))
+    splits = _Splits(all_chats)
     folder = _norm_folder(cwd)
     nearby = [c for c in all_chats if folder and _norm_folder(c.get("folder") or "") == folder]
 
@@ -302,14 +357,21 @@ def find_chat_for_pane(
     #    and never silently discarded when a session/handoff token is missing).
     launch_hits: list[dict[str, Any]] | None = None
     launch_label = ""
-    if tokens := _SESSION.findall(command.lower()):
-        matched = [c for c in all_chats if any(_session_matches(c, t) for t in tokens)]
-        if not matched:
+    if tokens := list(dict.fromkeys(_SESSION.findall(command.lower()))):
+        named = [m for t in tokens if (m := [c for c in all_chats if _session_matches(c, t)])]
+        if not named:
             raise DelegateError(
                 f"pane {pane} resumed session {tokens[0]!r}, which was not found in saved chats "
                 "— pass --chat <id> to route the right one"
             )
-        launch_hits = matched
+        launch_hits = named[0]
+        for matched in named[1:]:  # two ids can only be one chat and what split off from it
+            launch_hits = _intersect_chats(splits.below(launch_hits), matched) or _intersect_chats(launch_hits, splits.below(matched))
+            if not launch_hits:
+                raise DelegateError(
+                    f"pane {pane} launch flags conflict ({' vs '.join(tokens)}) "
+                    "— pass --chat <id> to route the right one"
+                )
         launch_label = f"resume {tokens[0]}"
 
     for filename in dict.fromkeys(_HANDOFF.findall(command)):
@@ -339,9 +401,10 @@ def find_chat_for_pane(
     if clean_hints:
         together = containing(all_chats, *clean_hints)
         if together:
-            hint_hits = together
+            hint_hits = splits.moved_on(together)
         elif len(clean_hints) > 1:
-            per = [m for h in clean_hints if (m := containing(all_chats, h))]
+            # The first message on screen can be in the parent's file and the latest in the child's.
+            per = [splits.moved_on(m) for h in clean_hints if (m := containing(all_chats, h))]
             if per:
                 common = per[0]
                 for group in per[1:]:
@@ -373,10 +436,26 @@ def find_chat_for_pane(
                 prefixes.append(c)
         if len(prefixes) == 1:
             title_hits = prefixes
+    if title_hits is not None:
+        title_hits = splits.moved_on(title_hits)
+
+    def titled(candidates: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        # A tab keeps its title through a split, so beside a hint the title may still be the parent's.
+        both = _intersect_chats(candidates, title_hits)
+        if not both and hint_hits is not None:
+            both = _intersect_chats(candidates, splits.below(title_hits))
+        # A Claude parent can go on beside its copies, and a copy's tab may still have the parent's title. So the title
+        # alone doesn't choose the parent over them.
+        return _intersect_chats(candidates, splits.below(both))
 
     # 3. Combine launch and live evidence; refuse contradictions (e.g. after /clear) and folder drift.
-    if launch_hits is not None:
-        pool = launch_hits
+    if launch_hits is not None and hint_hits is None and title_hits is None:
+        # The launch only says where the pane began, so a parent is never picked while it has a child.
+        if len(launch_hits) > 1 and nearby:
+            launch_hits = _intersect_chats(launch_hits, nearby) or launch_hits
+        pool = splits.newest(splits.below(launch_hits), ("Gemini",))
+    elif launch_hits is not None:
+        pool = splits.below(launch_hits)
         if hint_hits is not None:
             both = _intersect_chats(pool, hint_hits)
             if not both:
@@ -386,19 +465,20 @@ def find_chat_for_pane(
                 )
             pool = both
         if title_hits is not None:
-            both = _intersect_chats(pool, title_hits)
+            both = titled(pool)
             if not both:
                 raise DelegateError(
                     f"live title for pane {pane} contradicts launch {launch_label} (e.g. after /clear) "
                     "— pass --chat <id> to route the right one"
                 )
             pool = both
+        pool = splits.newest(pool, ("Gemini",))
         if len(pool) > 1 and nearby:
             pool = _intersect_chats(pool, nearby) or pool
     else:
         positive: list[dict[str, Any]] | None = None
         if hint_hits is not None and title_hits is not None:
-            positive = _intersect_chats(hint_hits, title_hits)
+            positive = titled(hint_hits)
             if not positive:
                 raise DelegateError(
                     f"live transcript and title for pane {pane} matched different chats "
@@ -407,9 +487,10 @@ def find_chat_for_pane(
         elif hint_hits is not None:
             positive = hint_hits
         elif title_hits is not None:
-            positive = title_hits
+            positive = titled(all_chats)
 
         if positive is not None:
+            positive = splits.newest(positive, ("Gemini",))
             pool = _intersect_chats(positive, nearby) if nearby else positive
             if not pool:
                 pool = positive
@@ -424,7 +505,7 @@ def find_chat_for_pane(
                     f"cannot determine app for pane {pane} without transcript hints or title "
                     "— pass --chat <id> to route the right one"
                 )
-            pool = nearby
+            pool = splits.below(nearby)
 
     if len(pool) == 1:
         return pool[0]
@@ -436,18 +517,49 @@ def find_chat_for_pane(
     )
 
 
-def _recent_moved_conflict(chat_id: str, source_pane: int | None) -> dict | None:
+def first_of(chat: dict[str, Any]) -> str:
+    """The id of the chat this one goes back to along its proven splits, which is its own when it never split off."""
+    if not chat.get("parent"):
+        return chat["id"]
+    chats = [c for c in _listed("--days", ALL_DAYS, "--app", chat.get("app") or "") if _key(c) != _key(chat)] + [chat]
+    above = _Splits(chats).above[_key(chat)]
+    return next((c["id"] for c in chats if above and _key(c) == above[-1]), chat["id"])
+
+
+def _same_line(one: str, other: str) -> bool:
+    """Whether these are one chat that an app went on with in a second file.
+
+    Only Gemini splits are linear continuations where one conversation stops where the next begins.
+    Claude forks can continue independently side by side, so only the same chat id counts as duplicate.
+    """
+    if one == other:
+        return True
+    app_prefix = one.split("-", 1)[0].lower()
+    if app_prefix != "gemini" or other.split("-", 1)[0].lower() != "gemini":
+        return False
+    chats = _listed("--days", ALL_DAYS, "--app", app_prefix)
+    splits = _Splits(chats)
+    return any(
+        {one, other} <= {c["id"] for c in splits.moved_on([start])}
+        for start in chats if start["id"] in (one, other)
+    )
+
+
+def _recent_moved_conflict(chat_id: str, source_pane: int | None, asked: float | None = None) -> dict | None:
+    """A move of this chat from another pane moments ago. Its parent and its child count as this chat. From its own pane
+    it may be moved again, unless that move landed after this one was `asked` for: then both came from one click."""
     now = time.time()
-    for path in (jobs.state_home() / "moved").glob("*.json"):
-        doc = jobs.read_record(path)
-        if doc.get("chat") != chat_id or doc.get("pane") == source_pane:
+    for doc in (m for path in (jobs.state_home() / "moved").glob("*.json") for m in jobs.moves(path)):
+        moved = str(doc.get("chat"))
+        landed = jobs.move_time(doc)[0]
+        if (doc.get("pane") == source_pane and (asked is None or landed < asked)) or moved.split("-", 1)[0] != chat_id.split("-", 1)[0]:
             continue
         at, dest = doc.get("at"), doc.get("to")
         if not isinstance(at, (int, float)) or not 0 <= now - at <= MOVE_DUP_WINDOW_S:
             continue
         if isinstance(dest, int) and isinstance(doc.get("pane"), int):
             dest_info = tern.pane_info(dest)
-            if dest_info and dest_info.get("alive", True):
+            if dest_info and dest_info.get("alive", True) and _same_line(chat_id, moved):
                 return doc
     return None
 
@@ -475,7 +587,21 @@ def _leave_a_card(chat: str, block: int, *, pane_override: int | None = None) ->
     kept = jobs.state_home() / "moved"
     try:
         kept.mkdir(parents=True, exist_ok=True)
-        jobs.write_json(kept / f"{pane}.json", {"pane": pane, "to": block, "chat": chat, "at": int(time.time())})
+        now = time.time()
+        # Another chat may have been moved out of this pane before, and it can still be opened again here.
+        earlier = [
+            {k: v for k, v in m.items() if k != "earlier"}
+            for m in jobs.moves(kept / f"{pane}.json") if m.get("chat") not in (None, chat)
+        ]
+        max_seq = 0
+        for existing in kept.glob("*.json"):
+            seq = jobs.read_record(existing).get("seq")
+            if isinstance(seq, int) and not isinstance(seq, bool) and seq > max_seq:
+                max_seq = seq
+        jobs.write_json(
+            kept / f"{pane}.json",
+            {"pane": pane, "to": block, "chat": chat, "at": int(now), "at_exact": now, "seq": max_seq + 1, "earlier": earlier[:MOVES_KEPT]},
+        )
     except OSError:
         return False  # it stays a tab
     return True
@@ -505,7 +631,7 @@ def _target_label(to: str, provider: str | None, model: str | None) -> str:
     if prov == "omp":
         if mod.startswith("stencil/"):
             return "omp pass"
-        if mod.startswith("opencode-zen/") or mod.startswith("opencode/"):
+        if mod.startswith("opencode"):
             return "OpenCode"
         return "OMP"
     return _TARGET_LABELS.get(prov, prov)
@@ -530,6 +656,7 @@ def start(
         raise DelegateError(f"no model called {to!r}; use one of: {', '.join(panel.SLOTS)}")
     if effort not in EFFORTS:
         raise DelegateError(f"effort is one of: {', '.join(EFFORTS)}")
+    providers.refuse_if_off(provider or panel.SLOTS[to]["provider"], model or panel.SLOTS[to]["model"])
     if chat:
         old = chat_by_id(chat)
         here = _called_from(chat, note)
@@ -552,6 +679,10 @@ def start(
         note, note_writer = handoff_writer.write_handoff(
             record, slot=to, cwd=str(where), skip_subscriptions=skip, on_status=writer_status
         )
+    target_provider = provider or panel.SLOTS[to]["provider"]
+    target_model = model or panel.SLOTS[to]["model"]
+    # Recheck fresh settings after note generation so a mid-handoff toggle aborts before writing or launching.
+    providers.refuse_if_off(target_provider, target_model)
     # Each cleaned by itself: a note that ends in half a key must not take the owner's message with it.
     note, message = (_centaur("clean", given=text) if text.strip() else "" for text in (note, message))
     text = [INTRO.format(model=old["model"], app=old["app"], chat=old["id"], then=CARRY_ON if message.strip() else CATCH_UP)]
@@ -565,9 +696,13 @@ def start(
         file.write("\n".join(text))
     # One plain line: Tern gives it to a shell, and `centaur chat` finds the chat before this one by it.
     opening = f"Take over chat {old['id']} as the lead: read {path.as_posix()} first, it says what to do. This tab already has its name, so do not rename it."
-    target_model = model or panel.SLOTS[to]["model"]
     if on_status is not None:
         on_status("launch", f"Starting {target_label} ({target_model})…")
+    try:  # last thing before the tab opens
+        providers.refuse_if_off(target_provider, target_model)
+    except DelegateError:
+        path.unlink(missing_ok=True)
+        raise
     block = tern.new_tab(where, command(to, effort, opening, provider=provider, model=target_model))
     live = _live_subject(old["id"], here, source_pane)
     base_title = live or _subject(old["title"])

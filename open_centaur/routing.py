@@ -5,7 +5,16 @@ from __future__ import annotations
 from typing import Any
 
 from open_centaur import quota as quota_mod
-from open_centaur.routes import PREPAID, SUPPORTED_RUNTIMES, approvals, load_routes, overflow, parse_ref, validate_routes
+from open_centaur.routes import (
+    PREPAID,
+    SUPPORTED_RUNTIMES,
+    approvals,
+    load_routes,
+    overflow,
+    parse_ref,
+    subscription_for,
+    validate_routes,
+)
 
 Efforts = dict[str, set[str] | list[str] | tuple[str, ...]] | None
 
@@ -57,17 +66,21 @@ def _pick_binding(
     if _slot_excluded(sid, spec, runtime, unavailable):
         return None
     primary_provider, primary_model, _ = _slot_binding(sid, spec, runtime)
-    primary_keys = {str(spec["provider"]).lower(), primary_provider.lower()}
-    if not (primary_keys & unavailable):
+    primary_sub = subscription_for(primary_provider, primary_model)
+    primary_keys = {str(spec["provider"]).lower(), primary_provider.lower(), primary_sub}
+    if not (primary_keys & unavailable) and primary_sub not in skip:
         return primary_provider, primary_model, None, None
     if runtime == "tern" and known_subscriptions:
         for fb in spec.get("fallbacks") or ():
             fb_prov = str(fb["provider"])
             fb_sub = str(fb["subscription"])
             fb_model = str(fb["model"])
-            if fb_sub.lower() not in known_subscriptions or fb_sub.lower() in skip:
+            implied_sub = subscription_for(fb_prov, fb_model)
+            if fb_sub.lower() not in known_subscriptions or implied_sub not in known_subscriptions:
                 continue
-            if {fb_prov.lower(), fb_sub.lower(), fb_model.lower()} & unavailable:
+            if fb_sub.lower() in skip or implied_sub in skip:
+                continue
+            if {fb_prov.lower(), fb_sub.lower(), implied_sub, fb_model.lower()} & unavailable:
                 continue
             if fb_prov in wrappers and effort not in wrappers[fb_prov]["efforts"]:
                 continue
@@ -335,6 +348,7 @@ def resolve_route(
     In Tern mode, with the overflow subscriptions in `quota`, the order is: each slot of the chain
     on its own subscription, then the same model on the omp pass (`stencil`); then whoever is
     included but low; and only then prepaid OpenCode, as `confirm` with the flags it `needs`.
+    A subscription in `[overflow] off` is never offered, nor shown with the quotas.
     A judge from the author's own family, where allowed, comes after even that.
 
     `slices` > 1 asks for that many parallel delegates, each on a different subscription, so one
@@ -344,6 +358,9 @@ def resolve_route(
     if slices < 1:
         raise ValueError("slices must be at least 1")
     data = routes if routes is not None else load_routes()
+    off = overflow(data)["off"]
+    if quota is not None:
+        quota = {name: reading for name, reading in quota.items() if name.lower() not in off}
     roomy, near_empty = _quota_blocks(data, task, quota)
     known = {name.lower() for name in quota} if quota is not None else None
 
@@ -358,7 +375,7 @@ def resolve_route(
                 for out_now in (roomy, near_empty) if len(near_empty) < len(roomy) else (roomy,):
                     res = _resolve(
                         task,
-                        unavailable=[*unavailable, *used, *out_now],
+                        unavailable=[*unavailable, *off, *used, *out_now],
                         routes=data,
                         known_subscriptions=known,
                         skip=skip,

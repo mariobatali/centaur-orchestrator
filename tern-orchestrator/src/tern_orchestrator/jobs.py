@@ -339,6 +339,120 @@ def lead_pane() -> int | None:
 
 
 _CHAT = uuid.uuid4().hex  # each chat runs its own MCP server
+_BEGAN = time.time()  # when this one started
+
+
+def _short_chat_id(prefix: str, raw: str) -> str | None:
+    text = raw.strip().lower()
+    if not text:
+        return None
+    if text.startswith(f"{prefix}-") and len(text.removeprefix(f"{prefix}-")) == 8:
+        return text
+    compact = re.sub(r"[^a-z0-9]", "", text)
+    return f"{prefix}-{compact[-8:]}" if len(compact) >= 8 else None
+
+
+def caller_chat_id(pane: int | None = None) -> str | None:
+    """The saved chat id of the session making this call, when the app exposes it."""
+    if raw := os.environ.get("CLAUDE_CODE_SESSION_ID"):
+        if cid := _short_chat_id("claude", raw):
+            return cid
+    if raw := os.environ.get("CODEX_THREAD_ID"):
+        if cid := _short_chat_id("codex", raw):
+            return cid
+    if pane is not None:
+        try:
+            saved = tern.omp_chats().get(pane)
+        except DelegateError:
+            saved = None
+        if saved is not None:
+            return _short_chat_id("omp", saved.stem)
+    return None
+
+
+def _claude_saved(session: str) -> bool:
+    """Whether Claude has a transcript under this session id. After `--continue` it may pass on one that has none."""
+    if not re.fullmatch(r"[0-9A-Za-z-]+", session):
+        return False
+    root = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+    return any((root / "projects").glob(f"*/{session}.jsonl"))
+
+
+def sure_chat_id(pane: int | None) -> str | None:
+    """`caller_chat_id`, but only when it can prove that this isn't the chat that was moved out of the pane.
+
+    Claude and Codex give the id their MCP server was started with, which is the chat before a `/clear`. So it says
+    nothing about a move made while this server was already running, whatever chat was on screen then.
+    """
+    cid = caller_chat_id(pane)
+    if cid is None or pane is None or cid.startswith("omp-"):
+        return cid  # OMP's is read from its files on each call
+    if _BEGAN <= move_time(read_record(state_home() / "moved" / f"{pane}.json"))[0]:
+        return None
+    if cid.startswith("claude-") and not _claude_saved(os.environ.get("CLAUDE_CODE_SESSION_ID", "").strip()):
+        return None
+    return cid
+
+
+def move_time(rec: dict[str, Any]) -> tuple[float, int]:
+    """Comparable timestamp for a moved-chat record: `(float_seconds, seq)`."""
+    exact = rec.get("at_exact")
+    at = rec.get("at")
+    ts = float(exact) if isinstance(exact, (int, float)) and not isinstance(exact, bool) else (
+        float(at) if isinstance(at, (int, float)) and not isinstance(at, bool) else 0.0
+    )
+    seq = rec.get("seq")
+    return (ts, seq if isinstance(seq, int) and not isinstance(seq, bool) else 0)
+
+
+def _same_chat_id(moved_chat: Any, current_chat: str | None) -> bool:
+    """Whether a move record applies to `current_chat`. Unknown identity stays conservative."""
+    if not current_chat or not isinstance(moved_chat, str) or not moved_chat.strip():
+        return True
+    return moved_chat.strip().lower() == current_chat.strip().lower()
+
+
+def moves(path: Path) -> list[dict[str, Any]]:
+    """Every chat known to have been moved out of one pane, from its record. The latest comes first."""
+    latest = read_record(path)
+    before = latest.get("earlier")
+    return [m for m in (latest, *(before if isinstance(before, list) else ())) if m and isinstance(m, dict)]
+
+
+def moved_to(pane: int | None, *, chat: str | None = None) -> int | None:
+    """The tab that leads this pane's chat now, if the chat was moved there and that tab is still open.
+
+    Follows only moves at or after the previous hop so `A -> B -> A` leaves `A` as the lead and marks
+    `B` as moved away. When `chat` is known, only a move of that chat counts, also one from before another
+    chat was moved out of the same pane.
+    """
+    if pane is None:
+        return None
+    kept = state_home() / "moved"
+    first = next((m for m in moves(kept / f"{pane}.json") if _same_chat_id(m.get("chat"), chat)), {})
+    to = first.get("to")
+    if not isinstance(to, int) or to == pane:
+        return None
+    prev_time = move_time(first)
+    seen, at = {pane}, pane
+    while True:
+        # Later on, other chats may have been moved out of that tab too. The first to leave after this one came is this one.
+        after = [first] if at == pane else [m for m in moves(kept / f"{at}.json") if move_time(m) >= prev_time]
+        rec = min(after, key=move_time, default={})
+        to = rec.get("to")
+        if not isinstance(to, int):
+            break
+        if to == pane:
+            return None  # it came back at or after leaving
+        if to in seen:
+            break
+        seen.add(to)
+        prev_time = move_time(rec)
+        at = to
+    if at == pane:
+        return None
+    info = tern.pane_info(at)
+    return at if info and info.get("alive", True) else None
 
 
 def _team(pane: int | None) -> str:
@@ -664,6 +778,7 @@ def send(delegate_id: str, prompt: str) -> None:
             raise DelegateError(
                 f"{delegate_id} never got a session to resume; spawn a new delegate"
             )
+        providers.refuse_if_off(job["provider"], job.get("model"))
         exe = providers.find_exe(providers.get(job["provider"]))
         # Unknown means now: better to miss a note than to repeat them all.
         last = read_record(_turns(job_dir)[-1] / "spec.json").get("started_at", time.time())

@@ -549,6 +549,216 @@ class HandoffTests(Home):
             self.assertEqual("# Before that: Paint it" in self.text(), brings, opening)
 
 
+class SplitTests(Home):
+    """An app can go on with a chat in a second file. Shaped like real pairs, with made-up words."""
+
+    OPENING = "Take over chat claude-12345678 as the lead: read /handoffs/x.md first"
+
+    def gemini(self, key, first=0, last=4, *, says=(), preview=None, began=0.0, answered=True, folder=None, title="", **recorded):
+        """Steps `first` to `last`: the owner's words on every even one, and an answer to each but the last unless `answered`."""
+        root, entries = self.home / ".gemini" / "antigravity-cli", []
+        for n, step in enumerate(range(first, last + 1, 2)):
+            text = says[n] if n < len(says) else f"{key} asks at {step}"
+            at = self.at + began + (step - first) * 10
+            entries.append({"step_index": step, "type": "USER_INPUT", "source": "USER_EXPLICIT", "content": f"<USER_REQUEST>\n{text}\n</USER_REQUEST>", "created_at": iso(at)})
+            if step < last or answered:
+                entries.append({"step_index": step + 1, "type": "PLANNER_RESPONSE", "source": "MODEL", "content": f"{key} answers {step}", "model": "gemini-4-neon", "created_at": iso(at + 5)})
+        lines(root / "brain" / key / ".system_generated" / "logs" / "transcript_full.jsonl", *entries, at=at + 5)
+        with contextlib.closing(sqlite3.connect(root / "conversation_summaries.db")) as conn, conn:
+            conn.execute("create table if not exists conversation_summaries (conversation_id, title, preview, last_modified_time, workspace_uris, nesting_depth, parent_conversation_id)")
+            conn.execute("create table if not exists conversation_parents (conversation_id, parent_id)")
+            conn.execute(
+                "insert into conversation_summaries values (?,?,?,?,?,0,?)",
+                (key, title, self.OPENING if preview is None else preview, iso(at + 5), json.dumps([(folder or self.work).as_uri()]), recorded.get("column", "")),
+            )
+            if "table" in recorded:
+                conn.execute("insert into conversation_parents values (?,?)", (key, recorded["table"]))
+
+    def parent(self, key="aaaa-11111111", last=4, **kw):
+        self.gemini(key, last=last, says=[self.OPENING], answered=False, **kw)
+
+    def child(self, key="bbbb-22222222", first=4, last=6, began=60.0, **kw):
+        self.gemini(key, first, last, began=began, **kw)
+
+    def parents(self):
+        return {c.id: c.parent for c in self.find().chats}
+
+    def fork(self, name, parent, began, *own, at):
+        """A Claude chat that begins with a copy of another one's lines, each marked with where it is from."""
+        base = {"cwd": str(self.work), "entrypoint": "sdk-ts"}
+        copied = [
+            {"type": role, "message": {"role": role, "content": text}, "timestamp": iso(self.at + n), **base, **({"forkedFrom": {"sessionId": parent, "messageUuid": f"m{n}"}} if parent else {})}
+            for n, (role, text) in enumerate(began)
+        ]
+        mine = [{"type": role, "message": {"role": role, "content": text}, "timestamp": iso(self.at + 100 + n), **base} for n, (role, text) in enumerate(own)]
+        lines(self.home / ".claude" / "projects" / "p" / f"{name}.jsonl", {"type": "route"}, *copied, *mine, at=at)
+
+    def test_a_resent_gemini_message_links_the_two_chats(self):
+        self.parent()
+        self.child()
+        self.assertEqual(self.parents(), {"gemini-11111111": "", "gemini-22222222": "aaaa-11111111"})
+
+    def test_the_parent_is_found_though_it_is_older_than_the_days_asked_for(self):
+        self.parent()
+        self.child(began=600)
+        [chat] = self.find(days=(NOW - self.at - 300) / 86400).chats
+        self.assertEqual((chat.id, chat.parent), ("gemini-22222222", "aaaa-11111111"))
+
+    def test_a_chain_of_two_splits(self):
+        self.parent()
+        self.child(last=8, answered=False)
+        self.child("cccc-33333333", first=8, last=10, began=160)
+        self.assertEqual(self.parents(), {"gemini-11111111": "", "gemini-22222222": "aaaa-11111111", "gemini-33333333": "bbbb-22222222"})
+
+    def test_one_clue_that_does_not_fit_is_no_proof(self):
+        other = self.work / "other"
+        other.mkdir()
+        for why, parent, child in (
+            ("another step", {}, {"first": 6, "last": 8}),
+            ("it went on", {"last": 8}, {}),
+            ("another opening", {}, {"preview": "Something else"}),
+            ("only the start of the opening", {}, {"preview": "Take over chat"}),
+            ("no opening", {}, {"preview": ""}),
+            ("another folder", {"folder": other}, {}),
+            ("resent before it was sent", {}, {"began": -60.0}),
+            ("much later", {}, {"began": 86400.0}),
+        ):
+            with self.subTest(why):
+                for kept in (self.home / ".gemini").glob("*/conversation_summaries.db"):
+                    kept.unlink()
+                self.parent(**parent)
+                self.child(**child)
+                self.assertEqual(self.parents()["gemini-22222222"], "")
+        self.child("cccc-33333333", first=40, last=42)  # and with no chat like it at all
+        self.assertEqual(self.parents()["gemini-33333333"], "")
+
+    def test_two_that_could_be_the_parent_are_none(self):
+        self.parent()
+        self.parent("dddd-44444444")
+        self.child()
+        self.assertEqual(self.parents()["gemini-22222222"], "")
+
+    def test_a_message_sent_three_times_is_one_line(self):
+        opening = self.OPENING
+        self.gemini("aaaa-11111111", last=4, says=[opening, "make it cool", "now the menu"], answered=False)
+        self.child(last=4, says=["now the menu, blue"], answered=False)
+        self.child("cccc-33333333", began=90, says=["now the menu, deep blue"])
+        self.assertEqual(self.parents(), {"gemini-11111111": "", "gemini-22222222": "aaaa-11111111", "gemini-33333333": "bbbb-22222222"})
+        listed = self.find().chats
+        text = chats.handoff(chats.pick(listed, "gemini-33333333"), listed, now=NOW)
+        self.assertLess(text.index("make it cool"), text.index("now the menu, deep blue"))
+        self.assertEqual(text.count("now the menu"), 1)
+        self.parent("dddd-44444444")  # a chat of its own that would fit as well
+        self.assertEqual(self.parents()["gemini-33333333"], "")
+
+    def test_a_preview_is_the_openings_first_paragraph(self):
+        for n, (opening, preview) in enumerate((("Do this.\n\nThen that.", "Do this."), ("word " * 300, ("word " * 300)[:500]))):
+            self.gemini(f"p{n}-1111111{n}", last=4, says=[opening], answered=False)
+            self.child(f"c{n}-2222222{n}", preview=preview)
+            self.assertEqual(self.parents()[f"gemini-2222222{n}"], f"p{n}-1111111{n}")
+
+    def test_a_parent_the_app_names_is_no_proof_that_it_stopped(self):
+        self.gemini("aaaa-11111111", last=8)  # it went on, so what is on a screen can be this one's
+        self.child(column="aaaa-11111111", table="aaaa-11111111")
+        self.assertEqual(self.parents()["gemini-22222222"], "")
+
+    def test_saved_parent_ref_blocks_unrelated_gemini_parent(self):
+        opening = "Continue the project"
+        self.gemini("aaaa-11111111", last=6, says=[opening], answered=True)
+        self.gemini("cccc-33333333", last=4, says=[opening, "unrelated C instruction"], answered=False)
+        self.child("bbbb-22222222", first=4, last=6, began=60.0, preview=opening, column="aaaa-11111111", table="aaaa-11111111")
+        self.assertEqual(self.parents()["gemini-22222222"], "")
+        listed = self.find().chats
+        text = chats.handoff(chats.pick(listed, "gemini-22222222"), listed, now=NOW)
+        self.assertNotIn("unrelated C instruction", text)
+        # Column-only and table-only contradictions also block C.
+        for kw in ({"column": "aaaa-11111111"}, {"table": "aaaa-11111111"}, {"column": "aaaa-11111111", "table": "dddd-44444444"}):
+            with self.subTest(**kw):
+                for kept in (self.home / ".gemini").glob("*/conversation_summaries.db"):
+                    kept.unlink()
+                self.gemini("aaaa-11111111", last=6, says=[opening], answered=True)
+                self.gemini("cccc-33333333", last=4, says=[opening, "unrelated C instruction"], answered=False)
+                self.child("bbbb-22222222", first=4, last=6, began=60.0, preview=opening, **kw)
+                self.assertEqual(self.parents()["gemini-22222222"], "")
+
+    def test_old_out_of_window_gemini_logs_are_not_read_for_split_lookup(self):
+        self.parent("aaaa-11111111", last=4)
+        self.child("bbbb-22222222", first=4, last=6, began=60.0)
+        root = self.home / ".gemini" / "antigravity-cli"
+        with contextlib.closing(sqlite3.connect(root / "conversation_summaries.db")) as conn, conn:
+            for i in range(1200):
+                old_at = self.at - (40 * 86400) - i * 10
+                key = f"old-{i:08d}"
+                log = root / "brain" / key / ".system_generated" / "logs" / "transcript_full.jsonl"
+                log.parent.mkdir(parents=True, exist_ok=True)
+                log.write_text("{}\n", encoding="utf-8")
+                conn.execute(
+                    "insert into conversation_summaries values (?,?,?,?,?,0,?)",
+                    (key, "old", self.OPENING, iso(old_at), json.dumps([self.work.as_uri()]), ""),
+                )
+        read_keys = []
+        real_last = chats._last_entry
+
+        def tracked_last(path):
+            read_keys.append(path.parents[2].name)
+            return real_last(path)
+
+        with patch.object(chats, "_last_entry", tracked_last):
+            t0 = time.perf_counter()
+            found = self.find(days=30)
+            elapsed_ms = (time.perf_counter() - t0) * 1000
+        by_id = {c.id: c.parent for c in found.chats}
+        self.assertEqual(by_id["gemini-22222222"], "aaaa-11111111")
+        self.assertFalse(any(k.startswith("old-") for k in read_keys), f"read old logs: {read_keys[:5]}")
+        self.assertLess(elapsed_ms, 1000)
+
+    def test_a_message_sent_many_times_is_looked_up_once_each(self):
+        self.gemini("aaaa-11111111", last=4, says=[self.OPENING, "x", "wording 0"], answered=False)
+        keys = [f"r{n:02}-000000{n:02}" for n in range(1, 13)]
+        for n, key in enumerate(keys, 1):
+            self.child(key, last=4 if n < 12 else 6, began=n * 200, says=[f"wording {n}"], answered=n == 12)
+        looked, real = [], chats._AgySplits._parent
+        with patch.object(chats._AgySplits, "_parent", lambda self, key, began: looked.append(key) or real(self, key, began)):
+            found = self.parents()
+        self.assertLessEqual(len(looked), 13)
+        # Each wording came within half an hour of the one before, though the last is 40 minutes after the first.
+        self.assertEqual([found[f"gemini-000000{n:02}"] for n in range(2, 9)], keys[:7])
+        listed = self.find().chats
+        text = chats.handoff(chats.pick(listed, "gemini-00000008"), listed, now=NOW)
+        self.assertEqual((text.count("wording 8"), text.count("wording 0"), "aaaa-11111111 answers 2" in text), (1, 0, True))
+
+    def test_a_claude_copy_names_its_parent(self):
+        said = [("user", "paint the boss"), ("assistant", "Painted.")]
+        self.fork("aaaa-11111111", "", said, at=NOW - 300)
+        self.fork("bbbb-22222222", "aaaa-11111111", said, ("user", "in blue"), at=NOW - 200)
+        self.fork("cccc-33333333", "bbbb-22222222", [*said, ("user", "in blue")], ("user", "and red"), at=NOW - 100)
+        self.fork("dddd-44444444", "dddd-44444444", said, at=NOW - 90)
+        self.assertEqual(self.parents(), {"claude-11111111": "", "claude-22222222": "aaaa-11111111", "claude-33333333": "bbbb-22222222", "claude-44444444": ""})
+
+    def test_a_handoff_brings_what_was_said_before_the_split_once(self):
+        self.codex(key="0199-12345678")
+        opening = self.OPENING.replace("claude", "codex")
+        self.gemini("aaaa-11111111", last=4, says=[opening, "make it cool", "now the menu"], answered=False)
+        self.child(says=["now the menu, but blue"], preview=opening)
+        listed = self.find().chats
+        text = chats.handoff(chats.pick(listed, "gemini-22222222"), listed, now=NOW, inside=self.inside)
+        order = [text.index(part) for part in ("paint it red", "make it cool", "aaaa-11111111 answers 2", "## The conversation, latest last\n### Owner\nnow the menu, but blue")]
+        self.assertEqual(order, sorted(order))  # and the chat the parent took over from comes along, as before
+        self.assertEqual((text.count("make it cool"), text.count("now the menu")), (1, 1))  # the first wording was taken back
+        for budget in (4000, 12_000):
+            self.assertLessEqual(len(chats.handoff(chats.pick(listed, "gemini-22222222"), listed, budget=budget, now=NOW)), budget)
+        alone = chats.handoff(chats.pick(listed, "gemini-11111111"), listed, now=NOW)
+        self.assertIn("now the menu", alone)  # in its own handoff it stays
+
+    def test_a_claude_copy_is_not_told_twice(self):
+        said = [("user", "paint the boss"), ("assistant", "Painted.")]
+        self.fork("aaaa-11111111", "", said, ("user", "in green"), at=NOW - 300)
+        self.fork("bbbb-22222222", "aaaa-11111111", said, ("user", "in blue"), at=NOW - 200)
+        listed = self.find().chats
+        text = chats.handoff(chats.pick(listed, "claude-22222222"), listed, now=NOW)
+        self.assertEqual((text.count("### Owner\npaint the boss"), "in blue" in text, "Before that" in text), (1, True, False))
+
+
 class CommandTests(Home):
     def run_cli(self, *args):
         out = io.StringIO()
@@ -566,7 +776,7 @@ class CommandTests(Home):
         with patch.object(chats, "_codex_chats", side_effect=AssertionError("unrelated scan")):
             args = ("chats", "--json", "--app", "cLaUdE", "--containing")
             [found] = json.loads(self.run_cli(*args, "MAKE   THE boss", "look\nfirst.")[1])
-            self.assertEqual(found["key"], "aaaa-11111111")
+            self.assertEqual((found["key"], found["parent"]), ("aaaa-11111111", ""))
             for missing in ("boss.rs", "nope", "secret plan", "from a helper", "compacted history"):
                 self.assertEqual(json.loads(self.run_cli(*args, "make the boss", missing)[1]), [])
         self.assertFalse(chats.contains_text(self.one("Claude"), [" ", "\n"]))

@@ -17,11 +17,15 @@ retired = [
 session_max = 95
 week_max = 97
 
-# When a subscription runs out, helpers may overflow to the omp pass (stencil) or to prepaid
-# OpenCode. `stencil_week_max`: they leave the pass alone once this much of its week is used, so
-# the rest stays the owner's. `confirm_spend`: starting a helper there costs money, so ask first.
-# Handoffs (a note, a moved chat, a job that ran out halfway) may use OpenCode without asking.
+# `off`: nothing is ever sent there: no route, helper, follow-up, mid-job move, moved chat or handoff
+# note, whatever its quota says and whoever confirms it. Prepaid OpenCode is off unless this is `[]`,
+# so also when this line is missing or the file can't be read. Tern's Sessions page follows `[]` after
+# `centaur sync-rules`, and again after any later edit here.
+# When a subscription runs out, helpers may overflow to the omp pass (stencil). `stencil_week_max`:
+# they leave the pass alone once this much of its week is used, so the rest stays the owner's.
+# `confirm_spend`: with OpenCode on, starting a helper there costs money, so ask first.
 [overflow]
+off = ["opencode"]
 stencil_week_max = 50
 confirm_spend = ["opencode"]
 
@@ -31,9 +35,9 @@ efforts = ["minimal", "low", "medium", "high", "xhigh", "max"]
 
 # Who writes a handoff note. `subscriptions`: whichever of `subscription_slots` has the most quota
 # left, as those are paid for already. Then local Glimmer ($0; medium takes half as long as high and loses nothing), and only then
-# the equivalent model on OpenCode Console (opencode) or the omp pass (stencil).
+# the equivalent model on the omp pass (stencil).
 [handoff]
-order = ["subscriptions", "glimmer", "opencode", "stencil"]
+order = ["subscriptions", "glimmer", "stencil"]
 subscription_slots = ["helium", "astra", "sonnet"]
 glimmer_model = "llama.cpp/muse-glimmer-30b"
 glimmer_effort = "medium"

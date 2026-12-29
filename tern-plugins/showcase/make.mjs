@@ -128,7 +128,7 @@ function frames(raw, only) {
 body{width:1600px;height:784px;flex-direction:column;justify-content:space-between;padding:44px 50px 46px;background:radial-gradient(circle at 12% 0%,#22d3ee24,transparent 42%),radial-gradient(circle at 92% 100%,#c084fc20,transparent 46%),#070b16}
 h1{font-size:46px;letter-spacing:-.02em;line-height:1}h1 span{color:#22d3ee}header{display:flex;align-items:baseline;gap:22px}header p{font-size:22px;color:#cbd5e1}
 main{display:flex;justify-content:space-between}figure{width:${w + 13}px}figcaption{padding:0 4px 16px;font-size:17px;line-height:1.3;color:#a9b4c6;height:70px}b{display:block;font-size:24px;color:#f8fafc}
-</style><header><h1><span>tern</span> pages</h1><p>your agents on your phone. five optional plugins, shown with made-up data.</p></header>
+</style><header><h1><span>tern</span> pages</h1><p>your agents on your phone. five optional plugins.</p></header>
 <main>${PAGES.map((p) => `<figure><figcaption><b>${p.name}</b>${p.says}</figcaption>${phone(raw, p.shots[0], w)}</figure>`).join('')}</main>`,
 		path.join(OUT, 'showcase.png'), 1600, 784, 1.25);
 }

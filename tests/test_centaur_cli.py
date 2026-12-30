@@ -437,6 +437,7 @@ class RoutingTests(unittest.TestCase):
         # All eligible slots unavailable -> BLOCKED (never silent fallback or retired ID)
         blk = routing.resolve_route("judge_static", author_family="openai", unavailable=("helium", "opus"))
         self.assertEqual(blk["status"], "blocked")
+        self.assertIn("if the owner agrees", blk["reason"])
         # Provider/model names also work in --unavailable alongside slot shorthands
         blk_provider = routing.resolve_route("judge_static", author_family="openai", unavailable=("gemini-helium", "claude"))
         self.assertEqual(blk_provider["status"], "blocked")

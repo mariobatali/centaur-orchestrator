@@ -28,9 +28,17 @@ cent-orc route judge_static --author <families>   # reads the diff
 cent-orc route judge_test --author <families>     # runs the tests
 ```
 
-`<families>` is every model family that wrote part of the change, the lead's own edits included, with commas between them: `anthropic` (Claude), `openai` (GPT) or `gemini`. Without it the route is `BLOCKED`, because the judge could turn out to be the author's own model. If every other family is out, `--allow-same-family` permits a fresh, isolated judge of an author's family, once the owner agrees.
+`<families>` is every model family that wrote part of the change, the lead's own edits included, with commas between them: `anthropic` (Claude), `openai` (GPT) or `gemini`. Without it the route is `BLOCKED`, because the judge could turn out to be the author's own model. If every other family is out, ask the owner about a judge from an author's family; once they agree, add `--allow-same-family`.
 
-Pass the same families to `delegate_spawn` as `judge_of`. It refuses a judge from one of them, asks the judge for a `VERDICT:` line, and stops after three reviews of one chat's work in a repo until the owner agrees to more (`confirm_review=true`). `none given` as a verdict is not a pass: read the answer.
+Pass the same families to `delegate_spawn` as `judge_of`. It asks the judge for a `VERDICT:` line, and stops after three reviews of one chat's work in a repo until the owner agrees to more (`confirm_review=true`). `none given` as a verdict is not a pass: read the answer.
+
+**A judge from the author's family** is refused until the owner says yes to it (`confirm_same_family=true`, separate from `confirm_review` and good for that one judge). Say why you want it, such as the other families' quota. Its result is marked `same_family`: report it as a weaker check. Such a judge gets a fresh context and is asked to judge one criterion at a time, because that much has some support:
+- Models from one company tend to make [the same mistakes](https://arxiv.org/abs/2506.07962), though strong models from different companies overlap too.
+- Different personas on one model [still fail together](https://arxiv.org/abs/2608.00243), so don't count on a "skeptic" prompt.
+- Judging one criterion at a time cut self-preference by [about a third](https://arxiv.org/abs/2604.22891) when comparing two answers. Nobody has shown this for finding bugs.
+- A fresh session beat a second look in the same one, but [not reliably a first look](https://arxiv.org/abs/2603.12123).
+
+What a model can't talk itself out of is a test that fails, so prefer `judge_test` here.
 
 **Read first, run second.** Start with a `judge_static` review of the diff: it takes minutes. Fix what it finds, then spend one `judge_test` on the fixed version. In a trial on 2026-12-23 (8 bugs hidden in a 200-line change), one judge from each family, at `high`, found all 8 by reading, in about 80 seconds, plus real bugs nobody had planted. A game or a UI still needs the run: reading can't see how it plays.
 

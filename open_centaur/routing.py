@@ -268,7 +268,10 @@ def _first_in_chain(
         if same_family:
             out["same_family_isolated"] = True
         return _ask_first(out, needs) if needs else out
-    return {"status": "blocked", "task": task, "reason": f"no eligible slot with supported effort for task {task!r}"}
+    reason = f"no eligible slot with supported effort for task {task!r}"
+    if tspec.get("cross_family") and not allow_same_family_isolated:
+        reason += "; if the owner agrees to a judge from the author's own family, add --allow-same-family"
+    return {"status": "blocked", "task": task, "reason": reason}
 
 
 def _resolve(

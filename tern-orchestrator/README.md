@@ -32,7 +32,7 @@ tab, which counts it as `↩1`. The new lead starts in its app's auto mode, so i
 ask about every step. It asks for quota first, so a chat isn't moved to a model that can't run.
 
 `cent-orc chat` makes the record from what the app itself saved. That is also the way in when the old lead can't
-help, because it ran out of quota or the chat lives in T3 Code or OMP: ask any lead to pick that chat up.
+help, because it ran out of quota or the chat lives in OMP: ask any lead to pick that chat up.
 
 The files are in `<workspace>/.tern_handoffs` (beside `centaur-orchestrator`; `TERN_ORCH_HANDOFFS` moves them), and a handoff deletes those older than a week.
 They hold chat text without the keys, so keep them out of git. A chat is recognised by the note its lead just wrote, or
@@ -53,13 +53,13 @@ reads them: use it for judges and for explorers that must not influence each oth
 neither. Replies show how many lines were passed on as `team_notes`.
 
 A delegate that shares also gets what earlier work learned about its task: up to three notes from the
-private wiki that are clearly about it, and what agents in T3 Code and OMP noted on the same repo in the
+private wiki that are clearly about it, and what agents in OMP noted on the same repo in the
 last 12 hours. `cent-orc brief --delegate` finds them (`recall.py`), and replies count them as
 `earlier_notes`. Most briefs match nothing. Without `cent-orc`, or if it takes over 8 seconds, the
 delegate starts without them.
 
 The other way round, `tern-orch agents --json` tells `cent-orc status` and `cent-orc brief` which
-delegates are at work, where, and what they noted, so leads in T3 and OMP see them.
+delegates are at work, where, and what they noted, so leads in OMP see them.
 
 ## The live board
 
@@ -203,8 +203,8 @@ that is already there:
 Open a **new** chat afterwards; chats get their servers when they start. Then ask it:
 `call orchestrator_capabilities`.
 
-Register it only in Tern. Tern hands the server to its own chats, so T3 Code never sees it, and
-nothing here reads or writes `~/.t3`, `%APPDATA%\t3code-v2`, or the config
+Register it only in Tern. Tern hands the server to its own chats, and
+nothing here writes the config
 files of Claude, Codex or agy. To remove it, click the bin on the card.
 
 ### If a chat itself won't start

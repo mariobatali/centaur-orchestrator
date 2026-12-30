@@ -23,13 +23,13 @@ handing a clean spec to builders.
 Do **not** use for straightforward single-file tasks or clear implementation slices.
 
 ## Step 1: Check live providers & choose the explorer panel
-Call `orchestrator_capabilities` once per thread if available (Tern & T3 Code), and resolve model IDs and required options/efforts from the **Models table in `core/FLOW.md`** (never hardcode stale model IDs here):
+Call `orchestrator_capabilities` once per thread if available, and resolve model IDs and required options/efforts from the **Models table in `core/FLOW.md`** (never hardcode stale model IDs here):
 - **Standard:** the two isolated explorers of the `debate` row (`cent-orc route debate`), from two families; its synthesizer merges them. A lead that is one of the two writes its own position first and spawns only the other.
 - **Bonus 3-family panel** *(when two partner families are live alongside the Anchor)*: a third isolated explorer from the remaining family.
 - Never exceed 3 delegates without asking the owner first.
 
 ## Step 2: Issue strictly isolated briefs (anti-groupthink & context-lean)
-Start partner delegates in parallel (`delegate_spawn` with `notes="blind"` in Tern, then wait for all of them as its `lane_rules` say; `delegate_task` with `mode: "async"` in T3 Code). Every brief MUST:
+Start partner delegates in parallel (`delegate_spawn` with `notes="blind"` and `judge_of="none"`, then wait for all of them as its `lane_rules` say). Every brief MUST:
 1. State the exact problem, constraints, relevant file paths, and owner taste rules.
 2. **Omit the lead's preferred hypothesis and every other explorer's draft or `NOTES`** — zero anchoring, zero peer reading.
 3. Require each explorer to:

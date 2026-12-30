@@ -23,7 +23,7 @@ class PortabilityTests(unittest.TestCase):
     def test_release_diagram_and_repair_routing_are_current(self):
         manifest = json.loads((REPO_ROOT / "core" / "skills.json").read_text(encoding="utf-8"))
         figures = {
-            "overview.svg": ("You", "Lead", "Builders", "Judge", "Tern", "T3 Code", "OMP", "local model", "tern-orchestrator MCP", "t3-code MCP", "Live board", "every answer ends in notes", "Notes + wiki"),
+            "overview.svg": ("You", "Lead", "Builders", "Judge", "Tern", "OMP", "local model", "tern-orchestrator MCP", "Live board", "every answer ends in notes", "Notes + wiki"),
             "control_plane_sync.svg": ("uv run cent-orc <cmd>", "sync-rules", "cent-orc status", "cent-orc brief", f"({len(manifest['skills'])} skills)"),
             "architecture.svg": ("gemini-4-neon (high)", "gpt-6.3-astra", "opus 5.6", "helium (high)",
                                  "cent-orc status", "cent-orc brief", "cent-orc wiki add", "cent-orc chats"),
@@ -61,7 +61,7 @@ class PortabilityTests(unittest.TestCase):
         judge = (REPO_ROOT / "skills" / "ams-judge" / "SKILL.md").read_text(encoding="utf-8")
         revise = judge.split("**`REVISE`**:", 1)[1].split("**`BACKTRACK`**:", 1)[0]
         self.assertIn("cent-orc route build", revise)
-        self.assertIn("--author <family>", judge)
+        self.assertIn("--author <families>", judge)
         # Models live in core/routes.toml only.
         for slot in routes.load_routes(REPO_ROOT)["slots"].values():
             self.assertNotIn(slot["model"], judge)

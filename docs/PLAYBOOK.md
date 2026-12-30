@@ -1,6 +1,6 @@
 # Centaur Orchestrator (`cent-orc`) playbook
 
-Practical patterns for running the **strict 5-model, 3-family subscription panel** — **Google AI Pro (Antigravity: `gemini-4-neon` + `gemini-helium`)**, **ChatGPT Plus (Codex: `gpt-6.3-astra`)**, and **Claude Pro (`opus` + `sonnet` 5.6)** — primarily in **Tern** (desktop + phone via [`tern-orchestrator`](../tern-orchestrator)), with secondary support for **OMP (`oh-my-pi`)** and **T3 Code**, grounded in **Agent Management Science (AMS)**. The rules agents follow live in [`core/FLOW.md`](../core/FLOW.md); this page is for you.
+Practical patterns for running the **strict 5-model, 3-family subscription panel** — **Google AI Pro (Antigravity: `gemini-4-neon` + `gemini-helium`)**, **ChatGPT Plus (Codex: `gpt-6.3-astra`)**, and **Claude Pro (`opus` + `sonnet` 5.6)** — primarily in **Tern** (desktop + phone via [`tern-orchestrator`](../tern-orchestrator)), or from **OMP (`oh-my-pi`)**, grounded in **Agent Management Science (AMS)**. The rules agents follow live in [`core/FLOW.md`](../core/FLOW.md); this page is for you.
 
 ## 1. 5-Model Effort-Tiered Panel & Quota Preservation
 Stick strictly to `gemini-4-neon`, `gemini-helium`, `gpt-6.3-astra`, and Claude `opus` / `sonnet` (5.6) — vary **effort** (`low` / `medium` / `high`) by task instead of switching models. Use `gemini-4-neon (high)` as a thin conductor (4–6 turns per milestone). Delegate verbose scans and trace triage at `low` (`sonnet`, `gpt-6.3-astra`, or `gemini-helium`). Route routine coding, `REVISE` repairs, and standard `eyecheck` to `gpt-6.3-astra (medium)` or `opus (medium)` (with `gemini-helium (medium)` as fallback). Escalate to `high` (`gpt-6.3-astra` or `opus`) for tricky slices, complex `ams-debate`, dense `eyecheck`, and cross-family judging of Gemini diffs. Use `gemini-helium (high)` as the default cross-family judge on GPT/Claude diffs to save Neon quota. [Centaur Orchestrator](../core/FLOW.md)
@@ -32,4 +32,4 @@ Managed via [`core/skills.json`](../core/skills.json) and linked with `uv run ce
 - **Optional overrides:** `flow:quick`, `flow:debate`, `flow:build`, `flow:eyecheck`.
 
 ## 5. Project memory
-Memory is git-only. Keep durable taste rules, lessons, and decisions in the target repo's `AGENTS.md` and commit history. Catch up with `cent-orc brief "<keywords>"`, then `delegate_status` (Tern), `t3_thread_search`/`t3_thread_read` (T3), and `git log` for details.
+Memory is git-only. Keep durable taste rules, lessons, and decisions in the target repo's `AGENTS.md` and commit history. Catch up with `cent-orc brief "<keywords>"`, then `delegate_status` and `git log` for details.

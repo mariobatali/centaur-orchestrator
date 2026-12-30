@@ -35,12 +35,6 @@ def render_flow_section(data: dict[str, Any]) -> str:
         ROUTES_BEGIN,
         f"Tern (`cent-orc route <task>`): {bindings}",
     ]
-    if all(isinstance(s.get("t3"), dict) for s in slots.values()):
-        t3_bindings = " · ".join(
-            f"**`{sid}`**=`{s['t3']['provider']}/{s['t3']['model']}` (`{s['t3']['effort_key']}`)"
-            for sid, s in slots.items()
-        )
-        lines.append(f"T3 Code (`cent-orc route <task> --runtime t3`): {t3_bindings}")
     lines.extend([
         "",
         "| Task | Primary → fallback | Access / WT |",

@@ -286,8 +286,10 @@ def needs_effort_approval(provider: str, model: str | None, effort: str | None) 
     return bool(asked & set(known.get(provider if provider != "omp" else "", ())))
 
 
-def family_for(provider: str, model: str | None) -> str | None:
+def family_for(provider: str | None, model: str | None) -> str | None:
     """Only an exact panel binding can identify a judge."""
+    if not provider:
+        return None
     target = model or default_model(provider)
     if provider == "omp" and target:
         target = target.partition(":")[0]

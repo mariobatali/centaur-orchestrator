@@ -529,7 +529,7 @@ def _live(name: str, trust: bool) -> int:
     fine = True
     for each in livecheck.NAMES if name == "all" else (name,):
         info = server._describe(providers.get(each))
-        if info.get("version") and info.get("logged_in") and not trust:
+        if info.get("version") and info.get("logged_in") and not info.get("quota_exhausted") and not trust:
             _print_line("...", each, f"trying {info['version']}, which takes {livecheck.COST}")
         ok, line = livecheck.check(each, info, trust)
         _print_line("OK" if ok else "WARN", "live", line)

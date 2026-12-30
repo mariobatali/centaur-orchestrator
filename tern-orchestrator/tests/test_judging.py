@@ -34,6 +34,9 @@ def finish(helper, **fields):
     ("**Verdict:** PASS.\nVERDICT: pass", "PASS"),
     ("VERDICT: PASS\nVERDICT: REVISE", "none given"),
     ("My verdict: PASS\nVERDICT: PASS if fixed", "none given"),
+    ("- `VERDICT: PASS`", "PASS"),
+    ("> VERDICT: REVISE", "REVISE"),
+    ("- `VERDICT: PASS`\nVERDICT: BACKTRACK", "none given"),
     ("", "none given"),
 ])
 def test_verdict(answer, want):
@@ -67,6 +70,19 @@ def test_undeclared_writer(launch):
     with pytest.raises(DelegateError, match=writer):
         launch()
     assert jobs.status(launch(confirm_review=True))["reviews"] == "1 of 3"
+
+
+def test_a_writer_that_moved_counts_for_both_families(launch):
+    writer = launch(judge_of=None, notes="off")
+    finish(writer, changes={"diff_stat": "1 file changed"})
+    path = jobs._job_dir(writer) / "job.json"
+    job = jobs.read_record(path)
+    jobs.write_json(path, {**job, "provider": "codex", "model": panel.default_model("codex"),
+                           "original_provider": job["provider"], "original_model": job["model"]})
+    with pytest.raises(DelegateError, match=writer):
+        launch(judge_of="gemini")  # a claude judge
+    with pytest.raises(DelegateError, match=writer):
+        launch(judge_of="gemini", provider="codex")
 
 
 def test_a_judge_that_leaves_a_file_is_no_author(launch):
@@ -194,7 +210,11 @@ def test_manual_reroute_counts(launch):
     launch()
     helper = launch()
     finish(helper)
-    state = jobs.reroute_delegate(helper, "codex", panel.default_model("codex"), "continue")
+    before = jobs.read_record(jobs._job_dir(helper) / "job.json")
+    with pytest.raises(DelegateError, match="openai wrote this change"):
+        jobs.reroute_delegate(helper, "codex", panel.default_model("codex"), "continue")
+    assert jobs.read_record(jobs._job_dir(helper) / "job.json") == before
+    state = jobs.reroute_delegate(helper, "agy", panel.default_model("agy"), "continue")
     assert state["reviews"] == "4 of 3"
     with pytest.raises(jobs.ReviewLimit, match="4 of 3"):
         launch()

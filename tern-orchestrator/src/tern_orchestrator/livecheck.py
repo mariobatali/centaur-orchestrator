@@ -6,7 +6,7 @@ It goes through the real launcher, worker and board, in a folder of its own, and
 only runs when someone asks for it. The outcome is kept per version in `.state/livecheck.json`:
 
     launch, answer or follow-up failed   the CLI is set aside until it changes version, passes, or `--trust` is given
-    board tool failed                    its helpers start without the board
+    board tool failed                    that version's helpers start without the board
     nudge not shown                      only said: helpers still find the board by themselves
 
 Whatever says nothing about the version (offline, no quota, a timeout) is reported and not kept.
@@ -30,7 +30,8 @@ NAMES = ("claude", "codex", "agy")
 COST = "two short real turns, about 30,000 to 200,000 tokens, most of them cached"
 _TURN_S = 180
 _ELSEWHERE = re.compile(
-    r"(?i)\b(network|connect(?:ion|ed)?|offline|resolve|ENOTFOUND|ECONN\w+|timed? ?out|overloaded|unavailable|log ?in|auth\w*|50[0-4]|529|429)\b"
+    r"(?i)\b(network|connect(?:ion|ed)?|offline|resolve|ENOTFOUND|ECONN\w+|timed? ?out|overloaded|unavailable|log ?in"
+    r"|(?:un)?auth(?:enticat|oriz)\w*|rate limit|(?:HTTP|error|status|code)\W{0,3}(?:429|50[0-4]|529))\b"
 )
 _ASK = """Do these steps one after the other, each in a call of its own. Change nothing.
 1. Read the file note.txt in this folder.
@@ -56,9 +57,13 @@ def verdict(name: str, version: str | None) -> dict[str, Any]:
 
 
 def board_works(name: str) -> bool:
-    """False only after a check saw the board tool fail."""
+    """False only while the version whose board tool failed is still the one here."""
     saved = jobs.read_record(_file()).get(name)
-    return not (isinstance(saved, dict) and saved.get("failed") == "board")
+    if not isinstance(saved, dict) or saved.get("failed") != "board":
+        return True
+    from . import server  # asked only in this rare case: it starts the CLI
+
+    return server._ask(providers.find_exe(providers.get(name)), "--version") != saved.get("version")
 
 
 def save(name: str, version: str, failed: str = "", detail: str = "") -> None:
@@ -126,7 +131,7 @@ def run(name: str) -> tuple[str, str, dict[str, int]]:
         used: dict[str, int] = {}
         for turn in filter(None, (first, second)):
             for key, value in (turn.get("usage") or {}).items():
-                if isinstance(value, int):
+                if type(value) is int:
                     used[key] = used.get(key, 0) + value
         return failed, why, used
     finally:

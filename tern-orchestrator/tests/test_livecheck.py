@@ -15,6 +15,7 @@ INFO = {"version": "2.0", "logged_in": True, "quota_exhausted": False}
 @pytest.fixture(autouse=True)
 def home(monkeypatch, tmp_path):
     monkeypatch.setenv("TERN_ORCH_HOME", str(tmp_path / "state"))
+    monkeypatch.delenv(jobs.WORKER_FLAG, raising=False)
 
 
 @pytest.mark.parametrize(
@@ -26,6 +27,10 @@ def home(monkeypatch, tmp_path):
         ({**GOOD, "text": ""}, None, "answer"),
         (GOOD, {**AGAIN, "text": "I don't know"}, "follow-up"),
         ({"status": "failed", "error": "unexpected argument '--settings'"}, None, "launch"),
+        ({"status": "failed", "error": "unexpected argument --author on line 500"}, None, "launch"),
+        ({"status": "failed", "error": "401 Unauthorized"}, None, "?"),
+        ({"status": "failed", "error": "API Error: 529 overloaded"}, None, "?"),
+        ({"status": "failed", "error": "HTTP 503"}, None, "?"),
         (GOOD, {"status": "failed", "error": "unknown flag --resume"}, "follow-up"),
         # None of these says anything about the version.
         ({"status": "failed", "error": "Connection error."}, None, "?"),
@@ -56,13 +61,18 @@ def test_only_a_version_that_failed_is_set_aside(monkeypatch, tmp_path):
     assert look()["available"] and "since 1.0" in look()["untested"]
 
 
-def test_a_failed_board_only_takes_the_board_away():
+def test_a_failed_board_only_takes_the_board_away(monkeypatch):
+    version = ["2.0"]
+    monkeypatch.setattr(providers, "find_exe", lambda p: ["claude"])
+    monkeypatch.setattr(server, "_ask", lambda exe, *a: version[0])
     link = providers.BoardLink(server=("py",), badge=("py",), folder="x")
     livecheck.save("claude", "2.0", "nudge")
     assert providers.can_use_board("claude", link)
     livecheck.save("claude", "2.0", "board")
     assert not providers.can_use_board("claude", link)
     assert livecheck.verdict("claude", "2.0")["state"] == "passed"
+    version[0] = "2.1"  # an update may have mended it
+    assert providers.can_use_board("claude", link)
 
 
 def test_what_a_check_keeps(monkeypatch):

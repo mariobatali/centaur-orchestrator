@@ -217,7 +217,7 @@ def _author_problem(slots: dict[str, dict[str, Any]], author: str | None, same_f
     if (author and all(a.strip() in families for a in author.split(","))) or (not author and same_family_ok):
         return None
     said = f"unknown author family {author!r}" if author else "the judge must not share the author's model family"
-    return f"{said}; pass --author <family> ({', '.join(families)}) for whoever wrote the change"
+    return f"{said}; pass --author <families> ({', '.join(families)}) for whoever wrote the change"
 
 
 def _first_in_chain(

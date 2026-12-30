@@ -982,7 +982,10 @@ def _review(job: dict[str, Any], lead: dict[str, Any], confirmed: bool, manual: 
                     continue
                 if judge and isinstance(spec.get("confirm_review"), bool):
                     reviews.append((at, folder.name, spec["confirm_review"], result.get("verdict")))
-                if writer and panel.family_for(other["provider"], other.get("model")) == family:
+                if writer and family in (
+                    panel.family_for(other["provider"], other.get("model")),
+                    panel.family_for(other.get("original_provider"), other.get("original_model")),  # before it was moved
+                ):
                     changes = result.get("changes") or {}
                     if any(changes.get(k) for k in ("diff_stat", "new_files", "modified_untracked")):
                         writers.append((at, folder.name))
@@ -1137,6 +1140,8 @@ def reroute_delegate(
         providers.check_options(p, model, job.get("effort"), job["access"])
         exe = providers.find_exe(p)
         old_provider, old_model, old_pane = job["provider"], job.get("model"), job.get("pane")
+        if _is_judge(job) and panel.family_for(provider, model) != panel.family_for(old_provider, old_model):
+            judge_family(provider, model, job["judge_of"], False)
         old_sub = rerouted_from or panel.subscription_for(old_provider, old_model)
         # Tell any idle worker from the previous provider to exit so the new tab opens cleanly.
         if _worker_alive(job_dir):

@@ -55,7 +55,7 @@ class Note:
 def verdict(answer: str) -> str:
     found = set()
     for line in answer.splitlines():
-        if match := _VERDICT.fullmatch(line.replace("**", "").replace("__", "").strip()):
+        if match := _VERDICT.fullmatch(re.sub(r"\*\*|__|`|^\s*[>*-]\s+", "", line).strip()):
             found.add(match[1].upper())
     return found.pop() if len(found) == 1 else "none given"
 

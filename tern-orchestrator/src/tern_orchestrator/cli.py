@@ -621,6 +621,8 @@ def _wait_line(state: dict[str, Any]) -> str:
         line += f" after {state['seconds']}s"
     if state["label"]:
         line += f": {state['label']}"
+    if state.get("verdict"):
+        line += f" (verdict: {state['verdict']})"
     if state["status"] != "completed" and (error := server.clip(state.get("error"))):
         line += f" ({error})"
     if state["turn"] != "?" and (folder := jobs.superseded(state["delegate_id"], state["turn"])):

@@ -911,6 +911,107 @@ def _worker_process_alive(job_dir: Path) -> bool:
 # -- starting ----------------------------------------------------------------------------
 
 
+class ReviewLimit(DelegateError):
+    """The server adds live quota after dropping the state lock."""
+
+    def __init__(self, provider: str, model: str | None, message: str):
+        super().__init__(message)
+        self.provider, self.model = provider, model
+
+
+def judge_authors(notes: str, judge_of: str | None) -> list[str]:
+    if judge_of is None:
+        if notes == "blind":
+            raise DelegateError('pass judge_of with the author families, or judge_of="none" for an isolated explorer')
+        return []
+    if judge_of.strip().lower() == "none":
+        return []
+    known = sorted({slot["family"] for slot in panel.SLOTS.values() if slot.get("family")})
+    authors = list(dict.fromkeys(a.strip().lower() for a in judge_of.split(",")))
+    for author in authors:
+        if author not in known:
+            raise DelegateError(f"unknown judge_of family {author!r}; choose from {', '.join(known)}")
+    return authors
+
+
+def _is_judge(job: dict[str, Any]) -> bool:
+    authors = job.get("judge_of")
+    if not isinstance(authors, list) or not authors:
+        return False
+    families = {s.get("family") for s in panel.SLOTS.values()}
+    return all(isinstance(a, str) and a and a in families for a in authors)
+
+
+def judge_family(provider: str, model: str | None, authors: list[str], confirmed: bool) -> str:
+    family = panel.family_for(provider, model)
+    if not family:
+        raise DelegateError(f"unknown judge model {provider}/{model}; use an exact panel model")
+    if family in authors and not confirmed:
+        raise DelegateError(f"{family} wrote this change; use another family or get owner approval for confirm_review=true")
+    return family
+
+
+def _review(job: dict[str, Any], lead: dict[str, Any], confirmed: bool, manual: bool = False) -> str:
+    """Walk back by turn, since a follow-up can have a different lead."""
+    limit = panel.REVIEW["before_asking"]
+    quiet = panel.REVIEW["quiet_hours"] * 3600
+    family = None if manual else judge_family(job["provider"], job["model"], job["judge_of"], confirmed)
+    if confirmed:
+        return f"1 of {limit}"
+    reviews, writers, homes = [], [], {}
+    now = time.time()
+    for folder in (state_home() / "jobs").glob("*-*"):
+        other = read_record(folder / "job.json")
+        if other.get("repo") != job["repo"] or other.get("id") != folder.name:
+            continue
+        judge = _is_judge(other)
+        writer = family is not None and other.get("access") == "write"
+        if not judge and not writer:
+            continue
+        for turn in folder.glob("turn-*"):
+            with suppress(DelegateError, *_DAMAGED):
+                spec = read_record(turn / "spec.json")
+                at = spec["started_at"]
+                if type(at) not in (float, int) or not 0 < at <= now or not _same_lead(spec, lead, homes):
+                    continue
+                result = read_json(turn / "result.json")
+                if result is None and not (turn / "result.json").exists():
+                    result = {}  # still running
+                if not isinstance(result, dict) or result.get("never_opened"):
+                    continue
+                if judge and isinstance(spec.get("confirm_review"), bool):
+                    reviews.append((at, folder.name, spec["confirm_review"], result.get("verdict")))
+                if writer and panel.family_for(other["provider"], other.get("model")) == family:
+                    changes = result.get("changes") or {}
+                    if any(changes.get(k) for k in ("diff_stat", "new_files", "modified_untracked")):
+                        writers.append((at, folder.name))
+
+    reviews.sort(key=lambda r: r[0], reverse=True)
+    used, last, since, counting = 0, "", now, True
+    for at, name, reset, verdict in reviews:
+        if since - at >= quiet:
+            break
+        since = at
+        if counting:
+            used += 1
+            counting = not reset
+        if verdict and not last:
+            last = f"{name}: {verdict}"
+    if used >= limit and not manual:
+        last = last or f"{reviews[0][1]}: no verdict"
+        raise ReviewLimit(
+            job["provider"], job["model"],
+            f"{used} of {limit} reviews used; last verdict from {last}. "
+            f"Ask the owner first. After they say yes, confirm_review=true opens {limit} more.",
+        )
+    for at, name in writers:
+        if at > since - quiet:
+            raise DelegateError(
+                f"{name} ({family}) changed files too; use another family or get owner approval for confirm_review=true"
+            )
+    return f"{used + 1} of {limit}"
+
+
 def spawn(
     provider: str,
     prompt: str,
@@ -923,11 +1024,16 @@ def spawn(
     compact: bool = False,
     notes: str = "off",
     rerouted_from: str | None = None,
+    judge_of: str | None = None,
+    confirm_review: bool = False,
 ) -> str:
     p = providers.get(provider)
     if notes not in teamnotes.MODES:
         raise DelegateError(f"notes must be one of {', '.join(teamnotes.MODES)}")
     model, effort = model or p.default_model, effort or p.default_effort
+    authors = judge_authors(notes, judge_of)
+    if judge_of is not None:
+        notes = "blind"
     providers.check_options(p, model, effort, access)
     if worktree and access == "read":
         raise DelegateError(
@@ -942,6 +1048,9 @@ def spawn(
     lead = caller["lead_pane"]
 
     delegate_id = f"{provider}-{secrets.token_hex(3)}"
+    repo = gitinfo.repo_key(folder)
+    if authors:
+        _review(dict(provider=provider, model=model, repo=repo, judge_of=authors), caller, confirm_review)
     tree = gitinfo.add_worktree(folder, worktree_home(), delegate_id) if worktree else None
     try:
         run_in = Path(tree["cwd"]) if tree else folder
@@ -960,14 +1069,15 @@ def spawn(
             "parent_window": _origin_window(),
             "notes": notes,
             "team": _team(lead),
-            "repo": gitinfo.repo_key(folder),
+            "repo": repo,
+            **({"judge_of": authors} if authors else {}),
             "pane": None,
             "created_at": time.time(),
             **({"rerouted_from": rerouted_from} if rerouted_from else {}),
         }
         known = recall.lines(prompt, folder) if notes == "share" else ""  # may take seconds: not under the lock
         with _state_lock():
-            turn = _start_turn(job, caller, exe, prompt, number=1, resume=None, known=known)
+            turn = _start_turn(job, caller, exe, prompt, number=1, resume=None, known=known, confirm_review=confirm_review)
     except Exception:
         if tree:
             gitinfo.drop_unused_worktree(tree)
@@ -977,8 +1087,11 @@ def spawn(
     return delegate_id
 
 
-def send(delegate_id: str, prompt: str) -> None:
+def send(delegate_id: str, prompt: str, confirm_review: bool = False) -> None:
     caller = _lead()  # asks Tern: not under the lock
+    prior = read_record(_job_dir(delegate_id) / "job.json")
+    if _is_judge(prior):
+        _review(prior, caller, confirm_review)
     with _state_lock():
         job_dir = _job_dir(delegate_id)
         job = read_json(job_dir / "job.json")
@@ -996,7 +1109,8 @@ def send(delegate_id: str, prompt: str) -> None:
         # Unknown means now: better to miss a note than to repeat them all.
         last = read_record(_turns(job_dir)[-1] / "spec.json").get("started_at", time.time())
         turn = _start_turn(
-            job, caller, exe, prompt, number=state["turn"] + 1, resume=state["session_id"], since=last
+            job, caller, exe, prompt, number=state["turn"] + 1, resume=state["session_id"], since=last,
+            confirm_review=confirm_review,
         )
     if turn is not None:
         _launch_worker(job, turn)
@@ -1055,10 +1169,15 @@ def _start_turn(
     since: float = 0.0,
     known: str = "",
     force_new_worker: bool = False,
+    confirm_review: bool = False,
 ) -> Path | None:
     """Publish a turn under the state lock. Return its path if a new tab is needed."""
     if not prompt.strip():
         raise DelegateError("the prompt is empty")
+    review = {}
+    if _is_judge(job):
+        reviews = _review(job, lead, confirm_review, manual=force_new_worker)
+        review = {"reviews": reviews, "confirm_review": confirm_review}
     job_dir = state_home() / "jobs" / job["id"]
     session = resume
     if session is None and job["provider"] in ("claude", "omp"):
@@ -1087,12 +1206,16 @@ def _start_turn(
 
     def compose(link: providers.BoardLink | None) -> tuple[list[str], str | None, str, int, str]:
         full, count = teamnotes.brief(prompt, notes, mode, known, beside if link else ())
+        required = prompt
+        if review:
+            full += "\n\n" + teamnotes.ASK_VERDICT
+            required += "\n\n" + teamnotes.ASK_VERDICT
         try:
             return (*build(prompt=full, board=link), full, count, known)
         except DelegateError:  # agy's brief has to fit on a command line: the lead's own words come first
             if link:
                 raise
-            return (*build(prompt=prompt), prompt, 0, "")
+            return (*build(prompt=required), required, 0, "")
 
     try:
         made = compose(link)
@@ -1135,6 +1258,7 @@ def _start_turn(
             "session_id": session,
             "started_at": time.time(),
             "team_notes": shared,
+            **review,
             "board": run,
             **{k: lead.get(k) for k in ("lead_pane", "lead_chat", "lead_server")},
             "earlier_notes": known.count("\n- "),
@@ -1241,6 +1365,8 @@ def turn_outcome(delegate_id: str, number: int) -> dict[str, Any]:
     state, result = _turn_status(turn)
     out = {"delegate_id": delegate_id, "turn": number, "status": state, "error": result.get("error"),
            "seconds": result.get("seconds"), "label": read_record(job_dir / "job.json").get("label") or ""}
+    if state == "completed" and result.get("verdict"):
+        out["verdict"] = result["verdict"]
     return out
 
 
@@ -1263,6 +1389,10 @@ def status(delegate_id: str, full: bool = True) -> dict[str, Any]:
         "seconds": result.get("seconds")
         or round(time.time() - spec.get("started_at", time.time())),
     }
+    if spec.get("reviews"):
+        out["reviews"] = spec["reviews"]
+    if state == "completed" and result.get("verdict"):
+        out["verdict"] = result["verdict"]
     if not full:
         return out
     out["access"] = job["access"]

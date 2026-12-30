@@ -11,6 +11,11 @@ retired = [
   "gemini-4-hydrogen",
 ]
 
+# Ask the owner before more judge turns on one repo. A quiet spell starts a new series.
+[review]
+before_asking = 3
+quiet_hours = 12
+
 # Skip a provider once it has used this much of its 5-hour (session) or 7-day (week) window.
 # Tasks that run long set a lower session_max, because running out mid-job wastes the whole job.
 [quota]

@@ -100,7 +100,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_route = sub.add_parser("route", help="Resolve deterministic delegate args for a task from core/routes.toml")
     p_route.add_argument("task", help="Task key (quick, scan, plan, build, complex, debate, eyecheck, judge_static, judge_test, verdict)")
     p_route.add_argument("--runtime", choices=routes.SUPPORTED_RUNTIMES, default="tern", help="Target orchestration protocol (default: tern; use t3 for T3 Code delegate_task)")
-    p_route.add_argument("--author", help="Author family to exclude for cross-family judge (gemini, openai, anthropic)")
+    p_route.add_argument("--author", help="Comma-separated author families to exclude (gemini, openai, anthropic)")
     p_route.add_argument("--unavailable", default="", help="Comma-separated unavailable slots/providers/families/models (e.g. opus,astra,codex,claudeAgent)")
     p_route.add_argument("--effort", help="Explicit effort override (checked against slot capabilities and confirm gates)")
     p_route.add_argument("--dense", action="store_true", help="Use dense effort tier when task defines one (e.g. eyecheck)")

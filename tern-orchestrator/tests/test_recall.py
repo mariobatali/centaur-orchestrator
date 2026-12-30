@@ -26,7 +26,7 @@ def test_only_a_delegate_that_shares_gets_them_and_only_at_the_start(team, monke
     assert finish(own)["status"] == "completed"
     assert "two layouts" not in brief_of(own, 2) and jobs.shared_notes(own, 2, "earlier_notes") == 0
     for mode in ("blind", "off"):
-        other, brief = team("judge it", notes=mode)
+        other, brief = team("judge it", notes=mode, judge_of="openai" if mode == "blind" else None)
         assert "two layouts" not in brief and jobs.shared_notes(other, 1, "earlier_notes") == 0
     assert len(asked) == 1
 
@@ -132,7 +132,7 @@ def test_a_full_disk_or_a_blocked_program_doesnt_stop_the_spawn(no_recall, monke
 def test_other_tools_see_who_works_where_and_what_they_noted(team, repo, capsys, monkeypatch):  # noqa: F811
     first, _ = team(LEFT, label="fix the font")
     team("x\nNOTES:\nfact: private", notes="off")
-    judge, _ = team("x\nNOTES:\nfact: judged", notes="blind")
+    judge, _ = team("x\nNOTES:\nfact: judged", notes="blind", judge_of="openai")
     assert cli.main(["agents", "--json"]) == 0
     board = json.loads(capsys.readouterr().out)
     agent = next(a for a in board["agents"] if a["name"] == "fix the font")

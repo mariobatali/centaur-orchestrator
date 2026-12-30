@@ -3,6 +3,7 @@
 import json
 
 import pytest
+from test_server import call
 
 from tern_orchestrator import cli, jobs, livecheck, providers, server
 
@@ -38,7 +39,7 @@ def test_what_two_turns_say(first, second, failed):
     assert livecheck.judge(first, second, "pebble1", "lantern1", True)[0] == failed
 
 
-def test_only_a_version_that_failed_is_set_aside(monkeypatch):
+def test_only_a_version_that_failed_is_set_aside(monkeypatch, tmp_path):
     monkeypatch.setitem(server._FACTS, "claude", lambda exe: {"login": "x", "quota": None})
     monkeypatch.setattr(providers, "find_exe", lambda p: ["claude"])
     version = ["1.0"]
@@ -49,6 +50,8 @@ def test_only_a_version_that_failed_is_set_aside(monkeypatch):
     assert look()["available"] and "untested" not in look()
     livecheck.save("claude", "1.0", "launch", "unknown flag")
     assert (look()["available"], look()["reason"]) == (False, "failed_check") and "unknown flag" in look()["problem"]
+    (error, message), = call(("delegate_spawn", {"provider": "claude", "prompt": "x", "cwd": str(tmp_path)}))
+    assert error and "--trust" in message and not jobs.all_ids()
     version[0] = "1.1"  # an update may have mended it
     assert look()["available"] and "since 1.0" in look()["untested"]
 

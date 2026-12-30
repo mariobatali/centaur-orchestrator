@@ -172,5 +172,5 @@ def check(name: str, info: dict[str, Any], trust: bool = False) -> tuple[bool, s
     if not failed:
         return True, f"{name}: {version} works: launch, board, nudge and follow-up{cost}"
     then = {"board": "Its helpers start without the board", "nudge": "Its helpers still work and find the board themselves"}
-    after = then.get(failed, f"No helper starts on it until this passes, or you run: tern-orch doctor --live {name} --trust")
+    after = then.get(failed, f"No new helper starts on it until this passes, or you run: tern-orch doctor --live {name} --trust")
     return False, f"{name}: {version} failed at {failed}: {why}{cost}. {after}"

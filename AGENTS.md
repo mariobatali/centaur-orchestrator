@@ -35,7 +35,7 @@ This repo (`centaur-orchestrator`) is the single source of truth for **Centaur O
 - `profiles/linux-server/`: headless Linux + OMP (`oh-my-pi`) overlay.
 - `tern-orchestrator/`: optional stdio MCP server (`tern-orch`) + Delegate Tabs plugin (`plugin/window.luau`) with its own `pyproject.toml` (`mcp>=2.3.0`) so `open_centaur/` stays stdlib-only. Delegates at work together share a live board (`runboard.py`). Reads `core/routes.toml` through `panel.py` and keeps `.tern_worktrees` / `.tern_handoffs` beside this repo.
 - `tern-plugins/`: the `sessions`, `limits`, `history`, `downloads` and `updates` plugins for Tern (Luau, Node, Python). `showcase/` draws `docs/plugins/*.png` from made-up data: redraw after changing how a page looks, and never put a real screenshot there. Not part of the Python package or `bootstrap`. They must stay free of private paths and projects: a private plugin adds its own cards and pages through files (see their READMEs).
-- `docs/`: `ARCHITECTURE.md`, `PLAYBOOK.md`, `WIKI.md`, and the SVG figures (`overview.svg` is the README's: keep it readable on a phone). `social_preview.png` (1280x640) is the README banner and GitHub social card, drawn from `banner/social_preview.html` (the command is in it); it names the version, so redo it for each minor release.
+- `docs/`: `ARCHITECTURE.md`, `PLAYBOOK.md`, `WIKI.md`, `PROVIDER_TERMS.md` (dated: recheck the linked terms before changing how a CLI is started), and the SVG figures (`overview.svg` is the README's: keep it readable on a phone). `social_preview.png` (1280x640) is the README banner and GitHub social card, drawn from `banner/social_preview.html` (the command is in it); it names the version, so redo it for each minor release.
 
 ## Project memory
 

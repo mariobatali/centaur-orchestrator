@@ -135,6 +135,9 @@ uv run cent-orc sys1 --image shot.png --noul "Is the text legible?"
 - `tests/`: unit tests
 - `AGENTS.md` / `CLAUDE.md`: instructions for agents working on this repo
 
+## Provider terms
+It runs the official, unmodified `claude`, `codex` and `agy` apps on your own computer, under your own login, through their documented scripting modes, and never touches your login tokens. We believe that fits each provider's terms as of December 2026, but none of them has endorsed it. [What each one says, and what stays uncertain](docs/PROVIDER_TERMS.md).
+
 ## Contributing
 Issues and PRs are welcome. Before opening a PR:
 ```bash

@@ -82,12 +82,6 @@ def sync_flow_routes(repo_root: Path | None = None, *, check: bool = False) -> b
     return True
 
 
-def _format_t3_dispatch(d: dict[str, Any]) -> str:
-    opts = ", ".join(f"{k}={v}" for k, v in d["target"]["options"].items())
-    role = f", role={d['role']}" if d.get("role") else ""
-    return f"{d['provider']}/{d['model']} ({opts}, access={d['access']}, isolation={d['isolation']}{role})"
-
-
 def format_cli_route(res: dict[str, Any], *, as_json: bool = False) -> str:
     if as_json:
         return json.dumps(res, indent=2)
@@ -102,6 +96,8 @@ def format_cli_route(res: dict[str, Any], *, as_json: bool = False) -> str:
 def _format_route(res: dict[str, Any]) -> str:
     st = res["status"]
     rt_tag = " [t3]" if res.get("runtime") == "t3" else ""
+    if rt_tag:
+        from open_centaur.legacy_t3 import format_dispatch
     if st == "direct":
         return f"DIRECT ({res['task']}){rt_tag}: {res['reason']}"
     if st == "blocked" or (st == "confirm" and rt_tag):  # T3 has no flags to pass
@@ -119,9 +115,9 @@ def _format_route(res: dict[str, Any]) -> str:
     if "delegates" in res:
         left = f"\n  left out: {', '.join(res['left_out'])} (only paid OpenCode has room: ask the owner first)" if res.get("left_out") else ""
         if res.get("runtime") == "t3":
-            parts = [_format_t3_dispatch(d) for d in res["delegates"]]
+            parts = [format_dispatch(d) for d in res["delegates"]]
             syn = res.get("synthesizer")
-            syn_s = f" -> synth {_format_t3_dispatch(syn)}" if syn else ""
+            syn_s = f" -> synth {format_dispatch(syn)}" if syn else ""
             return f"OK ({res['task']}){rt_tag}: " + " + ".join(parts) + syn_s + left
         parts = [f"{d['provider']}/{d['model']} ({d['effort']}, {d['access']}, wt={d['worktree']})" for d in res["delegates"]]
         syn = res.get("synthesizer")
@@ -133,6 +129,6 @@ def _format_route(res: dict[str, Any]) -> str:
         fb = " [fallback]" if res.get("fallback_used") else ""
     fb += " [low headroom: keep it short, commit often]" if res.get("low_headroom") else ""
     if res.get("runtime") == "t3":
-        return f"OK ({res['task']}){rt_tag}{fb}: {_format_t3_dispatch(res)}"
+        return f"OK ({res['task']}){rt_tag}{fb}: {format_dispatch(res)}"
     tier = f", tier={res['service_tier']}" if res.get("service_tier") else ""
     return f"OK ({res['task']}){fb}: {res['provider']}/{res['model']} (effort={res['effort']}, access={res['access']}, worktree={res['worktree']}{tier})"

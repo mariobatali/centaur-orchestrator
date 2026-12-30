@@ -32,10 +32,9 @@ def _slot_supports_effort(
 
 def _slot_binding(sid: str, spec: dict[str, Any], runtime: str) -> tuple[str, str, dict[str, Any]]:
     if runtime == "t3":
-        t3 = spec.get("t3")
-        if not isinstance(t3, dict):
-            raise ValueError(f"Slot {sid!r} missing [slots.{sid}.t3] protocol binding")
-        return str(t3["provider"]), str(t3["model"]), t3
+        from open_centaur.legacy_t3 import binding
+
+        return binding(sid, spec)
     return str(spec["provider"]), str(spec["model"]), {}
 
 
@@ -98,30 +97,9 @@ def _build_dispatch(
     binding: tuple[str, str, str | None, str | None] | None = None,
 ) -> dict[str, Any]:
     if runtime == "t3":
-        provider, model, t3 = _slot_binding(sid, spec, "t3")
-        options: dict[str, Any] = {str(t3["effort_key"]): effort}
-        if spec.get("service_tier"):
-            tier_key = str(t3.get("service_tier_key") or "serviceTier")
-            options[tier_key] = spec["service_tier"]
-        out: dict[str, Any] = {
-            "runtime": "t3",
-            "slot": sid,
-            "provider": provider,
-            "family": spec["family"],
-            "model": model,
-            "effort": effort,
-            # T3 has no read-only mode: "read" is an instruction for the brief, not a sandbox.
-            "access": tspec.get("access", "read"),
-            "isolation": "worktree" if tspec.get("worktree") else "shared",
-            "target": {
-                "providerInstanceId": provider,
-                "model": model,
-                "options": options,
-            },
-        }
-        if tspec.get("t3_role"):
-            out["role"] = tspec["t3_role"]
-        return out
+        from open_centaur.legacy_t3 import dispatch
+
+        return dispatch(sid, spec, effort, tspec)
 
     provider, model, subscription, rerouted_from = binding or (spec["provider"], spec["model"], None, None)
     out = {
@@ -297,6 +275,10 @@ def _resolve(
     validate_routes(data)
 
     tspec = data["tasks"].get(task)
+    if rt == "t3" and tspec:
+        from open_centaur.legacy_t3 import ROLES
+
+        tspec = {"t3_role": ROLES.get(task), **tspec}
     unavail = {u.strip().lower() for u in unavailable if u and u.strip()}
     if tspec is None:
         out = {"status": "blocked", "task": task, "reason": f"unknown task {task!r}; default to 'plan'"}

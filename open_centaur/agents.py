@@ -33,7 +33,6 @@ MAX_CHARS = 240
 HEAD_LINES = 20  # an OMP session says within these which folder it works in
 BAD_DATA = (sqlite3.Error, OSError, ValueError, LookupError, TypeError, AttributeError, ArithmeticError, RecursionError)
 
-
 _HEADING = re.compile(r"^[\s#>*_`-]*notes[*_`]*\s*:", re.IGNORECASE | re.MULTILINE)
 _LINE = re.compile(r"^[\s>*_`-]*(?:\d+[.)]\s*)?[*_`]*(fact|fail|done)[*_`]*\s*:[*_`]*\s*(\S.*)$", re.IGNORECASE)
 _FILE_LINK = re.compile(r"\[([^\]]+)\]\(file://[^)]+\)")

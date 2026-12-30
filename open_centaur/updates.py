@@ -24,7 +24,6 @@ BUILDS = "https://build.stencil.so"
 NPM = "https://registry.npmjs.org/{}/latest"
 
 
-
 @dataclass
 class App:
     id: str

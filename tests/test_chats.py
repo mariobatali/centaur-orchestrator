@@ -260,6 +260,8 @@ class ReadingTests(Home):
         self.claude("n-99999999")
         self.t3(worktree=str(self.base / "elsewhere" / "gone"), native="n-99999999")
         self.assertEqual([c.id for c in self.find().chats], ["t3-44444444"])
+        with patch.object(chats, "_t3_db", side_effect=AssertionError("opened legacy database")):
+            self.assertEqual([c.id for c in self.find(only_app="Claude").chats], ["claude-99999999"])
 
     def test_one_broken_app_costs_one_line(self):
         self.claude()

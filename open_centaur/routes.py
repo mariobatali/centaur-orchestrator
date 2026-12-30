@@ -11,7 +11,6 @@ from open_centaur.paths import get_repo_root
 SUPPORTED_RUNTIMES = ("tern", "t3")
 # Subscriptions billed per use: always offered last. Whether to ask first is up to `confirm_spend` alone.
 PREPAID = ("opencode",)
-T3_ROLES = frozenset({"implementation", "research", "review", "design", "test", "general"})
 
 
 def load_routes(repo_root: Path | None = None) -> dict[str, Any]:
@@ -128,7 +127,6 @@ def validate_routes(data: dict[str, Any]) -> None:
             if key in handoff and (not isinstance(handoff[key], str) or not handoff[key].strip()):
                 raise ValueError(f"[{section}] {key} must be a non-empty string")
 
-    t3_slots: list[str] = []
     for sid, spec in slots.items():
         model = str(spec.get("model", "")).strip()
         if not model:
@@ -164,28 +162,12 @@ def validate_routes(data: dict[str, Any]) -> None:
                         f"{fb_prov}/{fb_model} (expected {implied!r})"
                     )
 
-        t3_spec = spec.get("t3")
-        if t3_spec is not None:
-            t3_slots.append(sid)
-            if not isinstance(t3_spec, dict):
-                raise ValueError(f"Slot {sid!r} t3 binding must be a table")
-            for field in ("provider", "model", "effort_key"):
-                if not str(t3_spec.get(field, "")).strip():
-                    raise ValueError(f"Slot {sid!r} t3 binding missing {field}")
-            if "service_tier_key" in t3_spec and not str(t3_spec["service_tier_key"]).strip():
-                raise ValueError(f"Slot {sid!r} t3 binding has empty service_tier_key")
-            t3_model = str(t3_spec["model"]).strip()
-            if _is_retired(t3_model, retired):
-                raise ValueError(f"Slot {sid!r} t3 binding references retired model {t3_model!r}")
+    if any("t3" in slot for slot in slots.values()) or any("t3_role" in task for task in tasks.values()):
+        from open_centaur.legacy_t3 import validate
 
-    if t3_slots and len(t3_slots) != len(slots):
-        missing = [sid for sid in slots if sid not in t3_slots]
-        raise ValueError(f"Incomplete t3 protocol bindings; missing [slots.<id>.t3] for: {', '.join(missing)}")
+        validate(slots, tasks, retired)
 
     for tid, tspec in tasks.items():
-        t3_role = tspec.get("t3_role")
-        if t3_role is not None and t3_role not in T3_ROLES:
-            raise ValueError(f"Task {tid!r} has invalid t3_role {t3_role!r}; expected one of {sorted(T3_ROLES)}")
         if tspec.get("direct"):
             continue
         refs = list(tspec.get("chain") or ()) + list(tspec.get("parallel") or ())

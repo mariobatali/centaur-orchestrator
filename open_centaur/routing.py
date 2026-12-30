@@ -214,10 +214,10 @@ def _explorers(
 def _author_problem(slots: dict[str, dict[str, Any]], author: str | None, same_family_ok: bool) -> str | None:
     """Why a judge can't be picked yet. Without a family we know, it could silently review its own work."""
     families = sorted({str(spec["family"]).lower() for spec in slots.values()})
-    if author in families or (not author and same_family_ok):
+    if (author and all(a.strip() in families for a in author.split(","))) or (not author and same_family_ok):
         return None
     said = f"unknown author family {author!r}" if author else "the judge must not share the author's model family"
-    return f"{said}; pass --author <family> ({', '.join(families)}) for whoever wrote the change"
+    return f"{said}; pass --author <families> ({', '.join(families)}) for whoever wrote the change"
 
 
 def _first_in_chain(
@@ -242,11 +242,12 @@ def _first_in_chain(
     """
     if tspec.get("cross_family") and (problem := _author_problem(slots, author_family, allow_same_family_isolated)):
         return {"status": "blocked", "task": task, "reason": problem}
+    authors = {a.strip() for a in (author_family or "").split(",")}
     seen = False
     for idx, ref in enumerate(tspec.get("chain") or ()):
         sid, effort = parse_ref(ref)
         spec = slots[sid]
-        same_family = bool(tspec.get("cross_family") and spec["family"].lower() == author_family)
+        same_family = bool(tspec.get("cross_family") and spec["family"].lower() in authors)
         effort = requested_effort or (dense and tspec.get("dense_effort")) or effort
         binding = _pick_binding(
             sid, spec, runtime, unavailable, known_subscriptions, skip, effort, data.get("wrappers", {})

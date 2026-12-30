@@ -403,7 +403,7 @@ def test_a_judge_is_never_told_that_there_is_a_board(quick, repo, mode):
     one = jobs.spawn("claude", "a", str(repo), notes="share", label="parser")
     jobs.open_board(spec(one)["board"]).post(one, 1, "fact", "it passes")
     for provider in ("claude", "codex", "agy"):
-        judge = jobs.spawn(provider, "judge it", str(repo), notes=mode)
+        judge = jobs.spawn(provider, "judge it", str(repo), notes=mode, judge_of="openai" if provider == "claude" else "anthropic")
         said = json.dumps(spec(judge)) + (jobs.state_home() / "jobs" / judge / "turn-1" / "prompt.md").read_text("utf-8")
         assert spec(judge)["board"] is None and not any(m in said for m in MARKS) and "it passes" not in said and one not in said
         assert not (jobs.state_home() / "jobs" / judge / "turn-1" / "board").exists()

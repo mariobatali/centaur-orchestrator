@@ -23,7 +23,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import DelegateError, handoff_writer, handover, jobs, panel, providers, runboard, tern
+from . import DelegateError, handoff_writer, handover, jobs, livecheck, panel, providers, runboard, tern
 
 server = MCPServer(
     "tern-orchestrator",
@@ -76,6 +76,12 @@ def tool(fn=None, *, annotations: ToolAnnotations | None = None):
             def wrapped(*args, **kwargs):
                 try:
                     return target(*args, **kwargs)
+                except jobs.ReviewLimit as e:
+                    state = _describe(providers.get(e.provider))
+                    sub = panel.subscription_for(e.provider, e.model)
+                    info = (state.get("subscriptions") or {}).get(sub) or state
+                    summary = (info.get("quota") or {}).get("summary") or "unknown"
+                    raise ToolError(f"{e} {sub} quota: {summary}") from e
                 except DelegateError as e:
                     raise ToolError(str(e)) from e
 
@@ -509,6 +515,17 @@ def _describe(p: providers.Provider) -> dict[str, Any]:
         out["reason"] = "exhausted"
         reason = quota.get("exhausted_reason") or quota.get("summary") or "usage limit reached"
         out["problem"] = f"quota exhausted: {reason}"
+    seen = livecheck.verdict(p.name, out["version"])
+    if seen["state"] == "failed":
+        out["untrusted"] = (
+            f"{out['version']} failed its live check at {seen['failed']}: {seen['detail']}. Once the owner agrees, "
+            f"try again with `tern-orch doctor --live {p.name}` ({livecheck.COST}), or add --trust to use it anyway"
+        )
+        if out["available"]:
+            out["available"], out["reason"], out["problem"] = False, "failed_check", out["untrusted"]
+    elif seen["state"] == "untested":
+        since = f" since {seen['before']}" if seen["before"] else ""
+        out["untested"] = f"{out['version']} is new here{since}. Helpers still use it. Ask the owner before you try it with `tern-orch doctor --live {p.name}` ({livecheck.COST})"
     return out
 
 
@@ -572,9 +589,9 @@ LANE_RULES = [
     "CLI cuts the command off first, run it again. Codex leads, non-interactive runs, or no "
     "`wait_command`: use delegate_wait.",
     "Delegates end their answer with NOTES, and spawn and send add the ones from this chat and repo to "
-    "the next brief (`team_notes` says how many). Spawn adds what the wiki and agents in T3 and OMP "
-    "know about the task too (`earlier_notes`). Spawn every judge and every isolated explorer with "
-    "notes=\"blind\", and don't retell them the notes yourself.",
+    "the next brief (`team_notes` says how many). Spawn adds what the wiki and agents in OMP "
+    "know about the task too (`earlier_notes`). Pass judge_of with all author families, comma-separated, "
+    "or judge_of=\"none\" for an isolated explorer. Both are blind; don't retell them the notes.",
     "Delegates that share and work on one repo at the same time also have a live board: what one finds reaches the "
     "others while they work, and they claim pieces so two don't do the same. delegate_board reads it and posts to all of "
     "them, for a correction that shouldn't wait. A run's board ends with it; what must last goes in NOTES.",
@@ -622,6 +639,11 @@ def orchestrator_capabilities() -> dict[str, Any]:
 # -- delegates ---------------------------------------------------------------------------
 
 DelegateId = Annotated[str, Field(description="As returned by delegate_spawn, e.g. codex-1a2b3c")]
+
+
+ConfirmReview = Annotated[
+    bool, Field(description="True only once the owner approves more reviews or a judge from an author family")
+]
 
 
 ConfirmMoved = Annotated[
@@ -710,6 +732,10 @@ def delegate_spawn(
         bool, Field(description="True only once the owner has approved spending prepaid money on this job. Opens nothing that is switched off")
     ] = False,
     confirm_moved: ConfirmMoved = False,
+    judge_of: Annotated[
+        str | None, Field(description="Comma-separated author families for a judge, or none for an isolated explorer. Both go blind")
+    ] = None,
+    confirm_review: ConfirmReview = False,
 ) -> dict[str, Any]:
     """Start a delegate in the background in Tern and return at once with its delegate_id.
     Follow with its wait_command in the background, or delegate_wait. It can't ask questions, and
@@ -717,10 +743,15 @@ def delegate_spawn(
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and delegates can't spawn more")
     _refuse_moved_lead(confirm_moved)
+    authors = jobs.judge_authors(notes, judge_of)
+    if authors:
+        jobs.judge_family(provider, model, authors, confirm_review)
     providers.refuse_if_off(provider, model or providers.get(provider).default_model)
     _check_effort(provider, model, effort, confirm_effort)
     # Only quota stops or reroutes it here. A login this shell can't see may still exist in the tab.
     state = _describe(providers.get(provider))
+    if state.get("untrusted"):
+        raise DelegateError(f"{state['untrusted']}. Or use the next model `cent-orc route <task>` gives")
     sub_exhausted = bool(state.get("quota_exhausted"))
     sub_problem = state.get("problem")
     old_sub, reserved = panel.subscription_for(provider, model), False
@@ -762,6 +793,8 @@ def delegate_spawn(
                 "Use the next model `cent-orc route <task>` gives"
             )
     _check_effort(provider, model, effort, confirm_effort)  # again: a reroute changed what runs
+    if authors and rerouted_from:
+        jobs.judge_family(provider, model, authors, confirm_review)
     target_sub = panel.subscription_for(provider, model or providers.get(provider).default_model)
     if target_sub in panel.OVERFLOW["confirm_spend"] and not confirm_spend:
         gone = f"is not open to helpers ({sub_problem})" if reserved else "has run out"
@@ -770,7 +803,9 @@ def delegate_spawn(
             f"{why} {target_sub}, which costs the owner money: ask them first, then spawn again with "
             "confirm_spend=true, or use the next model `cent-orc route <task>` gives"
         )
-    extra = {"rerouted_from": rerouted_from} if rerouted_from else {}
+    extra: dict[str, Any] = {"rerouted_from": rerouted_from} if rerouted_from else {}
+    if judge_of is not None:
+        extra.update(judge_of=judge_of, confirm_review=confirm_review)
     job_id = jobs.spawn(
         provider, prompt, cwd, model, effort, access, worktree, label, compact, notes, **extra
     )
@@ -809,7 +844,7 @@ def _view(state: dict[str, Any], compact: bool) -> dict[str, Any]:
         state = {**state, "link": delegate_link(delegate_id)}
     if not compact:
         return state
-    keys = ("delegate_id", "link", "provider", "label", "status", "turn", "seconds", "access")
+    keys = ("delegate_id", "link", "provider", "label", "status", "turn", "seconds", "access", "reviews", "verdict")
     out = {k: state[k] for k in keys if k in state}
     for field in ("error", "rescued", "rerouted", "text"):
         if value := clip(state.get(field)):
@@ -911,13 +946,14 @@ def delegate_send(
     prompt: Annotated[str, Field(description="The follow-up; it remembers the conversation so far")],
     compact: Compact = False,
     confirm_moved: ConfirmMoved = False,
+    confirm_review: ConfirmReview = False,
 ) -> dict[str, Any]:
     """Send a follow-up to a delegate whose turn has ended. Resumes the same session with the
     same model, effort, access and folder, reusing its open tab (or opening a new one if closed)."""
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and delegates can't direct others")
     _refuse_moved_lead(confirm_moved)
-    jobs.send(delegate_id, prompt)
+    jobs.send(delegate_id, prompt, confirm_review=confirm_review)
     return _started(delegate_id, compact)
 
 

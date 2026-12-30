@@ -62,7 +62,7 @@
   <text x="42" y="319" class="code mono">wiki.path</text>
   <text x="112" y="319" class="muted">points to private git wiki</text>
   <text x="42" y="337" class="code mono">theme/</text>
-  <text x="92" y="337" class="muted">optional T3 desktop assets</text>
+  <text x="92" y="337" class="muted">T3 themes (deprecated)</text>
 
   <!-- 1C: Upstream Skill Repos -->
   <rect x="28" y="364" width="306" height="98" rx="12" fill="#131c31" stroke="#fbbf24" stroke-width="1.5"/>
@@ -127,7 +127,7 @@
 
   <!-- 3E: T3 Themes -->
   <rect x="786" y="406" width="306" height="56" rx="10" fill="#131c31" stroke="#334155" stroke-width="1.3"/>
-  <text x="800" y="425" class="kicker" fill="#94a3b8">T3 Desktop Assets (optional)</text>
+  <text x="800" y="425" class="kicker" fill="#94a3b8">T3 Themes (deprecated)</text>
   <text x="800" y="444" class="code mono">~/.t3/userdata/themes/</text>
   <text x="955" y="444" class="muted">SHA-256 sync</text>
 

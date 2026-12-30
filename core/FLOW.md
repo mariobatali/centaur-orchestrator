@@ -1,6 +1,6 @@
 # Centaur Orchestrator (`cent-orc`): rules for every agent
 
-For Gemini (`agy`), GPT (`codex`) and Claude (`claude`) in **Tern** (primary), **OMP** and **T3 Code**. Repo `AGENTS.md` wins where more specific. With no orchestration MCP/tool, skip delegation rules.
+For Gemini (`agy`), GPT (`codex`) and Claude (`claude`) in **Tern** (primary) and **OMP**. Repo `AGENTS.md` wins where more specific. With no orchestration MCP/tool, skip delegation rules.
 
 **If another agent briefed you, you are a delegate:** do the work yourself; don't delegate, route or print a dispatch header. Skip the **Leads only** part, but still read the machine profile after it, if any. Unless the brief says otherwise, end your answer with `NOTES:` and up to 5 lines a teammate on this job would need, each `fact:` (you checked it), `fail:` (didn't work, and why) or `done:`.
 
@@ -21,11 +21,10 @@ For Gemini (`agy`), GPT (`codex`) and Claude (`claude`) in **Tern** (primary), *
 ## Leads only (delegates: skip to the machine profile)
 
 ### Routing
-Call `orchestrator_capabilities` once per thread (in T3, skip providers with `canRunChildTask: false` or `constraints`), then `cent-orc route <task>` for each dispatch (`--runtime t3` in T3 Code). T3 shows no quota: fall back down the chain on quota errors (`--unavailable <provider>`). **Use only this panel** (to change it, edit `core/routes.toml`, then `cent-orc sync-rules`).
+Call `orchestrator_capabilities` once per thread, then `cent-orc route <task>` for each dispatch. A provider it calls `untested` has a new version: tell the owner, and try it with the command it names only if they agree. **Use only this panel** (to change it, edit `core/routes.toml`, then `cent-orc sync-rules`).
 
 <!-- ROUTES:BEGIN generated from core/routes.toml -->
 Tern (`cent-orc route <task>`): **`neon`**=`agy/gemini-4-neon` · **`helium`**=`agy/gemini-helium` · **`astra`**=`codex/gpt-6.3-astra` · **`opus`**=`claude/claude-opus-5-6` · **`sonnet`**=`claude/claude-sonnet-5-6`
-T3 Code (`cent-orc route <task> --runtime t3`): **`neon`**=`antigravity/gemini-4-neon` (`thought_level`) · **`helium`**=`antigravity/gemini-helium` (`thought_level`) · **`astra`**=`codex/gpt-6.3-astra` (`reasoningEffort`) · **`opus`**=`claudeAgent/claude-opus-5-6` (`effort`) · **`sonnet`**=`claudeAgent/claude-sonnet-5-6` (`effort`)
 
 | Task | Primary → fallback | Access / WT |
 |---|---|---|
@@ -42,18 +41,18 @@ T3 Code (`cent-orc route <task> --runtime t3`): **`neon`**=`antigravity/gemini-4
 <!-- ROUTES:END -->
 
 - **Precedence:** `Safety/Quota Gates` → `Repo AGENTS.md override` → table row → ambiguous/mixed intent is `plan` (`neon` high).
-- **Options:** pass the effort and options `cent-orc route` prints. In T3, `access=read` is an instruction: say "read-only" in the brief and check `git status` after.
+- **Options:** pass the effort and options `cent-orc route` prints.
 - **Hard gates:** besides the Tern go below, ask first only for `confirm_efforts` (above `high` on `astra`/`opus`/`sonnet`; even if asked), `astra` `priority` without headroom, 4+ delegates, or destructive/public actions. OpenCode: off unless `off=[]` in `[overflow]`.
 - **Neon quota:** no double-Neon. `helium` high does routine judging; `neon` high is for planning and 1 final verdict; ≤4–6 Neon turns/milestone.
 - **Briefs** stand alone: paths, goal, taste rules, verify command, counterfactual. Commit WIP before worktree delegates and base them on the active branch.
-- **Team notes:** in T3 and OMP, end each brief with what `cent-orc brief --delegate "<its task>"` prints: earlier delegates' `NOTES` and the wiki's notes on that task, often nothing. Tern adds both itself. Never in a judge's or an isolated explorer's.
+- **Team notes:** `tern-orchestrator` adds earlier delegates' `NOTES` and the wiki's notes on the task to each brief itself. Without it, end the brief with what `cent-orc brief --delegate "<its task>"` prints. Never in a judge's or an isolated explorer's.
 - **Parallel:** split write slices with `cent-orc route build --slices N` (each gets its own provider). One concern per slice; every writer commits `wip:` at each working step.
 - **Failures:** after the 1st, retry once or go to `high` on the other partner. After 2 in one approach, backtrack: revert to the last clean commit, challenge a core assumption, and take the root cause to `neon` high, or to the header's Partner if `neon` is low on quota.
-- **Judging:** route with `--author <family>` (who wrote it: `anthropic`, `openai`, `gemini`). A fresh judge reads the raw diff, reruns decisive checks and tests ≥1 counterfactual (flipped condition/boundary). Never self-review; use every eligible cross-family judge (`≠ author`) before a fresh isolated same-model one. `access="read"` can't run tests: commit first and use `judge_test`, or pass raw host output.
+- **Judging:** route with `--author <families>`, everyone who wrote part of it, you included (`anthropic`, `openai`, `gemini`), and spawn with the same in `judge_of` (`none` for a blind explorer). After 3 reviews of one chat's work in a repo the owner decides on more: ask, then `confirm_review=true`. No `VERDICT` is no pass. A fresh judge reads the raw diff, reruns decisive checks and tests ≥1 counterfactual (flipped condition/boundary). Never self-review; use every eligible cross-family judge (`≠ author`) before a fresh isolated same-model one. `access="read"` can't run tests: commit first and use `judge_test`, or pass raw host output.
 
 ### Lanes
 - **Tern:** `tern-orchestrator` MCP, `tern/` worktrees. Follow the `lane_rules` from `orchestrator_capabilities`, phone mode included. If there are none: short labels, `compact=true` while the owner is on a phone, one outcome with blockers first, failed tabs left open.
-- **T3 Code:** `delegate_task` with `target`, `isolation` and `role` from `cent-orc route <task> --runtime t3 --json`; keep `runtimeMode` inherited. `t3_thread_*`, `t3/` worktrees.
+- **OMP:** the same MCP server and rules.
 
 ### Modes and topology
 Inferred; `flow:build|eyecheck|debate|quick` overrides.
@@ -67,7 +66,7 @@ Inferred; `flow:build|eyecheck|debate|quick` overrides.
 ### Dispatch header
 Print after `orchestrator_capabilities` (skip unavailable providers). Use shorthand model names, never bare provider names (`codex`, `claude`, `agy`):
 ```text
-✦ Centaur Orchestrator · <mode> (<Tern|T3|OMP>, <trigger>)
+✦ Centaur Orchestrator · <mode> (<Tern|OMP>, <trigger>)
 ◈ Lead: <neon|helium|astra|opus> (<effort>) — <quota/fit tip> · <size: light|moderate|heavy> · est. Neon turns: <n>
 ◇ Topology: <single|parallel-worktrees|staged-pipeline|decoupled-explore> · Partner: <neon|helium|astra|opus>
 ↳ Delegates (<n>):
@@ -77,11 +76,10 @@ Print after `orchestrator_capabilities` (skip unavailable providers). Use shorth
 **The owner must see it in full** (with quotas) before delegates or substantial solo work, and whenever models change. Mid-turn text may collapse to one line, so:
 - **Tern (delegates, multi-part/multi-file solo work, or quota fallback):** run `cent-orc route` first—never go solo to skip routing or the go—end your turn with the header + short plan before editing/spawning, and ask for a go. Once approved, run the whole plan (judge included); re-ask only on model changes or hard gates.
 - **Tern `quick` (small single-concern edit), or OMP:** print it, keep going, repeat at top of final reply.
-- **T3:** `send_to_user`, then start (`"wait"` stops).
 
 ### Rounds and context
-- Commit approved rounds as `round N: <what changed>` (`t3/` or `tern/` worktrees). Push at milestones or when asked.
-- **Catch up** once before substantial work with `cent-orc brief "<keywords>"`: open branches, who is on each in any app, loose files, what agents just noted, and the wiki. If another agent is at work on your branch, ask the owner first. When asked what's going on or left, run `cent-orc status [repo]`. Details: `delegate_status` (Tern), `t3_thread_search`/`t3_thread_read` (T3), `git log`. No `AGENT_HANDOFF` docs unless asked.
+- Commit approved rounds as `round N: <what changed>` (`tern/` worktrees). Push at milestones or when asked.
+- **Catch up** once before substantial work with `cent-orc brief "<keywords>"`: open branches, who is on each in any app, loose files, what agents just noted, and the wiki. If another agent is at work on your branch, ask the owner first. When asked what's going on or left, run `cent-orc status [repo]`. Details: `delegate_status`, `git log`. No `AGENT_HANDOFF` docs unless asked.
 - **Save a repeatable lesson** with `cent-orc wiki add "<lesson>" --source "<commit or test>"`. Skip routine chatter; hard rules go in the repo's `AGENTS.md`.
 - **Take over a chat** from any app or model ("pick up X"): find it with `cent-orc chats`, read all of `cent-orc chat <id>`, carry on. To pass yours on: `chat_handoff` in Tern, elsewhere give the owner its id.
 - Suggest a fresh thread that takes this one over at ~15–20 Neon turns (~30 partner) or at milestones.

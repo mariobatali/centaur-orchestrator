@@ -95,11 +95,11 @@ def _load_doc(path: Path | None = None) -> dict[str, Any]:
 
 
 def load_slots(path: Path | None = None) -> dict[str, dict[str, str]]:
-    """{slot: {"provider", "model"}}, or {} when the registry can't be read."""
+    """{slot: {"provider", "model", "family"}}, or {} when the registry can't be read."""
     try:
         slots = _load_doc(path)["slots"]
         return {
-            str(name): {"provider": str(s["provider"]), "model": str(s["model"])}
+            str(name): {"provider": str(s["provider"]), "model": str(s["model"]), "family": str(s.get("family") or "")}
             for name, s in slots.items()
         }
     except (KeyError, TypeError, AttributeError):
@@ -127,6 +127,16 @@ def load_fallbacks(path: Path | None = None) -> dict[str, tuple[dict[str, str], 
         return out
     except (KeyError, TypeError, AttributeError):
         return {}
+
+
+def load_review(path: Path | None = None) -> dict[str, int]:
+    raw = _load_doc(path).get("review")
+    limits = {"before_asking": 3, "quiet_hours": 12}
+    if isinstance(raw, dict):
+        for key in limits:
+            if type(raw.get(key)) is int and raw[key] > 0:
+                limits[key] = raw[key]
+    return limits
 
 
 def load_handoff(path: Path | None = None) -> dict[str, Any]:
@@ -217,6 +227,7 @@ def load_wrapper_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]
     return {**DEFAULT_WRAPPER_EFFORTS, **{k: v for k, v in found.items() if v}}
 
 
+REVIEW = load_review()
 SLOTS = load_slots()
 FALLBACKS = load_fallbacks()
 HANDOFF = load_handoff()
@@ -273,6 +284,20 @@ def needs_effort_approval(provider: str, model: str | None, effort: str | None) 
         return bool(asked & set(SLOT_EFFORTS[slot]))
     known = CONFIRM_EFFORTS if provider != "omp" else {"": sum(CONFIRM_EFFORTS.values(), ())}
     return bool(asked & set(known.get(provider if provider != "omp" else "", ())))
+
+
+def family_for(provider: str | None, model: str | None) -> str | None:
+    """Only an exact panel binding can identify a judge."""
+    if not provider:
+        return None
+    target = model or default_model(provider)
+    if provider == "omp" and target:
+        target = target.partition(":")[0]
+    for name, slot in SLOTS.items():
+        for binding in (slot, *FALLBACKS.get(name, ())):
+            if binding["provider"] == provider and binding["model"] == target:
+                return slot.get("family") or None
+    return None
 
 
 def slot_for(

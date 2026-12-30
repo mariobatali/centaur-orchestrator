@@ -92,7 +92,7 @@ def test_the_next_delegate_hears_and_the_judge_does_not(team):
     second, brief = team("next piece")
     assert f"- fact ({first}): tests need PORT=0" in brief and "- fail (" in brief
     assert jobs.shared_notes(second, 1) == 2
-    judge, brief = team("judge it", notes="blind")
+    judge, brief = team("judge it", notes="blind", judge_of="openai")
     assert "PORT=0" not in brief and jobs.shared_notes(judge, 1) == 0
 
 

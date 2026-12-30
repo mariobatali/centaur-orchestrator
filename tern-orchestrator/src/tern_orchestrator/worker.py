@@ -448,6 +448,10 @@ def run(
 
         old_sub = panel.subscription_for(active_provider, active_model)
         next_provider, next_sub, next_model = chosen["provider"], chosen["subscription"], chosen["model"]
+        if job.get("judge_of"):
+            family = panel.family_for(next_provider, next_model)
+            if not family or family != panel.family_for(active_provider, active_model):
+                break  # a subscription switch must keep the approved judge
         tried_subs.add(next_sub.lower())
         slot = panel.slot_for(active_provider, active_model)
         context = handoff_writer.collect_turn_context(turn, job, active_provider, parsed, errors)
@@ -546,6 +550,8 @@ def run(
         parsed["error"] = "stopped on request"
     elif attempt.hung:
         parsed["error"] = attempt.hung
+    if job.get("judge_of") and ok and not attempt.stopped:
+        parsed["verdict"] = teamnotes.verdict(parsed.get("text") or "")
     return {
         "status": "stopped" if attempt.stopped else "completed" if ok else "failed",
         "exit_code": attempt.code,

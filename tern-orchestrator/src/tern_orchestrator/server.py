@@ -642,7 +642,12 @@ DelegateId = Annotated[str, Field(description="As returned by delegate_spawn, e.
 
 
 ConfirmReview = Annotated[
-    bool, Field(description="True only once the owner approves more reviews or a judge from an author family")
+    bool, Field(description="True only once the owner approves more reviews. Doesn't allow a judge from an author family")
+]
+
+
+ConfirmSameFamily = Annotated[
+    bool, Field(description="True only once the owner agrees to a judge from a family that wrote the change. Holds for its follow-ups")
 ]
 
 
@@ -736,6 +741,7 @@ def delegate_spawn(
         str | None, Field(description="Comma-separated author families for a judge, or none for an isolated explorer. Both go blind")
     ] = None,
     confirm_review: ConfirmReview = False,
+    confirm_same_family: ConfirmSameFamily = False,
 ) -> dict[str, Any]:
     """Start a delegate in the background in Tern and return at once with its delegate_id.
     Follow with its wait_command in the background, or delegate_wait. It can't ask questions, and
@@ -745,7 +751,7 @@ def delegate_spawn(
     _refuse_moved_lead(confirm_moved)
     authors = jobs.judge_authors(notes, judge_of)
     if authors:
-        jobs.judge_family(provider, model, authors, confirm_review)
+        jobs.judge_family(provider, model, authors, confirm_same_family)
     providers.refuse_if_off(provider, model or providers.get(provider).default_model)
     _check_effort(provider, model, effort, confirm_effort)
     # Only quota stops or reroutes it here. A login this shell can't see may still exist in the tab.
@@ -794,7 +800,7 @@ def delegate_spawn(
             )
     _check_effort(provider, model, effort, confirm_effort)  # again: a reroute changed what runs
     if authors and rerouted_from:
-        jobs.judge_family(provider, model, authors, confirm_review)
+        jobs.judge_family(provider, model, authors, confirm_same_family)
     target_sub = panel.subscription_for(provider, model or providers.get(provider).default_model)
     if target_sub in panel.OVERFLOW["confirm_spend"] and not confirm_spend:
         gone = f"is not open to helpers ({sub_problem})" if reserved else "has run out"
@@ -805,7 +811,7 @@ def delegate_spawn(
         )
     extra: dict[str, Any] = {"rerouted_from": rerouted_from} if rerouted_from else {}
     if judge_of is not None:
-        extra.update(judge_of=judge_of, confirm_review=confirm_review)
+        extra.update(judge_of=judge_of, confirm_review=confirm_review, confirm_same_family=confirm_same_family)
     job_id = jobs.spawn(
         provider, prompt, cwd, model, effort, access, worktree, label, compact, notes, **extra
     )
@@ -844,7 +850,7 @@ def _view(state: dict[str, Any], compact: bool) -> dict[str, Any]:
         state = {**state, "link": delegate_link(delegate_id)}
     if not compact:
         return state
-    keys = ("delegate_id", "link", "provider", "label", "status", "turn", "seconds", "access", "reviews", "verdict")
+    keys = ("delegate_id", "link", "provider", "label", "status", "turn", "seconds", "access", "reviews", "same_family", "verdict")
     out = {k: state[k] for k in keys if k in state}
     for field in ("error", "rescued", "rerouted", "text"):
         if value := clip(state.get(field)):
@@ -947,13 +953,14 @@ def delegate_send(
     compact: Compact = False,
     confirm_moved: ConfirmMoved = False,
     confirm_review: ConfirmReview = False,
+    confirm_same_family: ConfirmSameFamily = False,
 ) -> dict[str, Any]:
     """Send a follow-up to a delegate whose turn has ended. Resumes the same session with the
     same model, effort, access and folder, reusing its open tab (or opening a new one if closed)."""
     if jobs.WORKER_FLAG in os.environ:
         raise DelegateError("this agent is itself a delegate, and delegates can't direct others")
     _refuse_moved_lead(confirm_moved)
-    jobs.send(delegate_id, prompt, confirm_review=confirm_review)
+    jobs.send(delegate_id, prompt, confirm_review=confirm_review, confirm_same_family=confirm_same_family)
     return _started(delegate_id, compact)
 
 

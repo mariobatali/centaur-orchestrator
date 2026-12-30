@@ -69,7 +69,40 @@ def test_undeclared_writer(launch):
     finish(writer, changes={"modified_untracked": ["a"]})
     with pytest.raises(DelegateError, match=writer):
         launch()
-    assert jobs.status(launch(confirm_review=True))["reviews"] == "1 of 3"
+    with pytest.raises(DelegateError, match=writer):
+        launch(confirm_review=True)  # a yes to more reviews is not a yes to this
+    state = jobs.status(launch(confirm_same_family=True))
+    assert state["reviews"] == "1 of 3" and state["same_family"]
+
+
+def test_same_family_needs_its_own_yes(launch):
+    with pytest.raises(DelegateError, match="confirm_same_family=true"):
+        launch(judge_of="anthropic", confirm_review=True)
+    other = launch()
+    assert "same_family" not in jobs.status(other)
+    judge = launch(judge_of="anthropic", confirm_same_family=True)
+    assert jobs.status(judge)["same_family"] and jobs.status(judge)["reviews"] == "2 of 3"
+    briefs = [(jobs._job_dir(j) / "turn-1/prompt.md").read_text() for j in (other, judge)]
+    assert [teamnotes.ONE_AT_A_TIME in b for b in briefs] == [False, True]
+    assert all(b.endswith(teamnotes.ASK_VERDICT) for b in briefs)
+    finish(judge)
+    jobs.send(judge, "look again")  # the yes holds for this judge
+    assert jobs.status(judge)["same_family"]
+    with pytest.raises(jobs.ReviewLimit):  # but opens no more reviews
+        launch(judge_of="anthropic", confirm_same_family=True)
+    with pytest.raises(DelegateError, match="confirm_same_family=true"):  # and holds for no other judge
+        launch(judge_of="anthropic", confirm_review=True)
+
+
+def test_a_judge_whose_family_then_fixes_it_needs_a_yes(launch):
+    judge = launch()
+    finish(judge)
+    fixer = launch(judge_of=None, notes="off")
+    finish(fixer, changes={"diff_stat": "1 file changed"})
+    (error, message), = call(("delegate_send", dict(delegate_id=judge, prompt="recheck")))
+    assert error and fixer in message and "confirm_same_family=true" in message
+    (error, sent), = call(("delegate_send", dict(delegate_id=judge, prompt="recheck", compact=True, confirm_same_family=True)))
+    assert not error and sent["same_family"] and sent["reviews"] == "2 of 3"
 
 
 def test_a_writer_that_moved_counts_for_both_families(launch):

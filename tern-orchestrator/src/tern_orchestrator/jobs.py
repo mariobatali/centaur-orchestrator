@@ -942,22 +942,27 @@ def _is_judge(job: dict[str, Any]) -> bool:
     return all(isinstance(a, str) and a and a in families for a in authors)
 
 
-def judge_family(provider: str, model: str | None, authors: list[str], confirmed: bool) -> str:
+ASK_SAME_FAMILY = "ask the owner, then pass confirm_same_family=true, or use another family"
+
+
+def judge_family(provider: str, model: str | None, authors: list[str], same_family_ok: bool) -> str:
     family = panel.family_for(provider, model)
     if not family:
         raise DelegateError(f"unknown judge model {provider}/{model}; use an exact panel model")
-    if family in authors and not confirmed:
-        raise DelegateError(f"{family} wrote this change; use another family or get owner approval for confirm_review=true")
+    if family in authors and not same_family_ok:
+        raise DelegateError(f"{family} wrote this change, and models of one family miss the same things: {ASK_SAME_FAMILY}")
     return family
 
 
-def _review(job: dict[str, Any], lead: dict[str, Any], confirmed: bool, manual: bool = False) -> str:
-    """Walk back by turn, since a follow-up can have a different lead."""
+def _review(job: dict[str, Any], lead: dict[str, Any], confirmed: bool, manual: bool = False) -> tuple[str, bool]:
+    """Which review this is, and whether the judge's family wrote part of the change.
+
+    Walks back by turn, since a follow-up can have a different lead.
+    """
     limit = panel.REVIEW["before_asking"]
     quiet = panel.REVIEW["quiet_hours"] * 3600
-    family = None if manual else judge_family(job["provider"], job["model"], job["judge_of"], confirmed)
-    if confirmed:
-        return f"1 of {limit}"
+    same_family_ok = manual or bool(job.get("same_family_ok"))
+    family = judge_family(job["provider"], job["model"], job["judge_of"], same_family_ok)
     reviews, writers, homes = [], [], {}
     now = time.time()
     for folder in (state_home() / "jobs").glob("*-*"):
@@ -966,7 +971,7 @@ def _review(job: dict[str, Any], lead: dict[str, Any], confirmed: bool, manual: 
             continue
         judge = _is_judge(other)
         # What a blind helper leaves behind is a throwaway check, not part of the change.
-        writer = family is not None and other.get("access") == "write" and other.get("notes") != "blind"
+        writer = other.get("access") == "write" and other.get("notes") != "blind"
         if not judge and not writer:
             continue
         for turn in folder.glob("turn-*"):
@@ -1001,6 +1006,8 @@ def _review(job: dict[str, Any], lead: dict[str, Any], confirmed: bool, manual: 
             counting = not reset
         if verdict and not last:
             last = f"{name}: {verdict}"
+    if confirmed:
+        used = 0
     if used >= limit and not manual:
         last = last or f"{reviews[0][1]}: no verdict"
         raise ReviewLimit(
@@ -1008,12 +1015,10 @@ def _review(job: dict[str, Any], lead: dict[str, Any], confirmed: bool, manual: 
             f"{used} of {limit} reviews used; last verdict from {last}. "
             f"Ask the owner first. After they say yes, confirm_review=true opens {limit} more.",
         )
-    for at, name in writers:
-        if at > since - quiet:
-            raise DelegateError(
-                f"{name} ({family}) changed files too; use another family or get owner approval for confirm_review=true"
-            )
-    return f"{used + 1} of {limit}"
+    wrote = [name for at, name in writers if at > since - quiet]
+    if wrote and not same_family_ok:
+        raise DelegateError(f"{wrote[0]} ({family}) changed files too: {ASK_SAME_FAMILY}")
+    return f"{used + 1} of {limit}", bool(wrote) or family in job["judge_of"]
 
 
 def spawn(
@@ -1030,6 +1035,7 @@ def spawn(
     rerouted_from: str | None = None,
     judge_of: str | None = None,
     confirm_review: bool = False,
+    confirm_same_family: bool = False,
 ) -> str:
     p = providers.get(provider)
     if notes not in teamnotes.MODES:
@@ -1053,8 +1059,9 @@ def spawn(
 
     delegate_id = f"{provider}-{secrets.token_hex(3)}"
     repo = gitinfo.repo_key(folder)
-    if authors:
-        _review(dict(provider=provider, model=model, repo=repo, judge_of=authors), caller, confirm_review)
+    judge = {"judge_of": authors, "same_family_ok": confirm_same_family} if authors else {}
+    if judge:
+        _review(dict(provider=provider, model=model, repo=repo, **judge), caller, confirm_review)
     tree = gitinfo.add_worktree(folder, worktree_home(), delegate_id) if worktree else None
     try:
         run_in = Path(tree["cwd"]) if tree else folder
@@ -1074,7 +1081,7 @@ def spawn(
             "notes": notes,
             "team": _team(lead),
             "repo": repo,
-            **({"judge_of": authors} if authors else {}),
+            **judge,
             "pane": None,
             "created_at": time.time(),
             **({"rerouted_from": rerouted_from} if rerouted_from else {}),
@@ -1091,11 +1098,11 @@ def spawn(
     return delegate_id
 
 
-def send(delegate_id: str, prompt: str, confirm_review: bool = False) -> None:
+def send(delegate_id: str, prompt: str, confirm_review: bool = False, confirm_same_family: bool = False) -> None:
     caller = _lead()  # asks Tern: not under the lock
     prior = read_record(_job_dir(delegate_id) / "job.json")
     if _is_judge(prior):
-        _review(prior, caller, confirm_review)
+        _review(prior | ({"same_family_ok": True} if confirm_same_family else {}), caller, confirm_review)
     with _state_lock():
         job_dir = _job_dir(delegate_id)
         job = read_json(job_dir / "job.json")
@@ -1110,6 +1117,9 @@ def send(delegate_id: str, prompt: str, confirm_review: bool = False) -> None:
             )
         providers.refuse_if_off(job["provider"], job.get("model"))
         exe = providers.find_exe(providers.get(job["provider"]))
+        if confirm_same_family and _is_judge(job):  # a yes holds for this judge's later turns too
+            job["same_family_ok"] = True
+            write_json(job_dir / "job.json", job)
         # Unknown means now: better to miss a note than to repeat them all.
         last = read_record(_turns(job_dir)[-1] / "spec.json").get("started_at", time.time())
         turn = _start_turn(
@@ -1141,7 +1151,7 @@ def reroute_delegate(
         exe = providers.find_exe(p)
         old_provider, old_model, old_pane = job["provider"], job.get("model"), job.get("pane")
         if _is_judge(job) and panel.family_for(provider, model) != panel.family_for(old_provider, old_model):
-            judge_family(provider, model, job["judge_of"], False)
+            judge_family(provider, model, job["judge_of"], bool(job.get("same_family_ok")))
         old_sub = rerouted_from or panel.subscription_for(old_provider, old_model)
         # Tell any idle worker from the previous provider to exit so the new tab opens cleanly.
         if _worker_alive(job_dir):
@@ -1180,10 +1190,11 @@ def _start_turn(
     """Publish a turn under the state lock. Return its path if a new tab is needed."""
     if not prompt.strip():
         raise DelegateError("the prompt is empty")
-    review = {}
+    review, ask = {}, ""
     if _is_judge(job):
-        reviews = _review(job, lead, confirm_review, manual=force_new_worker)
-        review = {"reviews": reviews, "confirm_review": confirm_review}
+        reviews, same_family = _review(job, lead, confirm_review, manual=force_new_worker)
+        review = {"reviews": reviews, "confirm_review": confirm_review, "same_family": same_family}
+        ask = "\n\n".join(["", *([teamnotes.ONE_AT_A_TIME] if same_family else []), teamnotes.ASK_VERDICT])
     job_dir = state_home() / "jobs" / job["id"]
     session = resume
     if session is None and job["provider"] in ("claude", "omp"):
@@ -1212,10 +1223,7 @@ def _start_turn(
 
     def compose(link: providers.BoardLink | None) -> tuple[list[str], str | None, str, int, str]:
         full, count = teamnotes.brief(prompt, notes, mode, known, beside if link else ())
-        required = prompt
-        if review:
-            full += "\n\n" + teamnotes.ASK_VERDICT
-            required += "\n\n" + teamnotes.ASK_VERDICT
+        full, required = full + ask, prompt + ask
         try:
             return (*build(prompt=full, board=link), full, count, known)
         except DelegateError:  # agy's brief has to fit on a command line: the lead's own words come first
@@ -1397,6 +1405,8 @@ def status(delegate_id: str, full: bool = True) -> dict[str, Any]:
     }
     if spec.get("reviews"):
         out["reviews"] = spec["reviews"]
+    if spec.get("same_family"):
+        out["same_family"] = True
     if state == "completed" and result.get("verdict"):
         out["verdict"] = result["verdict"]
     if not full:

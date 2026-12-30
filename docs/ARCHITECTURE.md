@@ -42,7 +42,7 @@
 | **2 · Builders** | `gpt-6.3-astra` (`low`/`med`/`high`) · `opus` (`low`/`med`/`high`) · fallback `helium` (`low`/`med`) | Effort-tiered parallel coding, `REVISE` repairs, and verbose scans in isolated git worktrees (API keys stripped). | [`core/FLOW.md`](../core/FLOW.md) |
 | **3 · Independent Judge** | Fresh cross-family judge (`helium (high)` on GPT/Claude; `gpt-6.3-astra` / `opus` (`high`) on Gemini) | Audits raw diffs, reruns decisive checks, and tests >=1 counterfactual before merge (`judge_of`, which keeps the notes away). | [`skills/ams-judge/SKILL.md`](../skills/ams-judge/SKILL.md) |
 | **4 · Visual & Local Gate** | `cent-orc sys1` (`Ollama gemma4:12b`) → `gpt-6.3-astra` / `opus` (`med`/`high`) + `extract-taste` | Local `$0` single-token logprob pre-filter (abstains on weak logprobs) + A/B visual critique. | [`sys1.py`](../open_centaur/sys1.py) |
-| **Live picture & notes** | `cent-orc status` · `cent-orc brief` · `cent-orc wiki add` | Who is on which branch in any app, task-relevant `NOTES:` (with recent `fail:` protected; never sent to judges), and sourced wiki lessons. Computed on each call. | [`board.py`](../open_centaur/board.py), [`brief.py`](../open_centaur/brief.py), [`wiki.py`](../open_centaur/wiki.py) |
+| **Live picture & notes** | `cent-orc status` · `cent-orc brief` · `cent-orc wiki add` | Who is on which branch in Tern and OMP, task-relevant `NOTES:` (with recent `fail:` protected; never sent to judges), and sourced wiki lessons. Computed on each call. | [`board.py`](../open_centaur/board.py), [`brief.py`](../open_centaur/brief.py), [`wiki.py`](../open_centaur/wiki.py) |
 | **Handoff & Workspace** | `chat_handoff` · `cent-orc chats` · `cent-orc chat <id>` · `tern-plugins/` | Move a running chat across models/apps in auto mode (old tab parks as a card); monitor sessions, quotas, history, and updates from desktop or phone. | [`chats.py`](../open_centaur/chats.py), [`tern-plugins/`](../tern-plugins) |
 
 ## Project Memory & Coordination Scopes
@@ -58,14 +58,14 @@ An optional [private wiki](WIKI.md) holds sourced history. The CLI reads Markdow
 
 ## Audit boundaries
 
-- `check` reports missing prerequisites, malformed profile input, configured wiki drift, rule drift, skill links, and optional theme assets. The optional loopback Ollama probe checks availability without inference. It does not test provider quotas, upstream freshness, or live model quality.
+- `check` reports missing prerequisites, malformed profile input, configured wiki drift, rule drift and skill links. The optional loopback Ollama probe checks availability without inference. It does not test provider quotas, upstream freshness, or live model quality.
 - Global writes require a primary checkout when git metadata is present. Rule sync validates every target before writing, then replaces each file atomically. A later filesystem error can leave some providers updated. Correct the cause and rerun sync and check.
-- Skill sources and the active profile are trusted configuration. The installer checks the manifest and declared names. It does not sandbox upstream skill content. Skill links and theme copies are separate operations with no global rollback. Review upstream changes before using `sync-skills --update`.
+- Skill sources and the active profile are trusted configuration. The installer checks the manifest and declared names. It does not sandbox upstream skill content. Skill installation has no global rollback. Review upstream changes before using `sync-skills --update`.
 
 ## Day-to-Day Commands (Windows & Linux)
 
 ```bash
-# Audit rules, six skills, wiki lint, and optional theme assets
+# Audit rules, six skills and wiki lint
 uv run cent-orc check
 
 # See what is open, who is on it in any app, and what is left of the round

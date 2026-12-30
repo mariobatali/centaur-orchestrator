@@ -501,6 +501,8 @@ def _check_providers() -> list[dict[str, str]]:
             quota = info.get("quota")
             if isinstance(quota, dict) and quota.get("summary"):
                 detail += f", quota={quota['summary']}"
+            if info.get("untested"):
+                detail += f", {info['untested']}"
             checks.append({"name": f"provider:{name}", "status": "OK", "detail": detail})
         else:
             checks.append(
@@ -521,7 +523,23 @@ def _check_providers() -> list[dict[str, str]]:
     return checks
 
 
+def _live(name: str, trust: bool) -> int:
+    from . import livecheck, providers, server
+
+    fine = True
+    for each in livecheck.NAMES if name == "all" else (name,):
+        info = server._describe(providers.get(each))
+        if info.get("version") and info.get("logged_in") and not trust:
+            _print_line("...", each, f"trying {info['version']}, which takes {livecheck.COST}")
+        ok, line = livecheck.check(each, info, trust)
+        _print_line("OK" if ok else "WARN", "live", line)
+        fine = fine and ok
+    return 0 if fine else 1
+
+
 def cmd_doctor(args: argparse.Namespace) -> int:
+    if args.live:
+        return _live(args.live, args.trust)
     settings_path = resolve_tern_settings(args.settings)
     agy_path = resolve_agy_settings(args.agy_settings)
 
@@ -990,7 +1008,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_setup.set_defaults(func=cmd_setup)
 
-    p_doc = sub.add_parser("doctor", help="Read-only diagnostic check (uses zero quota)")
+    p_doc = sub.add_parser("doctor", help="Diagnostic check (uses zero quota, but for --live)")
+    p_doc.add_argument("--live", choices=("claude", "codex", "agy", "all"), help="Try that CLI's version with two short real turns")
+    p_doc.add_argument("--trust", action="store_true", help="With --live: take the version as good without a call")
     p_doc.add_argument("--json", action="store_true", help="Emit machine-readable JSON")
     p_doc.add_argument("--settings", help="Path to Tern settings.json")
     p_doc.add_argument("--agy-settings", help="Path to agy settings.json")

@@ -416,6 +416,10 @@ def write_board_files(provider: str, link: BoardLink) -> None:
 
 def can_use_board(provider: str, link: BoardLink) -> bool:
     """Asked before the brief is written, so it never speaks of a tool that isn't there."""
+    from .livecheck import board_works  # it needs this module too
+
+    if not board_works(provider):
+        return False
     if provider == "codex":
         return bool(_codex_board(link))
     return provider != "agy" or _agy_permissions() is not None

@@ -23,7 +23,7 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.types import ToolAnnotations
 from pydantic import Field
 
-from . import DelegateError, handoff_writer, handover, jobs, panel, providers, runboard, tern
+from . import DelegateError, handoff_writer, handover, jobs, livecheck, panel, providers, runboard, tern
 
 server = MCPServer(
     "tern-orchestrator",
@@ -509,6 +509,17 @@ def _describe(p: providers.Provider) -> dict[str, Any]:
         out["reason"] = "exhausted"
         reason = quota.get("exhausted_reason") or quota.get("summary") or "usage limit reached"
         out["problem"] = f"quota exhausted: {reason}"
+    seen = livecheck.verdict(p.name, out["version"])
+    if seen["state"] == "failed":
+        out["untrusted"] = (
+            f"{out['version']} failed its live check at {seen['failed']}: {seen['detail']}. Once the owner agrees, "
+            f"try again with `tern-orch doctor --live {p.name}` ({livecheck.COST}), or add --trust to use it anyway"
+        )
+        if out["available"]:
+            out["available"], out["reason"], out["problem"] = False, "failed_check", out["untrusted"]
+    elif seen["state"] == "untested":
+        since = f" since {seen['before']}" if seen["before"] else ""
+        out["untested"] = f"{out['version']} is new here{since}. Helpers still use it. Ask the owner before you try it with `tern-orch doctor --live {p.name}` ({livecheck.COST})"
     return out
 
 

@@ -1,4 +1,4 @@
-"""`centaur updates`: which agent apps are behind, and updating the ones that can be updated safely.
+"""`cent-orc updates`: which agent apps are behind, and updating the ones that can be updated safely.
 
 An app that updates itself (Tern, T3 Code, an OMP that Tern installed) is only reported: it installs
 when the owner restarts it. A phone can't be reached from here, so it gets the download's address.
@@ -265,5 +265,5 @@ def as_text(apps: list[App]) -> str:
         if app.link and app.behind:
             out.append(f"{'':<9}on the phone, open {app.link}")
         elif app.behind and app.can_update:
-            out.append(f"{'':<9}centaur updates --apply {app.id}")
+            out.append(f"{'':<9}cent-orc updates --apply {app.id}")
     return "\n".join(out)

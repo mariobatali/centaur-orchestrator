@@ -1,4 +1,4 @@
-"""The live board behind `centaur status`: open branches, who is on each, loose files and the round's notes.
+"""The live board behind `cent-orc status`: open branches, who is on each, loose files and the round's notes.
 
 Everything is worked out on each call from git, the round's checklist and `agents.py`, so there is nothing to
 keep up to date. Finished work is only counted. It runs beside agents that are working, so git is asked
@@ -112,6 +112,11 @@ def listed(machine: dict[str, Any] | None, root: Path) -> dict[str, tuple[Path, 
     return {name: row for name, row in rows.items() if (row[0] / ".git").exists()}
 
 
+def aliases(machine: dict[str, Any] | None) -> dict[str, str]:
+    """{other name: name} for repos that go by more than one."""
+    return {other: r["name"] for r in (machine or {}).get("repos") or () for other in r.get("aliases") or ()}
+
+
 def folders(machine: dict[str, Any] | None, root: Path) -> dict[str, Path]:
     return {name: folder for name, (folder, _) in listed(machine, root).items()}
 
@@ -119,6 +124,8 @@ def folders(machine: dict[str, Any] | None, root: Path) -> dict[str, Path]:
 def locate(wanted: str | None, machine: dict[str, Any] | None, root: Path, cwd: Path) -> Repo | None:
     """The repo by its name in machine.json, by folder, or the current one. None: not in a repo, none named."""
     known = listed(machine, root)
+    if (named := aliases(machine).get(wanted or "")) in known:
+        wanted = named
     folder = known[wanted][0] if wanted in known else Path(wanted) if wanted else cwd
     if wanted and not folder.is_dir():
         raise ValueError(f"no repo {wanted!r}; use a folder or one of: {', '.join(known) or 'none listed'}")

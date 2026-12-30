@@ -1,6 +1,6 @@
 """Every app's saved chats, so a new lead can pick up where another stopped, whatever model or app it was in.
 
-`centaur chats` lists them. `centaur chat WHICH` prints what the next lead needs: the files as they are now, the
+`cent-orc chats` lists them. `cent-orc chat WHICH` prints what the next lead needs: the files as they are now, the
 last summary the app made, what the owner said, the latest answers in full, and what was done. It works on a chat
 that is closed or out of quota, since it only reads what the app already saved. Nothing is written or sent.
 
@@ -48,9 +48,10 @@ _ID = re.compile(r"(?:claude|codex|gemini|omp|t3)-[0-9a-z]{8}")
 # How a chat that took over from another begins: the line it was opened with, or its lead reading the other one.
 _OPENED = re.compile(r"Take over chat ([a-z0-9]+-[a-z0-9]+) as the lead\b")
 _READ = re.compile(
-    r"""(?:^|[;&|\n(]\s*|-(?:Command|l?c)\s+["']?|\bcmd["']?:\s*["']|\buv run )(?:[^\s"']*[\\/])?centaur(?:\.exe|\.cmd)?"""
+    r"""(?:^|[;&|\n(]\s*|-(?:Command|l?c)\s+["']?|\bcmd["']?:\s*["']|\buv run )(?:[^\s"']*[\\/])?(?:cent-orc|centaur)(?:\.exe|\.cmd)?"""
     r"""\s+chat\s+([a-z0-9]+-[a-z0-9]{8})\b(?![^|;&\n]*--find)"""
 )
+NAMES = ("cent-orc", "centaur")  # the command, and what older chats called it
 _SHELLS = re.compile(r"bash|shell|exec|command|terminal", re.IGNORECASE)
 # The headings a handoff is made of, so that a message can't pass for one.
 _OURS = re.compile(r"^([ \t]*)(#{1,6}\s+(?:Owner|Agent|The |Summary |What was done|Before that|Taking over|You are the lead))", re.MULTILINE | re.IGNORECASE)
@@ -164,7 +165,7 @@ def pick(chats: list[Chat], wanted: str) -> Chat:
     if len(hits) == 1:
         return hits[0]
     if not hits:
-        raise ValueError(f"no chat {_line(wanted, 80)!r}; `centaur chats` lists them")
+        raise ValueError(f"no chat {_line(wanted, 80)!r}; `cent-orc chats` lists them")
     raise ValueError(f"{len(hits)} chats fit {_line(wanted, 80)!r}; use one of these ids:\n" + "\n".join(f"{c.key}  {line(c)}" if len({h.id for h in hits}) < len(hits) else line(c) for c in hits[:12]))
 
 
@@ -231,7 +232,7 @@ def _strings(value: Any) -> Iterator[str]:
 
 def latest_other(chats: list[Chat], mine: str) -> list[Chat]:
     """The latest chat that isn't the one asking: by its id, or as it is the one asking for `last` right now."""
-    return [c for c in chats if c.key != mine and not (time.time() - c.at < 180 and called_with(c, ["centaur chat last"]))][:1]
+    return [c for c in chats if c.key != mine and not (time.time() - c.at < 180 and any(called_with(c, [f"{name} chat last"]) for name in NAMES))][:1]
 
 
 def own_key(env: dict[str, str] | None = None) -> str:
@@ -559,7 +560,8 @@ def _target(args: Any) -> str:
     """What a tool call was about, in a line."""
     if not isinstance(args, dict):
         return _line(args, 200)
-    if "centaur chat " in (typed := str(args.get("command") or args.get("CommandLine") or "")):
+    typed = str(args.get("command") or args.get("CommandLine") or "")
+    if any(f"{name} chat " in typed for name in NAMES):
         return _line(typed, 200)  # says which chat this one took over
     for name in ("file_path", "Path", "path", "fileName", "TargetFile", "notebook_path", "description", "command", "CommandLine", "query", "url", "label", "title"):
         if isinstance(args.get(name), str) and args[name].strip():
@@ -886,7 +888,7 @@ def handoff(
     split = _split_from(chat, everything, chats, _seen | {chat.id})
     if (source := split or _source(everything, chats, _seen | {chat.id})) and len(_seen) < 3:
         share = min(EARLIER, left // (8 if summaries else 3))
-        before = f"This chat {'split off' if split else 'took over'} from {source.id}: `centaur chat {source.id}`"
+        before = f"This chat {'split off' if split else 'took over'} from {source.id}: `cent-orc chat {source.id}`"
         resent = next((p.at for p in everything if p.kind == "owner"), 0.0) if split else 0.0
         if share >= 2000:
             with contextlib.suppress(ValueError):
@@ -905,7 +907,7 @@ def handoff(
             kept.add(i)
             left -= len(blocks[i]) + 1
     dropped = len(since) - len(kept)
-    more = [f"({dropped} older messages left out. Search the whole chat: `centaur chat {chat.id} --find \"words\"`)"] if dropped else []
+    more = [f"({dropped} older messages left out. Search the whole chat: `cent-orc chat {chat.id} --find \"words\"`)"] if dropped else []
     waiting = ["\nThis chat stopped before a finished answer: see the end of what was done."] if since and stopped else []
     return "\n".join([
         *title, *(text for name in ("files", "before", "summary", "asked", "did") for text in sections.get(name, ())),

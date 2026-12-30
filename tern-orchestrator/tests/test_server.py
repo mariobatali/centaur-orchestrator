@@ -212,7 +212,7 @@ def test_spawn_refuses_a_spent_provider_but_not_an_unseen_login(monkeypatch):
     monkeypatch.setattr("tern_orchestrator.server._describe", lambda p: state)
     args = {"provider": "claude", "prompt": "hi", "cwd": "C:/x"}
     (refused, message), = call(("delegate_spawn", args))
-    assert refused and "5h 100% used" in message and "centaur route" in message and not started
+    assert refused and "5h 100% used" in message and "cent-orc route" in message and not started
     state = {"available": False, "quota_exhausted": False, "problem": "no login visible"}
     (refused, _), = call(("delegate_spawn", args))
     assert not refused and len(started) == 1

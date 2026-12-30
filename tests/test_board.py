@@ -1,4 +1,4 @@
-"""`centaur status`: the board from git, and who is working where from T3, OMP and a Tern-like probe."""
+"""`cent-orc status`: the board from git, and who is working where from T3, OMP and a Tern-like probe."""
 
 import contextlib
 import io
@@ -58,6 +58,16 @@ class Space(unittest.TestCase):
         if not keep:
             git(self.game, "worktree", "remove", "--force", str(folder))
         return folder
+
+    def test_a_repo_answers_to_its_other_names(self):
+        self.machine["repos"][0]["aliases"] = ["the-game"]
+        self.assertEqual(board.locate("the-game", self.machine, self.root, self.root).name, "game")
+        self.assertEqual(board.locate("game", self.machine, self.root, self.root).name, "game")
+        with self.assertRaisesRegex(ValueError, "no repo 'a-game'"):
+            board.locate("a-game", self.machine, self.root, self.root)
+        # The listed repo isn't on this machine: the name may still be a folder's.
+        self.machine["repos"].append({"name": "gone", "path": "gone", "branch": "main", "push": "ask", "aliases": [str(self.game)]})
+        self.assertEqual(board.locate(str(self.game), self.machine, self.root, self.root).name, "game")
 
     def read(self, **more):
         repo = board.locate("game", self.machine, self.root, self.root)

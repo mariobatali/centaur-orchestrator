@@ -299,7 +299,7 @@ def _read_round(path: Path, repo: Path, fields: dict[str, str]) -> Round:
     try:
         started = datetime.fromisoformat(fields.get("Started", "")).timestamp()
     except ValueError:
-        raise ValueError("Started must be the time `centaur playtest new` wrote") from None
+        raise ValueError("Started must be the time `cent-orc playtest new` wrote") from None
     file, top = path.resolve(), repo.resolve()
     return Round(
         repo, base, started,

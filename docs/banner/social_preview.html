@@ -1,0 +1,41 @@
+<!doctype html>
+<!-- The README banner and GitHub card. Redraw with Edge or Chrome, from the repo root:
+     msedge --headless --hide-scrollbars --allow-file-access-from-files --window-size=1280,640 --screenshot=docs/social_preview.png docs/banner/social_preview.html
+     The figure on the right is docs/overview.svg, so redraw this after changing it. -->
+<meta charset="utf-8">
+<style>
+  @font-face { font-family: Atkinson; src: url(../../tern-plugins/showcase/fonts/AtkinsonHyperlegible-Regular.ttf); }
+  @font-face { font-family: Atkinson; font-weight: 700; src: url(../../tern-plugins/showcase/fonts/AtkinsonHyperlegible-Bold.ttf); }
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1280px; height: 640px; overflow: hidden; position: relative; font-family: Atkinson, sans-serif; color: #f8fafc;
+    background: radial-gradient(700px 520px at 22% 30%, #0b2530 0%, transparent 70%), radial-gradient(600px 500px at 100% 100%, #17122a 0%, transparent 70%), #060812; }
+  .left { position: absolute; left: 56px; top: 0; height: 640px; width: 590px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; }
+  .tag { border: 1.5px solid #1c6b7c; color: #67e8f9; background: #0c1a2a; border-radius: 99px; padding: 6px 14px; font-weight: 700; font-size: 15px; letter-spacing: .5px; }
+  h1 { font-size: 58px; line-height: 57px; letter-spacing: -1.5px; margin: 22px 0 24px; }
+  h1 b { color: #22d3ee; }
+  p { font-size: 21.5px; line-height: 31px; color: #cbd5e1; }
+  .chips { display: flex; flex-wrap: wrap; gap: 10px; margin: 24px 0 28px; }
+  .chips span { border: 1.5px solid; border-radius: 10px; background: #0c1424; padding: 7px 14px; font-weight: 700; font-size: 16px; }
+  small { font-size: 17px; color: #94a3b8; }
+  .card { position: absolute; right: 42px; top: 24px; width: 566px; height: 592px; border: 1px solid #1e293b; border-radius: 20px; background: #0a0f1e; display: grid; place-items: center; }
+  .card svg { height: 572px; width: auto; }
+  .card svg text { font-family: Atkinson, sans-serif !important; text-transform: lowercase; }
+</style>
+<div class="left">
+  <div class="tag">cent-orc · v2.2</div>
+  <h1><b>centaur</b><br>orchestrator</h1>
+  <p>orchestrate claude code, codex, and gemini (agy) on flat-rate subscriptions in tern, omp, and t3 code.</p>
+  <div class="chips">
+    <span style="color:#a5f3fc;border-color:#1c6b7c">quota-aware routing</span>
+    <span style="color:#e9d5ff;border-color:#6d4aa0">tern-orchestrator mcp</span>
+    <span style="color:#a7f3d0;border-color:#1f7a5c">blind cross-family judge</span>
+    <span style="color:#fde68a;border-color:#8a6a1c">git-only memory &amp; notes</span>
+  </div>
+  <small>github.com/mariobatali/centaur-orchestrator</small>
+</div>
+<div class="card"></div>
+<script>
+  const ask = new XMLHttpRequest(); // inline, so the figure takes this page's lettering
+  ask.open('GET', '../overview.svg', false); ask.send();
+  document.querySelector('.card').innerHTML = ask.responseText;
+</script>

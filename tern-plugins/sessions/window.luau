@@ -35,7 +35,7 @@ local QUOTA_FILE = DATA .. "/../quota/kv.json"
 local QUOTA_REFRESH_FILE = DATA .. "/../quota/refresh-request"
 local QUOTA_OPEN_FILE = DATA .. "/../quota/open-usage"
 -- tern-orchestrator's record of each delegate tab. Its lead decides what happens after a failure.
--- REPO_ROOT is open_centaur (`tern-plugins/sessions` -> up 2); WORKSPACE is its parent (up 3).
+-- REPO_ROOT is centaur-orchestrator (`tern-plugins/sessions` -> up 2); WORKSPACE is its parent (up 3).
 local PLUGIN_DIR = string.gsub(tern.plugin.dir, "\\", "/")
 local REPO_ROOT = string.match(PLUGIN_DIR, "^(.+)/[^/]+/[^/]+$") or ""
 local WORKSPACE = string.match(PLUGIN_DIR, "^(.+)/[^/]+/[^/]+/[^/]+$") or ""
@@ -624,7 +624,7 @@ end
 -- Whether auto-continue may type into this chat at all right now. Checked when a resume is armed and
 -- again at the moment it is sent, because hours pass in between.
 -- Whether `[overflow] off` in core/routes.toml leaves OpenCode switched off. Luau has no TOML parser and a pattern can be
--- fooled, so `centaur sync-rules` parses it: only when the list is empty does it save the text it read. Any other file,
+-- fooled, so `cent-orc sync-rules` parses it: only when the list is empty does it save the text it read. Any other file,
 -- and any edit since, leaves OpenCode off.
 local function opencode_off(): boolean
 	local ok, on = pcall(function()
@@ -1582,11 +1582,12 @@ end
 
 -- The backend's errors that it can only give before `tern new` runs. Any other one may come after the tab
 -- opened, whatever the status file says: its writes can fail quietly. "was just routed from" isn't here,
--- because then yet another chat has the turn, and neither is "centaur chats", which also runs afterwards.
+-- because then yet another chat has the turn, and neither is "cent-orc chats", which also runs afterwards.
 local BEFORE_TAB = {
 	"^unknown target ", "^no %w+ equivalent model configured", "^no saved chat found for pane ",
 	"pass %-%-chat <id> to route the right one$", "^no chat ", "^%d+ chats have the id ",
-	"^centaur chat failed", "^centaur clean failed",
+	"^cent%-orc chat failed", "^cent%-orc clean failed",
+	"^centaur chat failed", "^centaur clean failed", -- a backend from before the command was renamed
 	"^the tern command is not on PATH", "^tern new could not be started", "^Tern can't start a program ",
 }
 

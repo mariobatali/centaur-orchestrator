@@ -1,4 +1,4 @@
-"""`centaur brief` and the notes behind it: matching, flags for what is gone, and adding one."""
+"""`cent-orc brief` and the notes behind it: matching, flags for what is gone, and adding one."""
 
 import contextlib
 import io
@@ -495,6 +495,9 @@ class BriefTests(_Commands):
         self.assertEqual(brief.repo_in("Edit lib/src/app.py and run app.py.", known), "lib")
         self.assertIsNone(brief.repo_in("nothing", known))
         self.assertIsNone(brief.repo_in("anything", {}))
+        self.assertEqual(brief.repo_in("the-app, app, lib and lib", known, {"the-app": "app"}), None)
+        self.assertEqual(brief.repo_in("the-app, app and lib", known, {"the-app": "app"}), "app")
+        self.assertIsNone(brief.repo_in("gone-app", known, {"gone-app": "gone"}))
 
     def test_add_uses_the_current_repo(self):
         code, out, _ = self.run_cli("wiki", "add", "Exports need sound off.", "--source", "game 12ab345", cwd=self.game)

@@ -1,7 +1,7 @@
 """What earlier work already learned about a delegate's task: the wiki's notes on it, and what agents in T3
-and OMP just noted on the same repo. `centaur brief --delegate` finds them; this only asks.
+and OMP just noted on the same repo. `cent-orc brief --delegate` finds them; this only asks.
 
-Nice to have, never a reason not to start: without `centaur`, or when it is slow or fails, there is nothing.
+Nice to have, never a reason not to start: without `cent-orc`, or when it is slow or fails, there is nothing.
 """
 
 from __future__ import annotations
@@ -19,7 +19,7 @@ MAX_CHARS = 6000
 
 
 def lines(prompt: str, cwd: Path) -> str:
-    exe = shutil.which("centaur")
+    exe = shutil.which("cent-orc") or shutil.which("centaur")
     try:
         return _ask(exe, prompt, cwd) if exe else ""
     except OSError:  # no room for a temporary file, say
@@ -27,7 +27,7 @@ def lines(prompt: str, cwd: Path) -> str:
 
 
 def _ask(exe: str, prompt: str, cwd: Path) -> str:
-    # Files, not pipes: a helper that outlives `centaur` would hold a pipe open and the spawn with it.
+    # Files, not pipes: a helper that outlives `cent-orc` would hold a pipe open and the spawn with it.
     with tempfile.TemporaryFile() as ask, tempfile.TemporaryFile() as answer:
         ask.write(prompt.encode("utf-8", "replace"))
         ask.seek(0)

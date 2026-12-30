@@ -1,4 +1,4 @@
-"""`centaur chats` and `centaur chat`: every app's saved chats, and what the next lead reads."""
+"""`cent-orc chats` and `cent-orc chat`: every app's saved chats, and what the next lead reads."""
 
 import contextlib
 import io
@@ -537,6 +537,10 @@ class HandoffTests(Home):
         failed = ("user", [{"type": "tool_result", "tool_use_id": "r", "is_error": True, "content": "no"}])
         for opening, brings in (
             ([("user", "pick up the paint chat"), ran("cd x && centaur chat codex-cccccccc | head -500")], True),
+            ([("user", "pick it up"), ran("cent-orc chat codex-cccccccc")], True),
+            ([("user", "pick it up"), ran("uv run cent-orc.exe chat codex-cccccccc")], True),
+            ([("user", "say it"), ran('echo "cent-orc chat codex-cccccccc"')], False),
+            ([("user", "find it"), ran("cent-orc chat codex-cccccccc --find red")], False),
             ([("user", "pick it up"), ran('pwsh.exe -Command "centaur chat codex-cccccccc"')], True),
             ([("user", "pick it up"), ran("centaur chat codex-cccccccc"), failed], False),
             ([("user", "say it"), ran('echo "centaur chat codex-cccccccc"')], False),
@@ -802,8 +806,9 @@ class CommandTests(Home):
             self.assertIn("this chat", said.splitlines()[0])
             self.assertIn("# Taking over: Fix the boss", self.run_cli("chat", "last")[1])  # the latest other one
             listed = json.loads(self.run_cli("chats", "--json", "--find", "boss")[1])
-        self.claude("z-13131313", title="Asking", at=NOW - 2, extra=[("assistant", [{"type": "tool_use", "id": "l", "name": "Bash", "input": {"command": "centaur chat last"}}])])
-        self.assertIn("# Taking over: Mine", self.run_cli("chat", "last")[1])  # though this app doesn't say which chat it is
+        for command in ("centaur chat last", "cent-orc chat last"):
+            self.claude("z-13131313", title="Asking", at=NOW - 2, extra=[("assistant", [{"type": "tool_use", "id": "l", "name": "Bash", "input": {"command": command}}])])
+            self.assertIn("# Taking over: Mine", self.run_cli("chat", "last")[1], command)  # though this app doesn't say which chat it is
         (self.home / ".claude" / "projects" / "p" / "z-13131313.jsonl").unlink()
         self.assertEqual([(c["id"], c["mine"]) for c in listed], [("claude-11111111", False)])
         self.assertEqual(json.loads(self.run_cli("chats", "--json", "--calling", "Edit", "not said")[1]), [])

@@ -4,16 +4,18 @@
   "quota_command": ["my-probe", "--json"],
   "agents_command": ["my-other-probe", "--json"],
   "closed_worktrees": ".closed_worktrees",
-  "repos": [{"name": "app", "path": "app", "branch": "main", "push": "auto", "notes": "..."}],
+  "repos": [{"name": "app", "path": "app", "branch": "main", "push": "auto", "notes": "...",
+             "aliases": ["the-app"]}],
   "generated": {"docs/MACHINE.md": "repos", "tools/conductor.md": "tern-rows"}
 }
 
 Paths are relative to the workspace root (the folder that holds this checkout).
-`repos` is an explicit allowlist for the workspace-wide `centaur status` overview, generated repo
+`repos` is an explicit allowlist for the workspace-wide `cent-orc status` overview, generated repo
 tables, and `push` policies: "auto" (private, back it up), "ask" (public) or "never". Per-project
-delegate `NOTES:` in `tern-orchestrator` and direct `centaur status <dir>` / `centaur brief --repo <dir>`
+delegate `NOTES:` in `tern-orchestrator` and direct `cent-orc status <dir>` / `cent-orc brief --repo <dir>`
 work automatically on any repo without being listed here.
-`agents_command` tells `centaur status` who is at work in apps it can't read itself (format: `agents.py`).
+`aliases` are other names a repo answers to in `cent-orc status` and `cent-orc brief`.
+`agents_command` tells `cent-orc status` who is at work in apps it can't read itself (format: `agents.py`).
 Worktrees under `closed_worktrees` are finished, so the board only counts them.
 """
 
@@ -53,6 +55,12 @@ def load_machine(profile_dir: Path | None) -> dict[str, Any] | None:
         if repo["name"] in seen:
             raise ValueError(f"{path}: repo {repo['name']!r} is listed twice")
         seen.add(repo["name"])
+        others = repo.get("aliases", [])
+        if not isinstance(others, list) or not all(isinstance(o, str) and o.strip() for o in others):
+            raise ValueError(f"{path}: repo {repo['name']!r}: aliases must be a list of names")
+    names = [o for repo in data.get("repos") or () for o in {repo["name"], *repo.get("aliases", [])}]
+    if twice := sorted({n for n in names if names.count(n) > 1}):
+        raise ValueError(f"{path}: {twice[0]!r} names two repos")
     for key in ("quota_command", "agents_command"):
         command = data.get(key)
         if command is not None and not (isinstance(command, list) and command and all(isinstance(c, str) for c in command)):

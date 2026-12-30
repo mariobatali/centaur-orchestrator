@@ -313,6 +313,23 @@ class MachineTests(unittest.TestCase):
         self.assertIsNone(machine.load_machine(None))
         self.assertIsNone(machine.load_machine(REPO_ROOT / "profiles" / "example-windows"))
 
+    def test_a_name_belongs_to_one_repo(self):
+        def repo(name, *aliases):
+            return {"name": name, "path": name, "branch": "main", "push": "ask", "aliases": list(aliases)}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            def load(*repos):
+                (Path(tmp) / "machine.json").write_text(json.dumps({"repos": repos}), encoding="utf-8")
+                return machine.load_machine(Path(tmp))
+
+            self.assertEqual(len(load(repo("app", "the-app"), repo("lib"))["repos"]), 2)
+            for clash in ((repo("app", "lib"), repo("lib")), (repo("app", "x"), repo("lib", "x"))):
+                with self.assertRaisesRegex(ValueError, "names two repos"):
+                    load(*clash)
+            for bad in ("the-app", [1], [""]):
+                with self.assertRaisesRegex(ValueError, "aliases must be a list of names"):
+                    load({**repo("app"), "aliases": bad})
+
 
 
 

@@ -699,7 +699,7 @@ def test_spawn_leaves_a_pass_it_can_not_read_alone_as_the_planner_does(launcher,
     states["stencil"] = state
     refused, said = ask("omp", model, "medium")
     assert refused and not started
-    assert "unknown" in said and "owner" in said and "centaur route" in said
+    assert "unknown" in said and "owner" in said and "cent-orc route" in said
     assert "exhausted" not in said and "run out" not in said
     # OpenCode, named outright, is another purse.
     assert not ask("omp", "opencode-zen/gpt-6.3-astra", "medium", confirm_spend=True)[0]
@@ -746,7 +746,7 @@ def test_an_effort_omp_lacks_is_not_moved_there(launcher, failing_turn, monkeypa
     ask, started, states = launcher
     states["codex"] = SPENT
     refused, said = ask("codex", "gpt-6.3-astra", "ultra", confirm_effort=True, confirm_spend=True)
-    assert refused and "100% used" in said and "centaur route" in said and not started
+    assert refused and "100% used" in said and "cent-orc route" in said and not started
     result, job = failing_turn("codex", "gpt-6.3-astra", codex_failure(CODEX_OUT), effort="ultra")
     assert result["status"] == "failed" and result["quota_stop"]["kind"] == "exhausted"
     assert (job["provider"], job["effort"]) == ("codex", "ultra")

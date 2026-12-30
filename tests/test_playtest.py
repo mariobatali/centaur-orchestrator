@@ -1,4 +1,4 @@
-"""`centaur playtest`: a list may only say what git, the files and the tests can show."""
+"""`cent-orc playtest`: a list may only say what git, the files and the tests can show."""
 
 from __future__ import annotations
 

@@ -84,8 +84,8 @@ def compose_rules(
         edit_hint = "edit core/FLOW.md"
 
     begin = (
-        f"<!-- {MARKER}:BEGIN generated from open_centaur (profile: {prof}); "
-        f"{edit_hint}, then run uv run centaur sync-rules -->"
+        f"<!-- {MARKER}:BEGIN generated from centaur-orchestrator (profile: {prof}); "
+        f"{edit_hint}, then run uv run cent-orc sync-rules -->"
     )
     return prof, f"{begin}\n{body}\n<!-- {MARKER}:END -->"
 

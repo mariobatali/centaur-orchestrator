@@ -31,7 +31,7 @@ server = MCPServer(
         "Hand work to claude, codex, agy, or omp (the omp pass, for overflow); each delegate runs in the background in Tern and returns "
         "a structured result with git diff --stat. Call orchestrator_capabilities once BEFORE printing "
         "a dispatch plan or spawning: it says who is available, what quota is left, and the lane_rules "
-        "to follow. Pick models and efforts as core/routes.toml has them (`centaur route <task>`), from "
+        "to follow. Pick models and efforts as core/routes.toml has them (`cent-orc route <task>`), from "
         f"this panel only: {panel.describe()}. Prompts must stand alone: the delegate sees nothing else. "
         "Keep labels <=30 chars."
     ),
@@ -585,7 +585,7 @@ LANE_RULES = [
     "says so. Don't send the same brief to agy a third time.",
     "Changing leads. The owner says something like `continue this in gpt`: call chat_handoff, then stop working "
     "on that chat here. They ask you to pick up another chat, from any app and even one that ran out of quota: "
-    "find it with `centaur chats`, read `centaur chat <id>` in full, and carry on.",
+    "find it with `cent-orc chats`, read `cent-orc chat <id>` in full, and carry on.",
     "The owner often asks whether to restart. Say it with every change to Tern itself: a plugin's own "
     "files reload by themselves within seconds, while changes to tern_orchestrator or the shared rules "
     "need a new chat. Restarting Tern is needed only after Tern updates.",
@@ -737,7 +737,7 @@ def delegate_spawn(
             raise DelegateError(
                 "how much of the omp pass is used this week is unknown, and helpers must leave the owner "
                 f"their share (they stop at {panel.OVERFLOW['stencil_week_max']:g}%). It is the owner's pass, so "
-                "tell them, and use the next model `centaur route <task>` gives, or try again once "
+                "tell them, and use the next model `cent-orc route <task>` gives, or try again once "
                 "`tern-orch quota` can read it"
             )
 
@@ -759,7 +759,7 @@ def delegate_spawn(
             )
             raise DelegateError(
                 f"{provider} can't take this now: {problem}. "
-                "Use the next model `centaur route <task>` gives"
+                "Use the next model `cent-orc route <task>` gives"
             )
     _check_effort(provider, model, effort, confirm_effort)  # again: a reroute changed what runs
     target_sub = panel.subscription_for(provider, model or providers.get(provider).default_model)
@@ -768,7 +768,7 @@ def delegate_spawn(
         why = f"{rerouted_from} {gone}, and this would move to" if rerouted_from else "this would run on"
         raise DelegateError(
             f"{why} {target_sub}, which costs the owner money: ask them first, then spawn again with "
-            "confirm_spend=true, or use the next model `centaur route <task>` gives"
+            "confirm_spend=true, or use the next model `cent-orc route <task>` gives"
         )
     extra = {"rerouted_from": rerouted_from} if rerouted_from else {}
     job_id = jobs.spawn(
@@ -971,7 +971,7 @@ def chat_handoff(
     message: Annotated[
         str, Field(description="The owner's next message for the new lead, word for word. Leave out if they gave none")
     ] = "",
-    chat: Annotated[str, Field(description="Another chat's id from `centaur chats`. Leave out for this one")] = "",
+    chat: Annotated[str, Field(description="Another chat's id from `cent-orc chats`. Leave out for this one")] = "",
     effort: Literal["low", "medium", "high"] = "high",
     confirm_moved: ConfirmMoved = False,
 ) -> dict[str, Any]:

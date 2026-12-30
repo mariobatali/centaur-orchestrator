@@ -548,14 +548,15 @@ def test_exited_destination_pane_does_not_block_reroute(pair):
     assert handover._recent_moved_conflict("claude-1", 1) is None
 
 
-def test_cmd_shim_does_not_execute_injected_hint(tmp_path, monkeypatch):
+@pytest.mark.parametrize("command", ["cent-orc", "centaur"])
+def test_cmd_shim_does_not_execute_injected_hint(tmp_path, monkeypatch, command):
     import sys
 
     if os.name != "nt":
         pytest.skip("Windows .cmd shim test")
     marker = tmp_path / "pwned.txt"
     payload = f'see "x&echo INJECTED>{marker}&rem " please'
-    # Real .cmd shim delegating to a tiny Python script that reads stdin JSON (just like centaur.cmd).
+    # Real .cmd shim delegating to a tiny Python script that reads stdin JSON (just like cent-orc.cmd).
     script = tmp_path / "fake_centaur.py"
     script.write_text(
         "import json, sys\n"
@@ -569,9 +570,9 @@ def test_cmd_shim_does_not_execute_injected_hint(tmp_path, monkeypatch):
         "print(json.dumps(chats))\n",
         encoding="utf-8",
     )
-    shim = tmp_path / "centaur.cmd"
+    shim = tmp_path / f"{command}.cmd"
     shim.write_text(f'@echo off\r\n"{sys.executable}" "{script}" %*\r\n', encoding="utf-8")
-    monkeypatch.setattr(handover.shutil, "which", lambda name: str(shim) if name == "centaur" else None)
+    monkeypatch.setattr(handover.shutil, "which", lambda name: str(shim) if name == command else None)
     monkeypatch.setattr(tern, "pane_info", lambda p: {"command": "claude", "cwd": "."})
     monkeypatch.setattr(tern, "omp_chats", lambda: {})
     matched = handover.find_chat_for_pane(1, hints=[payload])

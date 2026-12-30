@@ -1,5 +1,5 @@
-# Single mutable registry for Centaur Orchestration model bindings and deterministic routing.
-# Edit model IDs or effort tiers here, then run `uv run centaur sync-rules`.
+# Single mutable registry for Centaur Orchestrator model bindings and deterministic routing.
+# Edit model IDs or effort tiers here, then run `uv run cent-orc sync-rules`.
 schema = 1
 
 retired = [
@@ -20,7 +20,7 @@ week_max = 97
 # `off`: nothing is ever sent there: no route, helper, follow-up, mid-job move, moved chat or handoff
 # note, whatever its quota says and whoever confirms it. Prepaid OpenCode is off unless this is `[]`,
 # so also when this line is missing or the file can't be read. Tern's Sessions page follows `[]` after
-# `centaur sync-rules`, and again after any later edit here.
+# `cent-orc sync-rules`, and again after any later edit here.
 # When a subscription runs out, helpers may overflow to the omp pass (stencil). `stencil_week_max`:
 # they leave the pass alone once this much of its week is used, so the rest stays the owner's.
 # `confirm_spend`: with OpenCode on, starting a helper there costs money, so ask first.
@@ -48,7 +48,7 @@ glimmer_effort = "medium"
 order = ["subscriptions", "glimmer"]
 glimmer_effort = "high"
 
-# `confirm_efforts` need the owner's approval first: `centaur route` answers CONFIRM, and Tern's
+# `confirm_efforts` need the owner's approval first: `cent-orc route` answers CONFIRM, and Tern's
 # `delegate_spawn` refuses them without `confirm_effort=true`.
 [slots.neon]
 role = "Planner / Final Verdict"

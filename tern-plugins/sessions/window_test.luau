@@ -651,7 +651,7 @@ check("parked_cleanable drops to 0 after cleanup",
 local ROUTES_FILE = REPO_ROOT .. "/core/routes.toml"
 local STAMP_FILE = REPO_ROOT .. "/tern-orchestrator/.state/opencode-on.json"
 local ON = "[overflow]\noff = []\n"
--- What core/routes.toml says, and the text `centaur sync-rules` last parsed and found to switch OpenCode on, if any.
+-- What core/routes.toml says, and the text `cent-orc sync-rules` last parsed and found to switch OpenCode on, if any.
 local function routes_file(text, seen)
 	h.files[ROUTES_FILE] = text
 	h.files[STAMP_FILE] = if seen then { routes = seen } else nil
@@ -1239,6 +1239,7 @@ do
 	-- A failed reply after the tab may have opened is no proof either, unless Tern refused to open it.
 	for err, asked_n in {
 		["tern new did not answer within 30s"] = 0,
+		["cent-orc chats failed: timed out"] = 0,
 		["centaur chats failed: timed out"] = 0,
 		["tern new failed: no window"] = 0,
 		["tern new could not be started: no tern"] = 1,
@@ -1684,6 +1685,7 @@ do
 				"tern new did not answer within 30s",
 				"tern new tab gave an unexpected answer (x): y",
 				"tern new failed: the window did not answer",
+				"cent-orc chats failed: timed out",
 				"centaur chats failed: timed out",
 				"could not reroute claude-1: [Errno 13]",
 				"chat claude-1 was just routed from pane 7 to pane 9; pass --chat claude-1 to force",
@@ -1702,7 +1704,9 @@ do
 			for _, err in {
 				NO_TAB_ERROR,
 				"ambiguous: 2 Claude chats match pane 1 (a; b) — pass --chat <id> to route the right one",
-				"no chat 'claude-1'; `centaur chats` lists them",
+				"no chat 'claude-1'; `cent-orc chats` lists them",
+				"cent-orc chat failed: timed out",
+				"cent-orc clean failed: timed out",
 				"centaur chat failed: timed out",
 				"centaur clean failed: timed out",
 				"the tern command is not on PATH",

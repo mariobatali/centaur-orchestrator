@@ -55,12 +55,12 @@ def test_the_lookup_never_holds_the_lock(fake, repo, monkeypatch):
 
 @pytest.fixture
 def centaur(tmp_path, monkeypatch, no_recall):
-    """lines() against a stand-in `centaur` that runs this Python code."""
+    """lines() against a stand-in `cent-orc` that runs this Python code."""
 
     def lines(code, prompt="the brief ✓", timeout=20):
         script = tmp_path / "centaur.py"
         script.write_text("import sys, time\nask = sys.stdin.buffer.read().decode('utf-8')\n" + code, encoding="utf-8")
-        monkeypatch.setattr(recall.shutil, "which", lambda name: sys.executable if name == "centaur" else None)
+        monkeypatch.setattr(recall.shutil, "which", lambda name: sys.executable if name == "cent-orc" else None)
         start = recall.subprocess.Popen
 
         def popen(argv, **more):
@@ -79,6 +79,16 @@ def centaur(tmp_path, monkeypatch, no_recall):
 def test_centaur_gets_the_whole_brief_and_its_answer_comes_back(centaur):
     said = centaur("sys.stdout.buffer.write(('  ' + ' '.join(sys.argv[1:]) + '\\r\\n' + ask).encode('utf-8'))", "two\nlines ✓")
     assert said == "brief --delegate --skip Tern -\ntwo\nlines ✓"
+
+
+def test_the_older_name_does_when_it_is_the_only_one(tmp_path, monkeypatch, no_recall):
+    asked = []
+    monkeypatch.setattr(recall.shutil, "which", lambda name: "old" if name == "centaur" else None)
+    monkeypatch.setattr(recall, "_ask", lambda exe, *_: asked.append(exe) or "- a note")
+    assert (no_recall("the brief", tmp_path), asked) == ("- a note", ["old"])
+    monkeypatch.setattr(recall.shutil, "which", lambda name: name)
+    no_recall("the brief", tmp_path)
+    assert asked[1:] == ["cent-orc"]
 
 
 def test_control_characters_never_reach_a_command_line(centaur):

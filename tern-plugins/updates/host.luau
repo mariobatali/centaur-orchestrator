@@ -1,5 +1,5 @@
 --!strict
--- Updates: shows what `centaur updates` finds, and runs it every few hours. Claude Code, Codex and
+-- Updates: shows what `cent-orc updates` finds, and runs it every few hours. Claude Code, Codex and
 -- Antigravity are updated here, only while idle where that matters (updates.py decides). Tern on a
 -- phone can't be reached, so its button opens the download on the device that tapped it.
 
@@ -39,6 +39,7 @@ local function shell(line: string): { string }
 	return { tern.getenv("SHELL") or "/bin/sh", "-lc", line }
 end
 
+-- `centaur` is the older name of `cent-orc`, and the one every install has.
 local function centaur(args: string, timeout_s: number, done: (string?, string?) -> ())
 	local ok, why = pcall(tern.process.run, shell("centaur updates " .. args),
 		{ cwd = tern.plugin.data, timeout_ms = timeout_s * 1000 }, function(r)

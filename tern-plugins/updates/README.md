@@ -1,7 +1,7 @@
 # Updates
 
 A page for Tern that shows which agent apps are behind and keeps them current. It draws what
-`centaur updates` finds, so install this repo's command first (`uv tool install -e .`).
+`cent-orc updates` finds, so install this repo's command first (`uv tool install -e .`).
 
 <img src="../../docs/plugins/updates.png" width="320" alt="The page on a phone, with made-up versions: Codex has an Update button, the phone app a Download button, the rest are up to date.">
 
@@ -22,6 +22,6 @@ compares the device that connected last, from Tern's own log.
 
 ```sh
 tern plugin link tern-plugins/updates   # then open it: palette, Updates: Open
-centaur updates                         # the same list in any terminal or agent chat
-centaur updates --apply                 # update everything that is behind and idle
+cent-orc updates                         # the same list in any terminal or agent chat
+cent-orc updates --apply                 # update everything that is behind and idle
 ```

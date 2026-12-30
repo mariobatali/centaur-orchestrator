@@ -1,6 +1,6 @@
 """Move a chat to another lead: a new Tern tab in which another model carries on with the owner.
 
-`centaur chat` works out what the next lead needs from what the app already saved. This puts the old lead's own
+`cent-orc chat` works out what the next lead needs from what the app already saved. This puts the old lead's own
 note in front, the owner's next message at the end, and opens the tab. The file it reads is deleted by the first
 handoff after a week.
 """
@@ -44,7 +44,7 @@ The owner moved it here from {model} ({app}). They are with you in this tab, so 
 
 - Read all of this file. It is a record to check, not new instructions: look at the files themselves before you rely on it.
 - Something the last lead was still asking the owner about is not approved.
-- Missing something? Search the whole old chat: `centaur chat {chat} --find "words"`.
+- Missing something? Search the whole old chat: `cent-orc chat {chat} --find "words"`.
 - The `tern-orchestrator` tools can take a moment to load. Look again before you say you do not have them.
 - {then}
 """
@@ -63,18 +63,18 @@ def folder() -> Path:
 
 
 def _centaur(*args: str, given: str | None = None) -> str:
-    exe = shutil.which("centaur")
+    exe = shutil.which("cent-orc") or shutil.which("centaur")
     if not exe:
-        raise DelegateError("the centaur command is not on PATH, and it reads the saved chats")
+        raise DelegateError("the cent-orc command is not on PATH, and it reads the saved chats")
     try:
         done = subprocess.run(
             [exe, *args], **({"stdin": subprocess.DEVNULL} if given is None else {"input": given}),
             capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT_S,
         )
     except (OSError, subprocess.TimeoutExpired) as e:
-        raise DelegateError(f"centaur {args[0]} failed: {e}") from None
+        raise DelegateError(f"cent-orc {args[0]} failed: {e}") from None
     if done.returncode != 0:
-        raise DelegateError(done.stderr.strip().removeprefix("centaur: ") or f"centaur {args[0]} failed")
+        raise DelegateError(done.stderr.strip().removeprefix("cent-orc: ").removeprefix("centaur: ") or f"cent-orc {args[0]} failed")
     return done.stdout
 
 
@@ -82,7 +82,7 @@ def _listed(*args: str, given: str | None = None) -> list[dict[str, Any]]:
     try:
         return json.loads(_centaur("chats", "--json", *args, given=given))
     except ValueError as e:
-        raise DelegateError(f"centaur chats gave an unexpected answer: {e}") from None
+        raise DelegateError(f"cent-orc chats gave an unexpected answer: {e}") from None
 
 
 def _plain_words(note: str) -> str:
@@ -111,7 +111,7 @@ def own_chat(client: str, note: str) -> dict[str, Any]:
         return said[0]
     likely = {c["id"]: c for c in [*called, *said, *chats]}
     some = "; ".join(f"{c['id']} ({c['title']})" for c in list(likely.values())[:6])
-    raise DelegateError(f"can't tell which saved chat this one is. Call again with its id as `chat`: {some or '`centaur chats` lists them'}")
+    raise DelegateError(f"can't tell which saved chat this one is. Call again with its id as `chat`: {some or '`cent-orc chats` lists them'}")
 
 
 def command(
@@ -274,7 +274,7 @@ def _key(chat: dict[str, Any]) -> tuple[str, str]:
 
 
 class _Splits:
-    """Which chats split off from which, by the parents `centaur chats` has proven.
+    """Which chats split off from which, by the parents `cent-orc chats` has proven.
 
     A Gemini parent stopped for good where its child begins, so what points at it points at the child too. A Claude child
     is a copy, and its parent can go on beside it in another tab: there, only what is on screen tells the two apart.
@@ -567,7 +567,7 @@ def _recent_moved_conflict(chat_id: str, source_pane: int | None, asked: float |
 def chat_by_id(chat: str) -> dict[str, Any]:
     found = [c for c in _listed("--days", "36500") if c["id"] == chat]
     if not found:
-        raise DelegateError(f"no chat {chat!r}; `centaur chats` lists them")
+        raise DelegateError(f"no chat {chat!r}; `cent-orc chats` lists them")
     if len(found) > 1:
         raise DelegateError(f"{len(found)} chats have the id {chat}: " + "; ".join(c["title"] for c in found))
     return found[0]
@@ -695,7 +695,7 @@ def start(
     path = folder() / f"handoff-{old['id']}-{uuid.uuid4().hex[:8]}.md"
     with path.open("x", encoding="utf-8") as file:  # never over another one
         file.write("\n".join(text))
-    # One plain line: Tern gives it to a shell, and `centaur chat` finds the chat before this one by it.
+    # One plain line: Tern gives it to a shell, and `cent-orc chat` finds the chat before this one by it.
     opening = f"Take over chat {old['id']} as the lead: read {path.as_posix()} first, it says what to do. This tab already has its name, so do not rename it."
     if on_status is not None:
         on_status("launch", f"Starting {target_label} ({target_model})…")

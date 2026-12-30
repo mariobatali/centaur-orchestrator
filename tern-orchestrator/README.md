@@ -31,10 +31,10 @@ the owner's next message. The old chat stays open as a card under the new
 tab, which counts it as `↩1`. The new lead starts in its app's auto mode, so it doesn't
 ask about every step. It asks for quota first, so a chat isn't moved to a model that can't run.
 
-`centaur chat` makes the record from what the app itself saved. That is also the way in when the old lead can't
+`cent-orc chat` makes the record from what the app itself saved. That is also the way in when the old lead can't
 help, because it ran out of quota or the chat lives in T3 Code or OMP: ask any lead to pick that chat up.
 
-The files are in `<workspace>/.tern_handoffs` (beside `open_centaur`; `TERN_ORCH_HANDOFFS` moves them), and a handoff deletes those older than a week.
+The files are in `<workspace>/.tern_handoffs` (beside `centaur-orchestrator`; `TERN_ORCH_HANDOFFS` moves them), and a handoff deletes those older than a week.
 They hold chat text without the keys, so keep them out of git. A chat is recognised by the note its lead just wrote, or
 by the app's own id while it is active. If neither settles it, the tool asks for the id instead of guessing.
 
@@ -54,11 +54,11 @@ neither. Replies show how many lines were passed on as `team_notes`.
 
 A delegate that shares also gets what earlier work learned about its task: up to three notes from the
 private wiki that are clearly about it, and what agents in T3 Code and OMP noted on the same repo in the
-last 12 hours. `centaur brief --delegate` finds them (`recall.py`), and replies count them as
-`earlier_notes`. Most briefs match nothing. Without `centaur`, or if it takes over 8 seconds, the
+last 12 hours. `cent-orc brief --delegate` finds them (`recall.py`), and replies count them as
+`earlier_notes`. Most briefs match nothing. Without `cent-orc`, or if it takes over 8 seconds, the
 delegate starts without them.
 
-The other way round, `tern-orch agents --json` tells `centaur status` and `centaur brief` which
+The other way round, `tern-orch agents --json` tells `cent-orc status` and `cent-orc brief` which
 delegates are at work, where, and what they noted, so leads in T3 and OMP see them.
 
 ## The live board
@@ -84,7 +84,7 @@ tool, op=read]`: counts only, once per arrival, and ordinary facts wait until th
 | `omp` | no board: its delegates run without MCP and extensions, and keep the notes. One that is moved here when its quota runs out keeps its claims, and the board tells the others |
 
 A judge or isolated explorer (`notes="blind"`) is started without the tool, the hook or any word that a board exists.
-`tern-orch agents`, which feeds `centaur status` for you and your leads in any app, hides all notes from the commands a
+`tern-orch agents`, which feeds `cent-orc status` for you and your leads in any app, hides all notes from the commands a
 delegate runs. That keeps an honest agent independent; it is
 no wall against one that goes looking through `.state/` with a shell.
 
@@ -102,12 +102,12 @@ lead is seen when the lead next reads the board. Claims ask others to stay away;
   `confirm_efforts` in `core/routes.toml` unless `confirm_effort: true` says the owner approved it.
   The same model through the omp pass or OpenCode has the same rule. Prepaid OpenCode is off unless
   `[overflow] off` in `core/routes.toml` is `[]`: nothing is sent there, whatever is confirmed. The Sessions
-  page follows that after `centaur sync-rules`. Switched on, it needs `confirm_spend: true`. `centaur route` answers `CONFIRM` in the same cases and names the flags.
+  page follows that after `cent-orc sync-rules`. Switched on, it needs `confirm_spend: true`. `cent-orc route` answers `CONFIRM` in the same cases and names the flags.
 - A running job moves to another subscription only when its provider says the window or budget is used
   up. The result's `transfers` then says from where to where, on what evidence and whether it costs
   money. A limit that passes within 15 minutes, or text that merely mentions limits, stays put and is
   noted as `quota_stop`. So does a job whose effort the other CLI lacks: the effort is never changed.
-- `delegate_spawn` refuses the omp pass when its weekly usage can't be read, as `centaur route` does.
+- `delegate_spawn` refuses the omp pass when its weekly usage can't be read, as `cent-orc route` does.
 - A chat that was moved to another tab can't start or direct delegates while that tab is open, unless
   `confirm_moved: true` says the owner came back to it. A timer the old chat set for itself outlives the move.
   A new Claude or Codex chat in that old tab leads its own work. For an app that doesn't say which chat is calling, confirm.
@@ -116,7 +116,7 @@ lead is seen when the lead next reads the board. Claims ask others to stay away;
   it. Set `TERN_ORCH_WALL_TIMEOUT_S` (seconds) where Tern starts to change that.
 - `tern-orch quota --json` gives each provider a `reason`: `ok`, `exhausted`, `no_login` or
   `probe_failed`; the omp pass can also be `reserved` (helpers stop at `stencil_week_max`, the rest is
-  the owner's) or `unknown`. It always exits 0. `centaur route` doesn't cache the last two, which may only be
+  the owner's) or `unknown`. It always exits 0. `cent-orc route` doesn't cache the last two, which may only be
   true of the sandboxed shell that asked.
 
 ## Compact mode for phones
@@ -147,7 +147,7 @@ later**. The palette command **Toggle delegates as cards or tabs** brings the ta
 colored after their chat's. Link the plugin once:
 
 ```bash
-tern plugin link <path/to/open_centaur>/tern-orchestrator/plugin
+tern plugin link <path/to/centaur-orchestrator>/tern-orchestrator/plugin
 ```
 
 Each delegate also speaks Tern's Surface Protocol (`chat: true`) and Program Status Protocol
@@ -159,7 +159,7 @@ while you're viewing it; failed ones stay open). Use the palette command
 
 ## Register it in Tern
 
-Once, from the `open_centaur` root, to build the environment and bootstrap Tern's `settings.json`:
+Once, from the `centaur-orchestrator` root, to build the environment and bootstrap Tern's `settings.json`:
 
 ```bash
 uv sync --directory tern-orchestrator
@@ -178,7 +178,7 @@ Or configure it manually in Tern: **Ctrl+,** › **Agents** › **MCP servers** 
 |---|---|
 | Name (replace `server-1`) | `tern-orchestrator` |
 | Command | `uv` (or full path to `uv`) |
-| Arguments | `run --no-sync --directory <path/to/open_centaur>/tern-orchestrator python -m tern_orchestrator` |
+| Arguments | `run --no-sync --directory <path/to/centaur-orchestrator>/tern-orchestrator python -m tern_orchestrator` |
 | Transport | Stdio |
 | Agents | All agents |
 | Switch | on |
@@ -194,7 +194,7 @@ that is already there:
       "name": "tern-orchestrator",
       "transport": "stdio",
       "command": "uv",
-      "args": ["run", "--no-sync", "--directory", "<path/to/open_centaur>/tern-orchestrator", "python", "-m", "tern_orchestrator"]
+      "args": ["run", "--no-sync", "--directory", "<path/to/centaur-orchestrator>/tern-orchestrator", "python", "-m", "tern_orchestrator"]
     }
   ]
 }
@@ -224,7 +224,7 @@ Common CLI issues that affect Tern chats (delegates are not affected):
 - **Defaults.** Codex `astra`, agy `helium` and Claude `opus`, each at `medium`. The model IDs come from
   `../core/routes.toml` (override with `CENTAUR_ROUTES`); without it each CLI picks its own
   default. Vary effort (`low`/`medium`/`high`) by task. Codex effort is always sent, because `config.toml` may say `xhigh`.
-- **Worktrees** go on branch `tern/<id>` in `<workspace>/.tern_worktrees` (beside `open_centaur`, or `TERN_ORCH_WORKTREES`), from `HEAD`, so commit
+- **Worktrees** go on branch `tern/<id>` in `<workspace>/.tern_worktrees` (beside `centaur-orchestrator`, or `TERN_ORCH_WORKTREES`), from `HEAD`, so commit
   first if the delegate needs your latest work. They are never deleted for you. When done:
   `git worktree remove <path>`, then `git branch -d tern/<id>`.
 - **Changes** are measured from the moment of the spawn, so your own uncommitted edits don't count.

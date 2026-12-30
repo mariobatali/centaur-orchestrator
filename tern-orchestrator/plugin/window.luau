@@ -65,7 +65,7 @@ local function state_dirs(): { string }
 	local root = string.gsub(tern.plugin.dir, "[/\\]plugin[/\\]?$", "")
 	local primary = root .. "/.state"
 	local dirs = { primary }
-	-- When bundled inside open_centaur/tern-orchestrator, also watch a sibling standalone
+	-- When bundled inside centaur-orchestrator/tern-orchestrator, also watch a sibling standalone
 	-- tern_orchestrator/.state so chats opened before migrating still park and tally cleanly.
 	local parent = string.gsub(root, "[/\\][^/\\]+[/\\]?$", "")
 	local grand = string.gsub(parent, "[/\\][^/\\]+[/\\]?$", "")

@@ -1,12 +1,13 @@
 [project]
-name = "open-centaur"
-version = "2.1.0"
-description = "Centaur Orchestration: shared rules, skills, live board, and Tern MCP orchestrator for Claude, Codex, and Gemini subscriptions"
+name = "centaur-orchestrator"
+version = "2.2.0"
+description = "Centaur Orchestrator (cent-orc): shared rules, skills, live board, and Tern MCP orchestrator for Claude, Codex, and Gemini subscriptions"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = []
 
 [project.scripts]
+cent-orc = "open_centaur.cli:main"
 centaur = "open_centaur.cli:main"
 
 [build-system]

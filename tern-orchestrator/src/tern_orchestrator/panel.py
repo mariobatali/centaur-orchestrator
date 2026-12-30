@@ -1,4 +1,4 @@
-"""The model panel, read from open_centaur/core/routes.toml so model IDs live in one place.
+"""The model panel, read from core/routes.toml so model IDs live in one place.
 
 If that file is missing or broken, delegates still start: Claude falls back to the CLI's own
 `opus` alias, and Codex, agy, and omp to whatever model their CLI defaults to.
@@ -53,7 +53,7 @@ def _main_repo(root: Path) -> Path | None:
 def workspace_root(project_root: Path) -> Path:
     """Folder beside the repo for `.tern_worktrees` and `.tern_handoffs`.
 
-    When nested inside `open_centaur/tern-orchestrator/`, step above the outer repo
+    When nested inside `centaur-orchestrator/tern-orchestrator/`, step above the outer repo
     so neither folder lands inside git; standalone checkouts use `project_root.parent`.
     A linked worktree counts as its main checkout, or its delegates would nest
     `.tern_worktrees` inside `.tern_worktrees`.
@@ -75,9 +75,9 @@ def routes_path() -> Path | None:
     for idx in (2, 3):
         if len(here.parents) > idx:
             extra.extend(main_checkout(here.parents[idx]))
-    # Nested in open_centaur (`<repo>/core/routes.toml`), or beside a sibling `open_centaur/` checkout.
+    # Nested in this repo (`<repo>/core/routes.toml`), or beside a sibling checkout of it, under either name.
     for folder in (*here.parents, *extra):
-        for rel in (("core", "routes.toml"), ("open_centaur", "core", "routes.toml")):
+        for rel in (("core", "routes.toml"), ("centaur-orchestrator", "core", "routes.toml"), ("open_centaur", "core", "routes.toml")):
             candidate = folder.joinpath(*rel)
             if candidate.is_file():
                 return candidate
@@ -209,7 +209,7 @@ def load_slot_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]:
 
 
 def load_wrapper_efforts(path: Path | None = None) -> dict[str, tuple[str, ...]]:
-    """{CLI: the efforts it takes for any model it wraps}, which `centaur route` goes by too."""
+    """{CLI: the efforts it takes for any model it wraps}, which `cent-orc route` goes by too."""
     try:
         found = {str(k): tuple(map(str, v["efforts"])) for k, v in _load_doc(path)["wrappers"].items()}
     except (KeyError, TypeError, AttributeError):

@@ -1,4 +1,4 @@
-"""What `centaur brief` says: the board, what other agents just noted, and the wiki's notes on the topic.
+"""What `cent-orc brief` says: the board, what other agents just noted, and the wiki's notes on the topic.
 
 A lead gets all three. `--delegate` gives only the lines to put at the end of a delegate's brief: every recent
 note on this repo, as the last delegate's dead end may be the next one's, but the wiki only where it is clearly
@@ -50,11 +50,13 @@ def relevant_notes(
     return kept
 
 
-def repo_in(text: str, known: dict[str, tuple[Path, str]]) -> str | None:
+def repo_in(text: str, known: dict[str, tuple[Path, str]], aliases: dict[str, str] | None = None) -> str | None:
     """The repo a brief is about when it runs from outside any repo: the one it names most, if one leads."""
-    counts = sorted(
-        ((len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", text)), name) for name in known), reverse=True
-    )
+    def named(name: str) -> int:
+        return len(re.findall(rf"(?<![\w.-]){re.escape(name)}(?![\w-]|\.\w)", text))
+
+    others = [(other, name) for other, name in (aliases or {}).items() if name in known]
+    counts = sorted(((named(name) + sum(named(o) for o, n in others if n == name), name) for name in known), reverse=True)
     if not counts or not counts[0][0] or (len(counts) > 1 and counts[0][0] == counts[1][0]):
         return None
     return counts[0][1]

@@ -2,6 +2,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import stat
 import subprocess
 import sys
@@ -23,12 +24,12 @@ class PortabilityTests(unittest.TestCase):
         manifest = json.loads((REPO_ROOT / "core" / "skills.json").read_text(encoding="utf-8"))
         figures = {
             "overview.svg": ("You", "Lead", "Builders", "Judge", "Tern", "T3 Code", "OMP", "local model", "tern-orchestrator MCP", "t3-code MCP", "Live board", "every answer ends in notes", "Notes + wiki"),
-            "control_plane_sync.svg": ("uv run centaur <cmd>", "sync-rules", "centaur status", "centaur brief", f"({len(manifest['skills'])} skills)"),
+            "control_plane_sync.svg": ("uv run cent-orc <cmd>", "sync-rules", "cent-orc status", "cent-orc brief", f"({len(manifest['skills'])} skills)"),
             "architecture.svg": ("gemini-4-neon (high)", "gpt-6.3-astra", "opus 5.6", "helium (high)",
-                                 "centaur status", "centaur brief", "centaur wiki add", "centaur chats"),
+                                 "cent-orc status", "cent-orc brief", "cent-orc wiki add", "cent-orc chats"),
             "system_architecture.svg": ("core/FLOW.md", "core/routes.toml", *(skill["name"] for skill in manifest["skills"]),
-                                        "tern-orch quota", "probe_failed", "centaur route <task>", "--author <family>", "chat_handoff",
-                                        "confirm_effort=true", "wait_command", "NOTES:", "centaur sys1", "eyecheck", "final call"),
+                                        "tern-orch quota", "probe_failed", "cent-orc route <task>", "--author <family>", "chat_handoff",
+                                        "confirm_effort=true", "wait_command", "NOTES:", "cent-orc sys1", "eyecheck", "final call"),
         }
         leak_tokens = ("C:\\Users", "C:/Users", "F:\\", "F:/", "Z:\\", "Z:/", "/Users/", "/home/")
         for filename, expected_substrings in figures.items():
@@ -59,7 +60,7 @@ class PortabilityTests(unittest.TestCase):
 
         judge = (REPO_ROOT / "skills" / "ams-judge" / "SKILL.md").read_text(encoding="utf-8")
         revise = judge.split("**`REVISE`**:", 1)[1].split("**`BACKTRACK`**:", 1)[0]
-        self.assertIn("centaur route build", revise)
+        self.assertIn("cent-orc route build", revise)
         self.assertIn("--author <family>", judge)
         # Models live in core/routes.toml only.
         for slot in routes.load_routes(REPO_ROOT)["slots"].values():
@@ -83,6 +84,21 @@ class PortabilityTests(unittest.TestCase):
         lock = tomllib.loads((REPO_ROOT / "uv.lock").read_text(encoding="utf-8"))
         self.assertEqual(project["project"]["requires-python"], ">=3.12")
         self.assertEqual(lock["requires-python"], ">=3.12")
+
+    def test_the_command_has_both_names_and_one_version(self):
+        project = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]
+        self.assertEqual(project["scripts"], {"cent-orc": "open_centaur.cli:main", "centaur": "open_centaur.cli:main"})
+        self.assertEqual(project["version"], cli.__version__)
+        banner = (REPO_ROOT / "docs" / "banner" / "social_preview.html").read_text(encoding="utf-8")
+        self.assertIn("v" + project["version"].rpartition(".")[0], banner)
+
+    def test_the_old_names_are_gone_from_what_people_read(self):
+        old = re.compile(r"Centaur Orchestration|Centaur Style|mariobatali/open_centaur|(?<![\w./-])centaur (?:route|status|brief|wiki|chats?|updates|sync-\w+|check|bootstrap|playtest|sys1)\b")
+        docs = [p for pattern in ("*.md", "core/*", "docs/*.md", "docs/*.svg", "docs/banner/*", "skills/*/SKILL.md", "profiles/*/*.md", "tern-orchestrator/*.md", "tern-plugins/**/README.md") for p in REPO_ROOT.glob(pattern)]
+        self.assertGreater(len(docs), 20)
+        for path in docs:
+            if path.name != "CHANGELOG.md":
+                self.assertIsNone(old.search(path.read_text(encoding="utf-8")), f"{path.relative_to(REPO_ROOT)} still uses an old name")
 
     def test_core_flow_and_overlays_have_no_windows_user_path_leaks(self):
         flow = (REPO_ROOT / "core" / "FLOW.md").read_text(encoding="utf-8")
@@ -372,7 +388,7 @@ class RoutingTests(unittest.TestCase):
         data = routes.load_routes(REPO_ROOT)
         self.assertFalse(
             route_text.sync_flow_routes(REPO_ROOT, check=True),
-            "core/FLOW.md routes table drifted from core/routes.toml; run `uv run centaur sync-rules`",
+            "core/FLOW.md routes table drifted from core/routes.toml; run `uv run cent-orc sync-rules`",
         )
         size = (REPO_ROOT / "core" / "FLOW.md").stat().st_size
         self.assertLessEqual(size, 10 * 1024, f"core/FLOW.md is {size} bytes; must stay <= 10 KB")

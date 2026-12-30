@@ -137,8 +137,8 @@ def _upsert_mcp(mcp_list: list[Any], entry: dict[str, Any]) -> list[Any]:
 
 def _plugin_targets() -> list[tuple[str, str, Path]]:
     nested_limits = _REPO_ROOT.parent / "tern-plugins" / "limits"
-    sibling_limits = _REPO_ROOT.parent / "open_centaur" / "tern-plugins" / "limits"
-    limits_dir = nested_limits if nested_limits.is_dir() else sibling_limits
+    siblings = [_REPO_ROOT.parent / name / "tern-plugins" / "limits" for name in ("open_centaur", "centaur-orchestrator")]
+    limits_dir = next((d for d in (nested_limits, *siblings) if d.is_dir()), siblings[-1])
     return [
         ("orchestrator", "Delegate Tabs", _REPO_ROOT / "plugin"),
         ("quota", "Usage Limits", limits_dir),
@@ -581,7 +581,7 @@ def cmd_prune(args: argparse.Namespace) -> int:
 def cmd_quota(args: argparse.Namespace) -> int:
     from . import server  # loads the MCP library, about a second: only for commands that need it
 
-    # Always exit 0: `centaur route` takes a failing probe for "quota unknown" and would then pick a
+    # Always exit 0: `cent-orc route` takes a failing probe for "quota unknown" and would then pick a
     # provider that has run out.
     report = server.quota_report()
     if args.json:
@@ -1001,7 +1001,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_quota.set_defaults(func=cmd_quota)
 
     p_agents = sub.add_parser("agents", help="Delegates at work or finished in the last 12 hours, and their notes")
-    p_agents.add_argument("--json", action="store_true", help="Emit machine-readable JSON (for `centaur status`)")
+    p_agents.add_argument("--json", action="store_true", help="Emit machine-readable JSON (for `cent-orc status`)")
     p_agents.set_defaults(func=cmd_agents)
 
     p_wait = sub.add_parser(

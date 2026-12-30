@@ -699,7 +699,7 @@ def board_link(job: dict[str, Any], run: str | None, number: int) -> providers.B
 
 
 def board() -> dict[str, list[Any]]:
-    """Who works where, and what they noted, for `centaur status` and `centaur brief`. A delegate that must not
+    """Who works where, and what they noted, for `cent-orc status` and `cent-orc brief`. A delegate that must not
     be influenced gets no notes this way either, and one that shares has those meant for it in its brief."""
     delegate = NOTES_FLAG in os.environ
     agents, notes, oldest = [], [], time.time() - teamnotes.MAX_AGE_S
@@ -732,7 +732,7 @@ def board() -> dict[str, list[Any]]:
 
 
 def _sessions() -> list[str]:
-    """The apps' own ids of delegates' chats, so `centaur chats` can leave them out."""
+    """The apps' own ids of delegates' chats, so `cent-orc chats` can leave them out."""
     found = set()
     for path in (state_home() / "jobs").glob("*-*/turn-*/*.json"):
         if path.name in ("spec.json", "result.json") and (session := read_record(path).get("session_id")):

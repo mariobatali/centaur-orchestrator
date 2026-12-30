@@ -4,7 +4,7 @@ T3 Code and OMP are read directly. Tern, or any other app, is asked through `age
 profile's machine.json. It prints one JSON object, times in Unix seconds:
     {"agents": [{"app": "Tern", "name": "fix the board", "model": "opus", "folder": "C:/x", "state": "working", "at": 1}],
      "notes": [{"app": "Tern", "author": "codex-1a2b3c", "kind": "fact", "text": "...", "folder": "C:/x", "at": 1}],
-     "sessions": ["0b1c..."]}  # optional: the apps' own ids of delegates' chats, which `centaur chats` leaves out
+     "sessions": ["0b1c..."]}  # optional: the apps' own ids of delegates' chats, which `cent-orc chats` leaves out
 An app that can't be read costs one line in `unread`, never the command.
 """
 

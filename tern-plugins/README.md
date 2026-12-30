@@ -12,7 +12,7 @@ Five pages for [Tern](https://github.com/stencil-hq/tern) that work on the deskt
 | [`limits`](./limits) | **Usage Limits** | How much of each subscription's 5-hour and weekly limit is used, and this PC's CPU, memory and GPU |
 | [`history`](./history) | **Usage History** | Cost and tokens per app and model, from the last 24 hours to everything it ever read |
 | [`downloads`](./downloads) | **Downloads** | Files your agents made, with a Save button that works on a phone. Needs Tailscale |
-| [`updates`](./updates) | **Updates** | Checks `centaur updates`, auto-updates idle CLIs, and offers a one-tap Android Tern download link |
+| [`updates`](./updates) | **Updates** | Checks `cent-orc updates`, auto-updates idle CLIs, and offers a one-tap Android Tern download link |
 
 For multi-agent delegation cards in Tern, also link the companion **Delegate Tabs** plugin in [`../tern-orchestrator/plugin`](../tern-orchestrator/plugin).
 

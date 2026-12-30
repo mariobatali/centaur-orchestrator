@@ -552,7 +552,7 @@ def _run_subscription_writer(
 
     if provider == "agy":
         context = _clip(context, AGY_CONTEXT_CHARS)
-    # The first words also keep the note's own session out of `centaur chats`.
+    # The first words also keep the note's own session out of `cent-orc chats`.
     prompt = f"You are a delegate. {system_prompt}\n\n{instructions}\n\n---\n\n{context}"
     where = cwd if Path(cwd).is_dir() else str(Path.cwd())
     try:

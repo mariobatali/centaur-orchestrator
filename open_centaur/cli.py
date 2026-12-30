@@ -1,4 +1,4 @@
-"""`centaur` command-line entry point (`uv run centaur ...`)."""
+"""`cent-orc` command-line entry point (`uv run cent-orc ...`; `centaur`, its older name, still works)."""
 
 from __future__ import annotations
 
@@ -17,10 +17,10 @@ from open_centaur import __version__, agents, board, bootstrap, brief, chats, ma
 
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
-        prog="centaur",
+        prog="cent-orc",
         description="One rulebook and skill set for Gemini, Codex, and Claude agents (Tern, T3 Code, OMP)",
     )
-    ap.add_argument("--version", action="version", version=f"open_centaur {__version__}")
+    ap.add_argument("--version", action="version", version=f"centaur-orchestrator {__version__}")
     sub = ap.add_subparsers(dest="command", required=True)
 
     profile = argparse.ArgumentParser(add_help=False)
@@ -29,7 +29,7 @@ def build_parser() -> argparse.ArgumentParser:
     check.add_argument("--check", action="store_true", help="Read-only audit (exit 1 on drift)")
 
     sub.add_parser("bootstrap", parents=[profile, check], help="Install or audit the complete setup")
-    sub.add_parser("check", parents=[profile], help="Alias for `centaur bootstrap --check`")
+    sub.add_parser("check", parents=[profile], help="Alias for `cent-orc bootstrap --check`")
     sub.add_parser("sync-rules", parents=[profile, check], help="Compose and install global rules into provider files")
 
     p_skills = sub.add_parser("sync-skills", help="Install, update, or verify global skills")
@@ -60,7 +60,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_chats.add_argument("--days", type=float, default=chats.DAYS, help="How far back to look (default: %(default)s)")
     p_chats.add_argument("--json", action="store_true")
     p_chat = sub.add_parser("chat", help="What a new lead needs to carry on with a chat: files, summary, conversation, work done")
-    p_chat.add_argument("which", help="An id from `centaur chats`, words from its title, or `last` (the latest other chat)")
+    p_chat.add_argument("which", help="An id from `cent-orc chats`, words from its title, or `last` (the latest other chat)")
     p_chat.add_argument("--find", default="", metavar="WORDS", help="Search the whole chat instead")
     p_chat.add_argument("--max", type=int, default=chats.BUDGET, metavar="CHARS", help="Longest handoff, at least 4000 (default: %(default)s)")
     sub.add_parser("clean", help="Copy standard input without keys and terminal codes")
@@ -157,7 +157,7 @@ def _brief(topic: str, wanted: str | None, delegate: bool, skip: list[str]) -> N
     facts, root = _where()
     known = board.listed(facts, root)
     text = sys.stdin.buffer.read().decode("utf-8", errors="replace") if topic == "-" else topic
-    repo = board.locate(wanted, facts, root, Path.cwd()) or board.locate(brief.repo_in(text, known), facts, root, Path.cwd())
+    repo = board.locate(wanted, facts, root, Path.cwd()) or board.locate(brief.repo_in(text, known, board.aliases(facts)), facts, root, Path.cwd())
     if repo is None:
         if delegate:
             return
@@ -198,10 +198,10 @@ def _live_quota() -> dict | None:
         command = (facts or {}).get("quota_command")
         reading = quota.read_quota(command, paths.get_workspace_root())
     except (OSError, ValueError) as exc:
-        print(f"centaur: quota check skipped: {exc}", file=sys.stderr)
+        print(f"cent-orc: quota check skipped: {exc}", file=sys.stderr)
         return None
     if command and reading is None:
-        print("centaur: quota unknown (the probe failed); fall back down the chain on quota errors", file=sys.stderr)
+        print("cent-orc: quota unknown (the probe failed); fall back down the chain on quota errors", file=sys.stderr)
     return reading
 
 
@@ -214,7 +214,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         return _dispatch(list(sys.argv[1:] if argv is None else argv))
     except (OSError, RuntimeError, ValueError) as exc:
-        print(f"centaur: {chats.clean(exc)}", file=sys.stderr)
+        print(f"cent-orc: {chats.clean(exc)}", file=sys.stderr)
         return 1
 
 
@@ -311,7 +311,7 @@ def _dispatch(argv: list[str]) -> int:
             return playtest.check(args.file, repo, run_test=not args.no_test)
         raw = sys.stdin.buffer.read() if args.notes == "-" else Path(args.notes).read_bytes()
         playtest.new(args.file, repo, raw.decode("utf-8-sig"), title=args.title, test=args.test, keep_out=args.keep_out)
-        print(f"started {args.file}: fill in one row per note, then run `centaur playtest check {args.file}`")
+        print(f"started {args.file}: fill in one row per note, then run `cent-orc playtest check {args.file}`")
         return 0
     if args.command in {"bootstrap", "check"}:
         return bootstrap.run_bootstrap(check=args.command == "check" or args.check, profile=args.profile)

@@ -448,7 +448,7 @@ def test_what_a_delegate_posted_outlives_a_turn_that_died(quick, repo):
     there = jobs.open_board(spec(one)["board"])
     there.post(one, 1, "fail", "the cache leaks")
     there.post(one, 1, "question", "why?")
-    assert [n["text"] for n in jobs.board()["notes"]] == ["the cache leaks"]  # `centaur status` while it works
+    assert [n["text"] for n in jobs.board()["notes"]] == ["the cache leaks"]  # `cent-orc status` while it works
     quick(one, status="failed", text=None)
     two = jobs.spawn("codex", "b", str(repo), notes="share")
     assert "the cache leaks" in (jobs.state_home() / "jobs" / two / "turn-1" / "prompt.md").read_text("utf-8")

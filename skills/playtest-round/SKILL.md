@@ -17,7 +17,7 @@ checks it, because "all done" from an agent (you included) is not evidence.
 Save the message word for word to a scratch file outside the repo, then, before any work:
 
 ```text
-centaur playtest new docs/playtests/2026-12-23-round-6.md --title "Playtest notes: round 6" --notes <scratch file> --test "<the repo's check command>" --keep-out "assets/final" "saves"
+cent-orc playtest new docs/playtests/2026-12-23-round-6.md --title "Playtest notes: round 6" --notes <scratch file> --test "<the repo's check command>" --keep-out "assets/final" "saves"
 ```
 
 If the repo already keeps such lists somewhere, put it there. Take `--test` and `--keep-out` from the
@@ -48,7 +48,7 @@ second ask hiding in a long line. Commit the list.
 
 ## 3. Check it
 ```text
-centaur playtest check docs/playtests/2026-12-23-round-6.md
+cent-orc playtest check docs/playtests/2026-12-23-round-6.md
 ```
 
 - `FAIL`: that claim doesn't hold. Fix the work or change the status, never the check. If uncommitted

@@ -24,7 +24,7 @@ Do **not** use for straightforward single-file tasks or clear implementation sli
 
 ## Step 1: Check live providers & choose the explorer panel
 Call `orchestrator_capabilities` once per thread if available (Tern & T3 Code), and resolve model IDs and required options/efforts from the **Models table in `core/FLOW.md`** (never hardcode stale model IDs here):
-- **Standard:** the two isolated explorers of the `debate` row (`centaur route debate`), from two families; its synthesizer merges them. A lead that is one of the two writes its own position first and spawns only the other.
+- **Standard:** the two isolated explorers of the `debate` row (`cent-orc route debate`), from two families; its synthesizer merges them. A lead that is one of the two writes its own position first and spawns only the other.
 - **Bonus 3-family panel** *(when two partner families are live alongside the Anchor)*: a third isolated explorer from the remaining family.
 - Never exceed 3 delegates without asking the owner first.
 

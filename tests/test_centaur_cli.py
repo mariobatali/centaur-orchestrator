@@ -452,7 +452,7 @@ class RoutingTests(unittest.TestCase):
                     res = routing.resolve_route(task, author_family=author, runtime=runtime)
                     self.assertEqual(res["status"], "blocked", (task, runtime, author))
                     self.assertNotIn("model", res)
-                    self.assertIn("--author <family> (anthropic, gemini, openai)", res["reason"])
+                    self.assertIn("--author <families> (anthropic, gemini, openai)", res["reason"])
             for family in ("anthropic", "OpenAI", "gemini"):
                 res = routing.resolve_route(task, author_family=family)
                 self.assertEqual(res["status"], "ok")

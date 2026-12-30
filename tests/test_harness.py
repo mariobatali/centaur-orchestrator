@@ -69,7 +69,7 @@ class HarnessTests(unittest.TestCase):
                 skills.sync_skills(repo_root=self.home, home=self.home, guard_worktree=False)
         self.assertEqual(list(self.home.iterdir()), [directory])
 
-    def test_linked_theme_preserves_audit_summary_and_refuses_install(self):
+    def test_bootstrap_ignores_legacy_theme_even_when_installed(self):
         profile = self.home / "demo"
         theme = profile / "theme"
         theme.mkdir(parents=True)
@@ -92,11 +92,10 @@ class HarnessTests(unittest.TestCase):
         ):
             self.assertEqual(bootstrap.run_bootstrap(check=True, home=self.home, profile="demo"), 1)
             report = output.getvalue()
-            self.assertIn("INVALID   Refusing linked theme destination", report)
+            self.assertNotIn("theme", report.lower())
             self.assertIn("Ollama (optional for sys1): unavailable", report)
-            self.assertIn("Bootstrap check found issues: global rules drift, theme asset test.json", report)
-            with self.assertRaisesRegex(ValueError, "linked theme destination"):
-                bootstrap.run_bootstrap(home=self.home, profile="demo")
+            self.assertIn("Bootstrap check found issues: global rules drift", report)
+            self.assertEqual(bootstrap.run_bootstrap(home=self.home, profile="demo"), 0)
         self.assertEqual(sentinel.read_text(encoding="utf-8"), "keep")
 
     def test_relative_link_resolution_uses_link_parent(self):

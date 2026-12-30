@@ -6,7 +6,7 @@
 
 **The core** is two parts, and all you need:
 - **`cent-orc` CLI** (`open_centaur/`, pure Python 3.12+ stdlib only): syncs one rulebook and skill set into every CLI's home folder, routes tasks by live quota, shows who is working on what, and hands chats off between models.
-- **[`tern-orchestrator/`](./tern-orchestrator)** (`mcp>=2.3.0`): stdio MCP server + **Delegate Tabs** plugin that spawns helpers as parked Tern cards, checks quotas, keeps judges independent, shares notes, wakes leads asynchronously, and moves running chats between leads.
+- **[`tern-orchestrator/`](./tern-orchestrator)** (`mcp>=2.3.0`): stdio MCP server + **Delegate Tabs** plugin that spawns helpers as parked Tern cards, checks quotas, separates judges from builders, shares notes, wakes leads asynchronously, and moves running chats between leads.
 
 **Optional extras**, each off until you set it up. Nothing in the core needs them:
 
@@ -27,14 +27,12 @@
 *The five pages in [`tern-plugins/`](./tern-plugins), drawn by Tern at a phone's size with made-up data. Each page's README has bigger pictures.*
 
 ## How it's coordinated
-One lead agent plans and splits the work, builders execute in isolated git worktrees, and an independent model from another family judges the raw diff and tests at least one counterfactual. Nobody judges their own work, and delegates never see API keys (only your subscriptions). The MCP server enforces that: a judge can't come from a family that wrote the change, has to give a verdict, and after three reviews of one chat's work in a repo you decide on more.
+A lead splits the work across builders in separate git worktrees. A fresh judge reads the diff and checks a counterexample. The MCP server requires your approval for a judge from an author's model family and asks again after three reviews of the same chat's work in a repo.
 
 | Host | Role | How one agent calls another |
 |---|---|---|
 | **Tern** *(primary)* | Desktop + phone workspace running stock `agy`, `codex`, and `claude` CLIs (leads in tabs, helpers as parked cards) | Lead calls `delegate_spawn` / `chat_handoff` on [`tern-orchestrator`](./tern-orchestrator). Checks live 5h/7d quotas, injects relevant notes, isolates worktrees, wakes the lead when done |
 | **OMP** *(secondary)* | Local (`llama.cpp`) or API-key lead on Linux or Windows | Shares the same `tern-orchestrator` MCP server so a local model can lead while `agy`, `codex`, and `claude` build and judge on your subscriptions |
-
-T3 Code support is deprecated: `cent-orc route --runtime t3` still answers, with a notice, and `cent-orc chats` still finds old T3 chats, but the rules no longer cover it.
 
 What keeps every agent in step across apps:
 - **Quota-aware routing:** `cent-orc route` picks the model, effort, and fallback for each task, skipping providers low on quota. Prepaid OpenCode is off by default (`[overflow] off` in `core/routes.toml`); switched on, it comes last, after every included subscription, and is answered with `CONFIRM`.
@@ -97,7 +95,6 @@ Headless-safe: OMP rules and skills are wired when `~/.omp` or `omp` is present.
 | `~/.claude/CLAUDE.md`, `~/.gemini/GEMINI.md`, `~/.codex/AGENTS.md`, `~/.omp/agent/AGENTS.md` | Replaces only the `<!-- CENTAUR:BEGIN … -->` … `<!-- CENTAUR:END -->` block, adding it if missing. OMP is skipped unless installed. |
 | `~/.claude/skills`, `~/.gemini/config/skills`, `~/.agents/skills`, `~/.omp/agent/skills` | Links each skill (symlinks on POSIX, directory junctions on Windows). |
 | `../_toolchains/skills/_repos` (or `$CENTAUR_TOOLCHAINS_ROOT`) | Clones the three upstream skill repos. |
-| `~/.t3/userdata/themes` | Copies a profile's `theme/` files if both exist (deprecated, T3 Code only). |
 
 Run `uv run cent-orc check` first to audit without writing anything.
 
@@ -111,7 +108,7 @@ Profile lookup order: `$CENTAUR_PROFILES_DIR/<profile>` → `profiles.local/<pro
 
 ## Common commands
 ```bash
-uv run cent-orc check                  # read-only audit of rules, skills, theme, and configured wiki
+uv run cent-orc check                  # read-only audit of rules, skills, and configured wiki
 uv run cent-orc sync-rules             # install core/FLOW.md + profile overlay for Claude, Gemini, Codex, OMP
 uv run cent-orc sync-skills [--update] # link the 6 skills (symlinks on POSIX, junctions on Windows)
 uv run cent-orc route build            # resolve model, effort, and fallback using live quota
@@ -136,7 +133,7 @@ uv run cent-orc sys1 --image shot.png --noul "Is the text legible?"
 - `AGENTS.md` / `CLAUDE.md`: instructions for agents working on this repo
 
 ## Provider terms
-It runs the official, unmodified `claude`, `codex` and `agy` apps on your own computer, under your own login, through their documented scripting modes, and never touches your login tokens. We believe that fits each provider's terms as of December 2026, but none of them has endorsed it. [What each one says, and what stays uncertain](docs/PROVIDER_TERMS.md).
+Centaur launches the official CLIs locally under your own accounts. Google explicitly permits this kind of subagent use. Anthropic and OpenAI document scripting modes, with separate restrictions on automation. [See the provider terms, how Centaur handles sign-in, and where the rules are less clear](docs/PROVIDER_TERMS.md).
 
 ## Contributing
 Issues and PRs are welcome. Before opening a PR:
@@ -148,10 +145,9 @@ uv run cent-orc check
 The tests block personal home-directory paths from shipping in rules, overlays, docs, and figures, and keep `core/FLOW.md` under 10 KB.
 
 ## Changelog
-- **2.3.0**: Reviews are gated in code. `delegate_spawn` takes `judge_of`, the families that wrote the change, and refuses a judge from one of them unless the owner agrees; a judge ends with a `VERDICT:`; and after three reviews of one chat's work in a repo the owner decides on more (`[review]` in `core/routes.toml`). `tern-orch doctor --live` tries a CLI's new version. Helpers at work together share a live board. T3 Code support is deprecated. The README tells the core from the extras.
+- **2.3.0**: Reviews are gated in code. `delegate_spawn` takes `judge_of`, the families that wrote the change, and refuses a judge from one of them unless the owner agrees; a judge ends with a `VERDICT:`; and after three reviews of one chat's work in a repo the owner decides on more (`[review]` in `core/routes.toml`). `tern-orch doctor --live` tries a CLI's new version. Helpers at work together share a live board. T3 Code is retired. See the [migration note](CHANGELOG.md).
 - **2.2.0**: The project is now **Centaur Orchestrator**, `cent-orc` for short: repo, docs, figures, and dispatch header. The command is `cent-orc`; `centaur` still works, and so do old clones and links. Run `uv sync` and `uv run cent-orc sync-rules` once after pulling. A repo in `machine.json` can have `aliases`.
 - **2.1.0**: Enforced cross-family `--author` judge guard, spawn-time quota and `confirm_effort` gates, 1-hour worker watchdog (`TERN_ORCH_WALL_TIMEOUT_S`), sandbox-safe quota caching, nested worktree fix, and GitLab secret blocking; added the 5-layer `docs/system_architecture.svg` figure and refreshed `docs/overview.svg`.
-- **2.0.0**: Tern with three subscriptions is the main way to run this; OMP and T3 Code still work and come second. Dropped the `harness-rsi` and `workspace-health` skills and the `flow:rsi` mode; `sync-skills` now unlinks skills that left the manifest. Shared `NOTES:` are filtered by task across worktrees, keep recent `fail:` lines, and lose `file:///` links. Codex helpers keep their tab titles and resume with their tools.
 
 Earlier versions: [`CHANGELOG.md`](./CHANGELOG.md).
 

@@ -479,13 +479,14 @@ class RoutingTests(unittest.TestCase):
         # Sonnet shares Claude's quota, so a dry Claude must fall through to another provider.
         for out in ("claude", "claudeAgent"):
             self.assertEqual(routing.resolve_route("scan", runtime="t3", unavailable=(out,))["slot"], "astra")
-        # Pinning a slot back to the retired release is refused in either runtime.
-        for table in ("tern", "t3"):
-            old = json.loads(json.dumps(routes.load_routes(REPO_ROOT)))
-            slot = old["slots"]["opus"] if table == "tern" else old["slots"]["opus"]["t3"]
-            slot["model"] = "claude-opus-5-5"
+        # The panel supplies one model id for both runtimes.
+        old = routes.load_routes(REPO_ROOT)
+        self.assertFalse(any("t3" in s for s in old["slots"].values()))
+        self.assertFalse(any("t3_role" in t for t in old["tasks"].values()))
+        old["slots"]["opus"]["model"] = "claude-opus-5-5"
+        for runtime in ("tern", "t3"):
             with self.assertRaises(ValueError):
-                routes.validate_routes(old)
+                routing.resolve_route("complex", routes=old, runtime=runtime)
 
     def test_cli_route_json(self):
         buf = io.StringIO()
@@ -565,20 +566,21 @@ class RoutingTests(unittest.TestCase):
         self.assertEqual(t3_confirm["provider"], "codex")
 
         # Validation rejects retired model in t3 table, partial t3 tables, empty service_tier_key, and unknown runtime
-        bad = json.loads(json.dumps(routes.load_routes(REPO_ROOT)))
-        bad["slots"]["helium"]["t3"]["model"] = "gemini-4-hydrogen"
+        old = routes.load_routes(REPO_ROOT)
+        for slot in old["slots"].values():
+            slot["t3"] = dict(provider=slot["provider"], model=slot["model"], effort_key="effort")
+        routes.validate_routes(old)
         with self.assertRaises(ValueError):
-            routes.validate_routes(bad)
-
-        partial = json.loads(json.dumps(routes.load_routes(REPO_ROOT)))
-        del partial["slots"]["helium"]["t3"]
+            old["slots"]["helium"]["t3"]["model"] = "gemini-4-hydrogen"
+            routes.validate_routes(old)
+        old["slots"]["helium"]["t3"]["model"] = old["slots"]["helium"]["model"]
         with self.assertRaises(ValueError):
-            routes.validate_routes(partial)
-
-        empty_tier = json.loads(json.dumps(routes.load_routes(REPO_ROOT)))
-        empty_tier["slots"]["astra"]["t3"]["service_tier_key"] = ""
+            old["slots"]["astra"]["t3"]["service_tier_key"] = ""
+            routes.validate_routes(old)
+        del old["slots"]["astra"]["t3"]["service_tier_key"]
+        del old["slots"]["helium"]["t3"]
         with self.assertRaises(ValueError):
-            routes.validate_routes(empty_tier)
+            routes.validate_routes(old)
 
         with self.assertRaises(ValueError):
             routing.resolve_route("plan", runtime="unknown")

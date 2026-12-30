@@ -219,8 +219,8 @@ Common CLI issues that affect Tern chats (delegates are not affected):
 ## What to know
 
 - **Access.** `write` (default) edits files and runs commands under each CLI's own guard: Claude
-  and agy in `auto` mode, Codex in its `workspace-write` sandbox. `read` is for reviews. Nothing
-  uses a bypass-permissions flag.
+  and agy in `auto` mode, Codex in its `workspace-write` sandbox. Codex cannot request escalation.
+  OMP write helpers auto-approve the enabled tools, including shell commands. Use `read` for static reviews.
 - **Defaults.** Codex `astra`, agy `helium` and Claude `opus`, each at `medium`. The model IDs come from
   `../core/routes.toml` (override with `CENTAUR_ROUTES`); without it each CLI picks its own
   default. Vary effort (`low`/`medium`/`high`) by task. Codex effort is always sent, because `config.toml` may say `xhigh`.
@@ -230,9 +230,9 @@ Common CLI issues that affect Tern chats (delegates are not affected):
 - **Changes** are measured from the moment of the spawn, so your own uncommitted edits don't count.
   Delegates sharing a folder at the same time do show up in each other's diff; use worktrees.
 - **Commits.** Codex's sandbox can't write to `.git`. Review the changes and commit them yourself.
-- **Billing.** API key variables (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` and
-  similar) are removed from delegates so they use your subscriptions. A test suite that needs one
-  of those will not find it.
+- **Billing.** The [launcher](src/tern_orchestrator/providers.py) removes common provider API key
+  variables from direct helpers. Other configuration can still affect billing. Check your CLI login
+  and [provider terms](../docs/PROVIDER_TERMS.md) before delegating.
 - **No chains.** A delegate can't spawn delegates, and the built-in subagents of Claude and Codex are
   off for it too: they spend quota nobody planned. agy 1.6.3 has no switch for its own
   (`invoke_subagent`, `swarm`, `run_workflow`), so there only the shared rules say not to.

@@ -102,10 +102,10 @@ def find(
     not_chats = frozenset(not_chats)
     home, since = home or Path.home(), (time.time() if now is None else now) - days * 86400
     found, unread, in_t3 = [], [], set()
-    try:
-        in_t3 = _t3_native(home)
-    except BAD_DATA:
-        pass  # they would then be listed twice, which is better than not at all
+    # Hide native duplicates even in filtered results so every listed id also works in a handoff.
+    if only_app.lower() != "t3":
+        with contextlib.suppress(*BAD_DATA):
+            in_t3 = _t3_native(home)
     for app, each in (("T3", _t3_chats), ("Claude", _claude_chats), ("Codex", _codex_chats), ("Gemini", _agy_chats), ("OMP", _omp_chats)):
         if only_app and app.lower() != only_app.lower():
             continue

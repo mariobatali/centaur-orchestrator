@@ -260,6 +260,9 @@ class ReadingTests(Home):
         self.claude("n-99999999")
         self.t3(worktree=str(self.base / "elsewhere" / "gone"), native="n-99999999")
         self.assertEqual([c.id for c in self.find().chats], ["t3-44444444"])
+        self.assertEqual(self.find(only_app="Claude").chats, [])
+        with patch.object(chats, "_t3_native", side_effect=AssertionError("unnecessary duplicate lookup")):
+            self.assertEqual([c.id for c in self.find(only_app="t3").chats], ["t3-44444444"])
 
     def test_one_broken_app_costs_one_line(self):
         self.claude()

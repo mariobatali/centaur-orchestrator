@@ -9,7 +9,7 @@ A page for Tern that shows which agent apps are behind and keeps them current. I
 |---|---|
 | Claude Code, Codex, Antigravity | Updated here with their own `update` command, every three hours or when you press the button. Codex and Antigravity only while none is running. Switching **Automatic updates** to **Off** stops it. |
 | Tern on a phone | **Download**, tapped on the phone, opens the newest Android build (arm64) in its browser. Open the file to install it over the old app. |
-| Tern on the computer, T3 Code | Shown only. They install their own update when you restart them. |
+| Tern on the computer | Tern installs its update when you restart it. |
 | OMP | Shown only when Tern installed it, because Tern updates it. |
 
 The arrows at the top (or **R**) check again, and **Sessions** opens that page.

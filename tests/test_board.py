@@ -1,11 +1,10 @@
-"""`cent-orc status`: the board from git, and who is working where from T3, OMP and a Tern-like probe."""
+"""`cent-orc status`: the board from git, and who is working where from OMP and a Tern-like probe."""
 
 import contextlib
 import io
 import json
 import os
 import re
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -31,7 +30,7 @@ def stamp(at):
 
 
 class Space(unittest.TestCase):
-    """A workspace with one repo, `game`, and a home folder where T3 and OMP keep their records."""
+    """A workspace with one repo, `game`, and a home folder where OMP keeps its records."""
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
@@ -74,35 +73,6 @@ class Space(unittest.TestCase):
         found = agents.find(lambda f: repo.tree_of(f) is not None, now=self.now, home=self.home, **more)
         return board.read(repo, found, self.now), found
 
-    def t3(self, *threads):
-        """threads: (title, folder, last run's status, {settled, asking, at, says, archived})"""
-        db = self.home / ".t3" / "userdata" / "statev2.sqlite"
-        db.parent.mkdir(parents=True)
-        with contextlib.closing(sqlite3.connect(db)) as conn:
-            conn.executescript("""
-                create table projection_projects (project_id text, workspace_root text);
-                create table orchestration_v2_projection_threads (thread_id text, project_id text, title text, updated_at text,
-                    archived_at text, deleted_at text, payload_json text);
-                create table orchestration_v2_projection_runs (thread_id text, ordinal int, status text, requested_at text);
-                create table orchestration_v2_projection_runtime_requests (thread_id text, status text);
-                create table orchestration_v2_projection_messages (thread_id text, role text, created_at text, payload_json text);
-            """)
-            conn.execute("insert into projection_projects values ('p', ?)", (str(self.game),))
-            for title, folder, status, more in threads:
-                at = stamp(more.get("at", self.now - 60))
-                info = {"worktreePath": folder and str(folder), "settledAt": at if more.get("settled") else None,
-                        "modelSelection": {"model": "opus"}}
-                conn.execute("insert into orchestration_v2_projection_threads values (?,'p',?,?,?,null,?)",
-                             (title, title, at, at if more.get("archived") else None, json.dumps(info)))
-                conn.execute("insert into orchestration_v2_projection_runs values (?,1,'completed',?)", (title, at))
-                conn.execute("insert into orchestration_v2_projection_runs values (?,2,?,?)", (title, status, at))
-                if more.get("asking"):
-                    conn.execute("insert into orchestration_v2_projection_runtime_requests values (?,'pending')", (title,))
-                for role, said in more.get("says", ()):
-                    conn.execute("insert into orchestration_v2_projection_messages values (?,?,?,?)",
-                                 (title, role, at, json.dumps({"text": said})))
-            conn.commit()
-
     def omp(self, name, folder, *said, at=None, child=False):
         path = self.home / ".omp" / "agent" / "sessions" / "-slug" / ("s1/child.jsonl" if child else f"{name}.jsonl")
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -134,7 +104,7 @@ class BoardTests(Space):
     def test_a_landed_slice_with_someone_on_it_says_where_it_landed(self):
         tree = self.branch("slice", "a slice")
         self.branch("round", "more", base="slice")
-        self.t3(("Fix it", tree, "completed", {}))
+        self.omp("Fix it", tree)
         got, _ = self.read()
         self.assertEqual([b.name for b in got.open], ["slice", "round"])
         self.assertIn("slice: 1 commit not in main; all of it in round;", board.text(got, self.now))
@@ -280,7 +250,7 @@ class BoardTests(Space):
         tree = self.branch("before", "one more")
         git(self.game, "branch", "after", "main")
         (tree / "new.txt").write_text("x", encoding="utf-8")
-        self.t3(("Fix it", tree, "running", {}))
+        self.omp("Fix it", tree)
         real, switches = board._look, ["after"]
 
         def look(which):
@@ -362,32 +332,12 @@ class RoundTests(Space):
 
 
 class AgentTests(Space):
-    def test_t3_threads(self):
-        tree = self.branch("round")
-        self.t3(
-            ("Running", tree, "running", {"settled": True}),
-            ("Asks you", tree, "running", {"asking": True}),
-            ("Idle", None, "completed", {"at": self.now - 3 * DAY}),
-            ("Settled", tree, "completed", {"settled": True}),
-            ("No state", tree, None, {"settled": True}),
-            ("Archived", tree, "running", {"archived": True}),
-            ("Other repo", self.root / "other", "running", {}),
-        )
-        got, found = self.read()
-        self.assertEqual([(a.name, a.state) for a in found.agents], [("Running", "working"), ("Asks you", "waiting"), ("Idle", "open")])
-        self.assertEqual([a.name for a in got.active.agents], ["Idle"])
-        text = board.text(got, self.now)
-        self.assertIn("  T3: Asks you (opus), WAITING FOR YOU since 1 min ago", text)
-        self.assertIn("  T3: Idle (opus), open, last active 3 days ago", text)
-
     def test_notes_are_aged_by_the_moment_not_the_clock_on_the_wall(self):
-        said = [("assistant", "NOTES:\nfact: x")]
-        self.t3(("East", self.game, "completed", {"says": said}), ("West", self.game, "completed", {"says": said}))
-        with contextlib.closing(sqlite3.connect(self.home / ".t3" / "userdata" / "statev2.sqlite")) as conn:
-            for name, hours, zone in (("East", 13, 8), ("West", 8, -8)):
-                at = datetime.fromtimestamp(self.now - hours * 3600, timezone(timedelta(hours=zone))).isoformat()
-                conn.execute("update orchestration_v2_projection_messages set created_at = ? where thread_id = ?", (at, name))
-            conn.commit()
+        for name, hours, zone in (("East", 13, 8), ("West", 8, -8)):
+            self.omp(name, self.game, ("assistant", "NOTES:\nfact: x"))
+            path = next(self.home.rglob(f"{name}.jsonl"))
+            at = datetime.fromtimestamp(self.now - hours * 3600, timezone(timedelta(hours=zone))).isoformat()
+            path.write_text(path.read_text(encoding="utf-8").replace(stamp(self.now), at), encoding="utf-8")
         self.assertEqual([n.author for n in self.read()[1].notes], ["West"])
 
     def test_a_subagent_in_another_repo_keeps_its_notes_there(self):
@@ -442,19 +392,15 @@ class AgentTests(Space):
         self.assertEqual([a.name for a in found.agents], ["s1"])
         self.assertLess(self.now - found.agents[0].at, 3600)
 
-    def test_notes_from_t3_and_omp(self):
+    def test_notes_from_omp(self):
         said = "Done.\nNOTES:\nfact: {}\nchatter"
-        self.t3(
-            ("Judge", self.game, "completed", {"settled": True, "says": [("assistant", said.format("t3 fact")), ("user", said.format("quoted"))]}),
-            ("Old", self.game, "completed", {"settled": True, "at": self.now - DAY, "says": [("assistant", said.format("old"))]}),
-        )
         self.omp("s1", self.game, ("assistant", said.format("omp fact")), ("user", said.format("typed")))
         self.omp("s1", self.game, ("assistant", said.format("from a subagent")), child=True)
         self.omp("s2", self.root / "other", ("assistant", said.format("elsewhere")))
         self.omp("s3", self.game, ("assistant", said.format("yesterday")), at=self.now - DAY)
         _, found = self.read()
         self.assertEqual({(n.app, n.author, n.text) for n in found.notes},
-                         {("T3", "Judge", "t3 fact"), ("OMP", "s1", "omp fact"), ("OMP", "s1", "from a subagent")})
+                         {("OMP", "s1", "omp fact"), ("OMP", "s1", "from a subagent")})
         self.assertEqual([(a.app, a.name, a.model, a.state) for a in found.agents], [("OMP", "s1", "astra", "open")])
 
     def probe(self, data):
@@ -505,20 +451,17 @@ class AgentTests(Space):
         self.assertEqual((got.open, got.finished), ([], 1))  # nobody there and nothing left: only counted
 
     def test_one_broken_chat_costs_one_line(self):
-        self.t3(("Fine", self.game, "running", {}), ("Broken", self.game, "running", {}), ("Also fine", self.game, "running", {}))
-        with contextlib.closing(sqlite3.connect(self.home / ".t3" / "userdata" / "statev2.sqlite")) as conn:
-            conn.execute("update orchestration_v2_projection_threads set updated_at = null where title = 'Broken'")
-            conn.commit()
         self.omp("s1", self.game)
         self.omp("s2", self.game, ("assistant", "NOTES:\nfact: x"))
         path = next(self.home.rglob("s2.jsonl"))
         path.write_text(path.read_text(encoding="utf-8").replace('"timestamp": "2', '"timestamp": "soon 2'), encoding="utf-8")
         _, found = self.read()
-        self.assertEqual({a.name for a in found.agents}, {"Fine", "Also fine", "s1"})
-        self.assertEqual(found.unread, ["T3 couldn't be read (1 of 3 chats)", "OMP couldn't be read (1 of 2 chats)"])
+        self.assertEqual({a.name for a in found.agents}, {"s1"})
+        self.assertEqual(found.unread, ["OMP couldn't be read (1 of 2 chats)"])
 
     def test_one_broken_app_costs_one_line(self):
         self.omp("s1", self.game)
+        # A broken legacy database must have no effect on the board.
         db = self.home / ".t3" / "userdata" / "statev2.sqlite"
         db.parent.mkdir(parents=True)
         db.write_bytes(b"not a database at all" * 50)
@@ -527,8 +470,8 @@ class AgentTests(Space):
             with self.subTest(command=command[-1]):
                 got, found = self.read(command=command, cwd=self.root)
                 self.assertEqual([a.app for a in found.agents], ["OMP"])
-                self.assertEqual([line.split()[0] for line in found.unread], ["T3", "Tern"])
-                self.assertIn("Missing: T3 couldn't be read", board.text(got, self.now))
+                self.assertEqual([line.split()[0] for line in found.unread], ["Tern"])
+                self.assertIn("Missing: Tern couldn't be read", board.text(got, self.now))
 
     def test_apps_that_arent_installed_say_nothing(self):
         _, found = self.read()

@@ -38,7 +38,6 @@ KINDS = set(
 # Only files in here can be sent: the folder this repo is in, or the ones SEND_FILE_ROOTS names.
 ROOTS = tuple(Path(p) for p in os.environ.get("SEND_FILE_ROOTS", "").split(os.pathsep) if p) or (
     Path(__file__).resolve().parents[3],
-    Path.home() / ".t3" / "worktrees",
 )
 HOME = Path(os.environ.get("SEND_FILE_HOME") or Path(os.environ.get("LOCALAPPDATA", Path.home())) / "send-file")
 QUEUE = Path(os.environ.get("SEND_FILE_QUEUE") or Path(__file__).resolve().parents[1] / ".send-queue")
@@ -431,7 +430,7 @@ def main() -> None:
         try:
             paths.append(allowed(name))
         except PermissionError:
-            # Strict sandboxes may block stat() on .t3/worktrees; host --drain re-validates on disk.
+            # Strict sandboxes may block stat() on an allowed path; host --drain re-validates on disk.
             paths.append(allowed(name, check_disk=False))
             deferred_disk = True
     if args.queue or deferred_disk:

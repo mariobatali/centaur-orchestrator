@@ -6,7 +6,7 @@ import path from 'node:path';
 import test from 'node:test';
 import zlib from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
-import { RANGES, bars, claudeCalls, codexReader, drawBars, openLedger, parseDay, parseRates, pictures, price, rangeBars, rateModel, scan, summarize, summarizeRange, updateRates } from './history.mjs';
+import { RANGES, bars, claudeCalls, codexReader, drawBars, openLedger, parseDay, parseRates, pictures, price, rangeBars, rateModel, scan, sources, summarize, summarizeRange, updateRates } from './history.mjs';
 
 function ledger(t) {
 	const d = fs.mkdtempSync(path.join(os.tmpdir(), 'history-')), db = openLedger(path.join(d, 'ledger.db'));
@@ -16,6 +16,15 @@ function ledger(t) {
 const src = (d) => ({ claude: [path.join(d, 'claude')], codex: [path.join(d, 'codex'), path.join(d, 'archive')], antigravity: [path.join(d, 'agy')], omp: path.join(d, 'stats.db') });
 const all = (db) => db.prepare('SELECT * FROM calls ORDER BY ts, id').all();
 const at = (s) => new Date(Date.UTC(2026, 11, 1, 12, 0, s)).toISOString();
+
+test('Native sources and a fresh offline ledger need no third-party cache', async (t) => {
+	const { d, db } = ledger(t);
+	const old = path.join(d, '.t3', 'userdata', 'providers', 'antigravity', 'legacy');
+	fs.mkdirSync(old, { recursive: true });
+	assert.ok(!JSON.stringify(sources(d)).includes('.t3'));
+	await updateRates(db, { fetcher: async () => { throw new Error('offline'); } });
+	assert.equal(db.prepare('SELECT COUNT(*) AS n FROM rates').get().n, 0);
+});
 
 const claude = (id, s, usage, extra = {}) => JSON.stringify({ type: 'assistant', timestamp: at(s), requestId: `req_${id}`, sessionId: 's1', message: { id, model: 'claude-opus-5-6', usage }, ...extra }) + '\n';
 

@@ -61,9 +61,6 @@
   <text x="122" y="301" class="muted">repos, branches &amp; probes</text>
   <text x="42" y="319" class="code mono">wiki.path</text>
   <text x="112" y="319" class="muted">points to private git wiki</text>
-  <text x="42" y="337" class="code mono">theme/</text>
-  <text x="92" y="337" class="muted">T3 themes (deprecated)</text>
-
   <!-- 1C: Upstream Skill Repos -->
   <rect x="28" y="364" width="306" height="98" rx="12" fill="#131c31" stroke="#fbbf24" stroke-width="1.5"/>
   <text x="42" y="383" class="kicker" fill="#fbbf24">External Skill Clones</text>
@@ -95,7 +92,7 @@
   <rect x="410" y="338" width="300" height="110" rx="10" fill="#131c31" stroke="#34d399" stroke-width="1.2"/>
   <text x="424" y="356" class="kicker" fill="#34d399">bootstrap (sync) · check (read-only)</text>
   <text x="424" y="374" class="body">1. Checks git, uv, manifest &amp; wiki lint pre-write</text>
-  <text x="424" y="391" class="body">2. Audits rule drift, skill links &amp; SHA-256 themes</text>
+  <text x="424" y="391" class="body">2. Audits rule drift and skill links</text>
   <text x="424" y="408" class="body">3. Probes Ollama loopback (127.0.0.1:11434)</text>
   <text x="424" y="425" class="muted">Profile order: --profile &gt; env &gt; ~/.centaur_profile</text>
   <text x="424" y="439" class="muted">&gt; OS default (linux-server / example-windows)</text>
@@ -109,7 +106,7 @@
 
   <!-- 3B: Claude -->
   <rect x="786" y="170" width="306" height="68" rx="10" fill="#131c31" stroke="#c084fc" stroke-width="1.4"/>
-  <text x="800" y="189" class="kicker" fill="#c084fc">Claude (claude / claudeAgent)</text>
+  <text x="800" y="189" class="kicker" fill="#c084fc">Claude Code (claude)</text>
   <text x="800" y="208" class="code mono">~/.claude/CLAUDE.md</text>
   <text x="800" y="225" class="muted mono">~/.claude/skills/&lt;6 skills&gt;</text>
 
@@ -125,12 +122,6 @@
   <text x="800" y="368" class="code mono">~/.omp/agent/AGENTS.md</text>
   <text x="800" y="384" class="muted mono">~/.omp/agent/skills/&lt;6 skills&gt;</text>
 
-  <!-- 3E: T3 Themes -->
-  <rect x="786" y="406" width="306" height="56" rx="10" fill="#131c31" stroke="#334155" stroke-width="1.3"/>
-  <text x="800" y="425" class="kicker" fill="#94a3b8">T3 Themes (deprecated)</text>
-  <text x="800" y="444" class="code mono">~/.t3/userdata/themes/</text>
-  <text x="955" y="444" class="muted">SHA-256 sync</text>
-
   <!-- ==================== FLOW ARROWS (COL 1 -> COL 2) ==================== -->
   <!-- Core -> sync-rules -->
   <path d="M334,142 C364,142 364,174 408,174" fill="none" stroke="#60a5fa" stroke-width="1.6" marker-end="url(#arr-blue)"/>
@@ -145,12 +136,11 @@
   <!-- Fan-out trunk at x=754 -->
   <line x1="726" y1="184" x2="754" y2="184" stroke="#60a5fa" stroke-width="1.6"/>
   <line x1="726" y1="282" x2="754" y2="282" stroke="#fbbf24" stroke-width="1.6"/>
-  <line x1="754" y1="124" x2="754" y2="434" stroke="#475569" stroke-width="1.6"/>
+  <line x1="754" y1="124" x2="754" y2="362" stroke="#475569" stroke-width="1.6"/>
   <line x1="754" y1="124" x2="784" y2="124" stroke="#60a5fa" stroke-width="1.6" marker-end="url(#arr-blue)"/>
   <line x1="754" y1="204" x2="784" y2="204" stroke="#c084fc" stroke-width="1.6" marker-end="url(#arr-purple)"/>
   <line x1="754" y1="284" x2="784" y2="284" stroke="#fbbf24" stroke-width="1.6" marker-end="url(#arr-amber)"/>
   <line x1="754" y1="362" x2="784" y2="362" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#arr-blue)"/>
-  <line x1="754" y1="434" x2="784" y2="434" stroke="#64748b" stroke-width="1.4" stroke-dasharray="3 3" marker-end="url(#arr-green)"/>
 
   <!-- ==================== BOTTOM BAND: GIT-ONLY MEMORY & WIKI ==================== -->
   <rect x="28" y="486" width="1064" height="172" rx="14" fill="#0f172a" stroke="#34d399" stroke-width="1.5"/>

@@ -4,8 +4,7 @@
 //
 //   node history.mjs DIR                          update DIR/ledger.db, then DIR/summary.json
 //   node history.mjs DIR --custom FROM TO         read DIR/ledger.db, write DIR/custom.json + custom PNGs
-//
-// The counting rules follow T3 Code's Usage page, so the two agree on the same days.
+
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -329,11 +328,10 @@ function* walk(dir) {
 const stampOf = (f) => { try { const s = fs.statSync(f); return s.size ? `${s.size}:${s.mtimeMs}` : '-'; } catch { return '-'; } };
 
 export function sources(home = os.homedir()) {
-	const t3 = path.join(home, '.t3', 'userdata'), agy = ['antigravity', 'antigravity-cli', 'antigravity-ide'].map((d) => path.join(home, '.gemini', d));
-	try { for (const p of fs.readdirSync(path.join(t3, 'providers', 'antigravity'))) agy.push(path.join(t3, 'providers', 'antigravity', p, 'antigravity-acp')); } catch { /* no T3 */ }
+	const agy = ['antigravity', 'antigravity-cli', 'antigravity-ide'].map((d) => path.join(home, '.gemini', d));
 	return {
 		claude: [path.join(home, '.claude', 'projects')],
-		codex: [path.join(home, '.codex', 'sessions'), path.join(home, '.codex', 'archived_sessions'), path.join(t3, 'usage', 'codex-samples')],
+		codex: [path.join(home, '.codex', 'sessions'), path.join(home, '.codex', 'archived_sessions')],
 		antigravity: agy.map((d) => path.join(d, 'conversations')),
 		omp: path.join(home, '.omp', 'stats.db'),
 	};
@@ -437,7 +435,7 @@ export function parseRates(doc) {
 }
 
 // Prices are kept in the ledger, so a model that leaves the public list keeps its last known price.
-export async function updateRates(db, { fetcher = fetch, fallback = path.join(os.homedir(), '.t3', 'userdata', 'usage-model-rates.json') } = {}) {
+export async function updateRates(db, { fetcher = fetch } = {}) {
 	const at = Number(db.prepare("SELECT v FROM meta WHERE k = 'rates_at'").get()?.v ?? 0);
 	const used = db.prepare('SELECT DISTINCT provider, model FROM calls').all().map((r) => rateModel(r.provider, r.model).toLowerCase());
 	const have = new Set(db.prepare('SELECT model FROM rates').all().map((r) => r.model));
@@ -449,9 +447,9 @@ export async function updateRates(db, { fetcher = fetch, fallback = path.join(os
 		const res = await fetcher(RATES_URL, { signal: AbortSignal.timeout(20_000) });
 		if (!res.ok) throw new Error(`HTTP ${res.status}`);
 		doc = await res.json();
-	} catch (e) {
-		if (have.size) return;
-		doc = JSON.parse(fs.readFileSync(fallback, 'utf8')).document;
+	} catch {
+		// Offline: keep the ledger's prices and count calls with no price as unpriced.
+		return;
 	}
 	const rates = parseRates(doc), put = db.prepare('INSERT OR REPLACE INTO rates VALUES (?, ?)'), meta = db.prepare('INSERT OR REPLACE INTO meta VALUES (?, ?)');
 	db.exec('BEGIN IMMEDIATE');

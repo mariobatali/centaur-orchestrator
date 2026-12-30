@@ -14,6 +14,7 @@
 local limits = require("./limits")
 
 local HEARTBEAT_MS = 60000
+local QUIET_S = 10 * 60
 local RESUME_COOLDOWN_S = 30
 local MAX_TEXT = 280
 local RESUME_TEXT = "continue"
@@ -1097,6 +1098,37 @@ do
 	end
 end
 
+-- Display only. A finished event can race the next turn, and a background
+-- command may run silently. Only Tern decides when the pane stops working.
+local work: { [number]: any } = {}
+local function output_text(raw: string): string
+	-- Keep the footer scan small even when a reply is long. The leading
+	-- space lets the same parser recognize a footer with no reply at all.
+	local line = (" " .. raw):gsub("%s+", " "):gsub(" $", "")
+	local tail = line:sub(-512)
+	local body, controls = limits.strip_tern_footer(tail):gsub(" Background$", "")
+	if controls > 0 then body = limits.strip_tern_footer(body) end
+	return line:sub(1, #line - #tail) .. body
+end
+
+local function observe_work(a: any, raw: string?, now: number): (number, number?)
+	local w = work[a.pane]
+	if not w or not same_chat(w.who, a) or (w.who.pid and a.pid and w.who.pid ~= a.pid) then
+		w = { who = identity(a), since = now, changed = now }
+		work[a.pane] = w
+	end
+	-- Compare beyond the clipped preview. A missing sample, Background
+	-- control or a ticking ACP footer isn't new output.
+	if raw and raw ~= w.raw then
+		w.raw = raw
+		local line = output_text(raw)
+		if line ~= "" and line ~= w.text then
+			w.text, w.changed = line, now
+		end
+	end
+	return w.since, if now - w.changed >= QUIET_S then w.changed else nil
+end
+
 local function publish(cx: any, force: boolean?)
 	list_fresh = false
 	reset_settled_open()
@@ -1126,6 +1158,9 @@ local function publish(cx: any, force: boolean?)
 				working_panes[a.pane] = true
 			end
 		end
+	end
+	for pane in work do
+		if not working_panes[pane] then work[pane] = nil end
 	end
 	local seen_panes: { [string]: boolean } = {}
 	table.clear(superseded)
@@ -1275,6 +1310,9 @@ local function publish(cx: any, force: boolean?)
 				omp_turns = turns,
 				omp_chars = chars,
 			}
+			if state == "working" then
+				item.working_since, item.quiet_since = observe_work(a, raw, now)
+			end
 			table.insert(out, item)
 			if is_delegate then
 				table.insert(sig, if item.settled then "settled" elseif failed then "failed" else "delegate")
@@ -1284,6 +1322,7 @@ local function publish(cx: any, force: boolean?)
 				key, state, a.stop_token or "", if limited then "L" else "n", if parked then "P" else "p",
 				tab_name or "", tostring(item.resume_at), tostring(reset), item.routing_to or "",
 				item.routing_status or "", if item.route_held then "H" elseif item.moved then "M" else "",
+				if item.quiet_since then "quiet" else "",
 			}, ":"))
 		end
 	end

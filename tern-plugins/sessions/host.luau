@@ -478,7 +478,8 @@ local function refresh(state, snap)
 					routing_status = if type(a.routing_status) == "string" and a.routing_status ~= "" then a.routing_status else nil,
 					model = a.short_model or a.model,
 					cwd = a.cwd or info.cwd,
-					since = state.since[pane].t,
+					since = if st == "working" and type(a.working_since) == "number" then a.working_since else state.since[pane].t,
+					quiet_since = if st == "working" and type(a.quiet_since) == "number" then a.quiet_since else nil,
 					provider = a.provider,
 					is_delegate = a.is_delegate == true,
 					parent_pane = a.parent_pane,
@@ -558,6 +559,7 @@ local function refresh(state, snap)
 			a.nested = true
 			if a.state == "working" then
 				lead.working = (lead.working or 0) + 1
+				if a.quiet_since then lead.quiet_helpers = (lead.quiet_helpers or 0) + 1 end
 			end
 		end
 	end
@@ -904,6 +906,10 @@ local function sub_line(a, state)
 			else
 				say("Resumes " .. (if a.resume_estimated then "~" else "") .. when(a.resume_at), "strong accent mono")
 			end
+		elseif a.quiet_since then
+			say("No new output for " .. ago(a.quiet_since), "strong warning")
+		elseif a.quiet_helpers then
+			say(a.quiet_helpers .. (if a.quiet_helpers == 1 then " quiet helper" else " quiet helpers"), "strong warning")
 		elseif a.children and #a.children > 0 then
 			-- Keep the roster in the menu. The list has room for one short task or a count.
 			local total = #a.children
@@ -936,7 +942,7 @@ local function chat_row(a, state)
 	local p = tostring(a.pane)
 	local waiting = not state.stale and a.state == "waiting_input"
 		and not (a.moved or a.route_held or is_failed_delegate(a) or state.pending[p] or a.routing_to)
-	local age_txt = if state.stale or a.state == "limited" or os.time() - a.since < 60 then "" else ago(a.since)
+	local age_txt = if state.stale or a.quiet_since or a.state == "limited" or os.time() - a.since < 60 then "" else ago(a.since)
 	-- Hierarchy: needs-you gets larger bold title, active rows get crisp bold, done stays calm muted.
 	local name_style = if state.stale then "muted" elseif a.state == "waiting_input" or is_failed_delegate(a) or a.route_held then "title strong"
 		elseif a.state == "idle" and not a.working and not a.resume_at and not handoff_target(a, state) then "muted" else "strong"
@@ -1053,6 +1059,8 @@ local function chat_sheet(a, state)
 	elseif a.route_held then
 		table.insert(body, sheet_note("why", "Route unclear: a new chat may have opened. Look for its tab before you resume here." ..
 			(if a.resume_at then " Resume " .. when(a.resume_at) .. " is on hold." else ""), "warning"))
+	elseif a.quiet_since and not state.stale then
+		table.insert(body, sheet_note("why", "Tern still reports Working. A background job may still be running. Open the tab to check.", "warning"))
 	end
 	local has_notes = #body > 0
 	local added_action_div = false
@@ -1088,8 +1096,9 @@ local function chat_sheet(a, state)
 		table.insert(body, ui.node("rule", { key = "sdiv-kids", role = "sheet-div", max = { h = "0.5lines" } }))
 	end
 	for _, c in a.children or {} do
+		local detail = if c.quiet_since and not state.stale then "Quiet for " .. ago(c.quiet_since) elseif c.settled then "failed" else c.model or c.provider
 		table.insert(body, menu_row("c" .. tostring(c.pane), if c.state == "working" and not state.stale then "activity" elseif c.settled then "x" else "check",
-			c.delegate_label or c.name, if c.settled then "failed" else c.model or c.provider, "open=" .. tostring(c.pane), if c.state == "working" then "accent" else "muted"))
+			c.delegate_label or c.name, detail, "open=" .. tostring(c.pane), if c.state == "working" then "accent" else "muted"))
 	end
 	if #body == 0 then table.insert(body, sheet_note("none", "Nothing to do here. Tap the chat to open it.")) end
 	return if #a.name > 34 then "Chat actions" else a.name, body

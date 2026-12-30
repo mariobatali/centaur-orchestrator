@@ -2086,6 +2086,78 @@ do
 	check("a helper that did not fail is never settled", item().settled == nil)
 end
 
+do
+	start(true, USED_5H)
+	local function row() return h.kv.agents.list[1] end
+	local output = string.rep("x", MAX_TEXT * 3)
+	local reply = output .. "\nBackground"
+	h.agent(1, "working", reply)
+	local job = h.agents[1]
+	job.pid = 42
+	h.tick()
+	local since, rev = h.now, h.kv.agents.status_rev
+	h.now = since + QUIET_S - 2
+	h.tick()
+	check("working: before threshold", row().working_since == since and not row().quiet_since)
+	h.tick()
+	check("working: quiet boundary publishes once", row().quiet_since == since and h.kv.agents.status_rev == rev + 1)
+	local quiet = h.kv.agents
+	h.handlers.agent_finished({}, make_cx())
+	check("working: finished notification alone changes nothing", h.kv.agents == quiet)
+	h.now = since + 7200
+	job.last_message = reply .. " · 2h · 02:00 PM"
+	h.tick()
+	job.last_message = reply .. " · 1m · 02:01 PM"
+	h.request({ op = "refresh", id = "age-reset" })
+	h.tick()
+	check("working: timer reset and forced refresh do not count as output",
+		h.kv.agents.refresh_id == "age-reset" and row().quiet_since == since and row().working_since == since
+		and h.kv.agents.status_rev == quiet.status_rev)
+	for _, text in { "", "Background", "· 1m · 02:01 PM", output, output .. " · 1m · 02:01 PM\nBackground", reply } do
+		job.last_message = text
+		h.tick()
+		check("working: missing output or footer stays quiet", row().quiet_since == since and h.kv.agents.status_rev == quiet.status_rev)
+	end
+	job.last_message = output .. " more"
+	h.tick()
+	check("working: change past preview clears quiet without resetting working age",
+		not row().quiet_since and row().working_since == since and h.kv.agents.status_rev == quiet.status_rev + 1)
+	local stream = h.kv.agents
+	job.last_message ..= " streaming"
+	h.tick()
+	check("working: no per-token writes", h.kv.agents == stream)
+
+	-- A real silent job can outlast the warning, even with an old quota message.
+	h.panes = { { pane = 1, parked = true } }
+	job.last_message = CLAUDE_5H
+	h.tick()
+	h.now += 7200
+	h.tick()
+	check("working: silent parked job remains busy", row().state == "working" and row().quiet_since
+		and not row().limited and not schedule.items["1"] and h.kv.agents.parked_cleanable == 0)
+	for _, op in { "route", "arm", "now", "clean_parked" } do
+		h.request({ op = op, pane = "1", target = "codex" })
+		h.tick()
+	end
+	check("working: no route, resume, close or interruption", #h.ran == 0 and #h.asked == 0 and #h.closed == 0
+		and not h.interrupted and not h.stopped and not schedule.items["1"])
+	h.panes = {}
+	job.pid = 43
+	h.tick()
+	check("working: reused pane starts fresh", row().working_since == h.now and not row().quiet_since)
+	for _, text in { "Finished", "Cancelled", CLAUDE_5H } do
+		job.state, job.last_message = "working", text
+		h.tick()
+		h.now += QUIET_S
+		h.tick()
+		check("working: text alone never ends work", row().state == "working" and row().quiet_since and not row().limited)
+		job.state = "idle"
+		h.handlers.agent_finished({}, make_cx())
+		check("idle: completion, cancellation or limit clears observation", row().state == "idle"
+			and not row().working_since and not row().quiet_since and row().limited == (text == CLAUDE_5H))
+	end
+end
+
 if failures > 0 then
 	error("tests failed")
 end

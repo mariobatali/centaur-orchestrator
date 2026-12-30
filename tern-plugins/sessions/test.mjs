@@ -40,6 +40,8 @@ local function make_cx()
 			end,
 			list = function() check_alive(); if h.list_fails then error("busy") end return h.agents end,
 			ask = function(_, pane, text) check_alive(); if h.ask_fails then error("not ready") end; table.insert(h.asked, pane .. ":" .. text) end,
+			interrupt = function() h.interrupted = true end,
+			stop = function() h.stopped = true end,
 		},
 		notify = function() check_alive(); return true end,
 		toast = function(_, level, title, body) check_alive(); table.insert(h.toasts, { level = level, title = title, body = body }) end,
@@ -93,7 +95,7 @@ local tern = {
 	},
 	kv = { set = function(k, v) h.kv = h.kv or {}; h.kv[k] = copy(v) end },
 	timer = function(_, f) h.next = f end,
-	on = function() end,
+	on = function(event, fn) h.handlers[event] = fn end,
 	command = function(spec) h.handlers[spec.id] = spec end,
 	process = {
 		run = function(argv, _opts, cb)
@@ -136,7 +138,12 @@ function h.reload(schedule, load)
 	schedule.auto, schedule.items, schedule.handled, schedule.routes = false, {}, {}, {}
 	load()
 end
-function h.reset(now) h.now = now; h.files = {}; h.asked = {}; h.ran = {}; h.closed = {}; h.toasts = {}; h.pending_procs = {}; h.defer_proc = false; h.panes = {}; h.route_reply = nil; h.route_result = nil; h.agents = {}; h.messages = nil; h.on_transcript = nil end
+function h.reset(now)
+	h.now = now; h.files = {}; h.asked = {}; h.ran = {}; h.closed = {}; h.toasts = {}
+	h.interrupted, h.stopped = false, false
+	h.pending_procs = {}; h.defer_proc = false; h.panes = {}; h.route_reply = nil; h.route_result = nil
+	h.agents = {}; h.messages = nil; h.on_transcript = nil
+end
 `;
 
 // December 2026 in this machine's time zone, from node rather than Luau.
@@ -949,6 +956,28 @@ assert(h.kv.agents.list[1].stop_token == "acp:chat:next")
 h.request(req)
 handle_requests(desktop)
 assert(not schedule.items["4"] and #h.asked == 0 and last_op.text == "Session changed")
+-- Reopening Sessions must not turn two quiet hours into a minute of apparent work.
+do
+	h.panes = { { pane = 1 }, { pane = 2 }, { pane = 3 }, { pane = cx.pane } }
+	local since = h.now - 7200
+	local job = { pane = 1, state = "working", working_since = since, quiet_since = since }
+	local helper = { pane = 3, state = "working", is_delegate = true, parent_pane = 2, quiet_since = since }
+	h.kv.agents = { at = h.now, list = { job, { pane = 2, state = "idle" }, helper } }
+	state = h.host.init(cx)
+	assert(layout():find("[Working 2]", 1, true) and sub_of("a1") == "No new output for 2h")
+	assert(sub_of("a2") == "1 quiet helper" and words(sheet_of("2")):find("Quiet for 2h"))
+	assert(offers("1") == "" and words(sheet_of("1")):find("background job"))
+	h.now += 60
+	h.kv.agents.at = h.now
+	state = h.host.init(cx)
+	assert(sub_of("a1") == "No new output for 2h" and words(find_key(view().a1, "age")) == "")
+	h.kv.agents.at -= 151
+	sync()
+	assert(state.stale and not sub_of("a1"):find("output") and not sub_of("a2"):find("quiet"))
+	h.kv.agents.at, job.quiet_since = h.now, nil
+	sync()
+	assert(not sub_of("a1"):find("output") and words(find_key(view().a1, "age")) == "2h")
+end
 print("host passed")
 `;
 

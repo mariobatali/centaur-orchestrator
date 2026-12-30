@@ -181,15 +181,15 @@ local function is_tern_stat(seg: string): boolean
 end
 
 -- Tern ACP appends a turn-stats footer ("· 51m 27s · 08:27 PM") to last_message.
-local function strip_tern_footer(line: string): string
-	local head = string.match(line, "^(.-)%s+\xc2\xb7%s+%d%d:%d%d%s+[ap]m$")
+function M.strip_tern_footer(line: string): string
+	local head = string.match(line, "^(.-)%s+\xc2\xb7%s+%d%d:%d%d%s+[aApP][mM]$")
 	if not head then
 		return line
 	end
 	local stripped = false
 	while true do
 		local before, seg = string.match(head, "^(.-)%s+\xc2\xb7%s+([^\xc2\xb7]+)$")
-		if not before or not seg or not is_tern_stat(seg) then
+		if not before or not seg or not is_tern_stat(string.lower(seg)) then
 			break
 		end
 		head = before
@@ -209,7 +209,7 @@ local function stop_line(provider: string?, text: string?): string?
 	if line == "" or #line > 700 then
 		return nil
 	end
-	line = strip_tern_footer(line)
+	line = M.strip_tern_footer(line)
 	local before, after = string.match(line, "^(.-)%s+request failed %-?%d+%s+(.+)$")
 	if before and after then
 		if string.match(before, pattern) and string.match(after, pattern) then

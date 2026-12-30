@@ -25,6 +25,13 @@ Split tabs, parked panes and delegate tabs keep their names.
   - **Out of quota**, one group per provider and return time, soonest first. The heading
     says when it is back, and its button schedules every chat in the group for then.
   - **Working**, then **Done**, which folds to three and a count.
+    After 10 minutes without a change in the agent's last message, a working
+    chat shows **No new output for …**. A background job may still be running.
+    Open the tab to check. Quiet chats keep all Working protections, including
+    against parked cleanup, routing and automatic resume.
+    The desktop plugin tracks working time and quiet time separately. Refreshing
+    or reopening Sessions preserves both. Restarting the desktop plugin starts
+    a new observation.
 - **A row** is the tab's title, then what is going on, or its repo and model. Message
   previews stay hidden, except a failed helper's short error. Helpers that are fine are
   counted on their lead's row. Tap a row (or press `1`–`9` on desktop) to jump to its tab.

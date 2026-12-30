@@ -32,9 +32,9 @@ Then tell your agents about it, for example in `AGENTS.md`: "Send me every file 
 - **Only your devices.** Tailscale says which account a caller is signed in to, and only yours gets an answer.
   Nothing is on the public internet. This guards against other devices, not against programs already running on this
   computer: those can reach the local port, and could read the files anyway.
-- **Only files you sent.** Each has its own random link. The file must be in the folder that holds this repo or in
-  T3 Code's worktrees (`~/.t3/worktrees`), and be a picture, clip, track, document, archive or app. To allow other
-  folders instead of those two, list them in `SEND_FILE_ROOTS` (separated like `PATH`). Each download checks this again.
+- **Only files you sent.** Each has its own random link. By default, the file must be under the folder that holds this repo
+  and be a picture, clip, track, document, archive or app. To replace that default, list the allowed
+  folders in `SEND_FILE_ROOTS` (separated like `PATH`). Each download checks this again.
 - **Only while needed.** The server starts with the first link. After the last one ends it lets running downloads
   finish, then closes the port. `send_file.py --list` shows what is open, and `--stop` ends it all.
 

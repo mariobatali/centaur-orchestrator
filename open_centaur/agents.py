@@ -1,6 +1,6 @@
 """Who is working where, and what they noted, read from what each app already saves. Writes nothing.
 
-T3 Code and OMP are read directly. Tern, or any other app, is asked through `agents_command` in the
+OMP sessions are read directly. Tern, or any other app, is asked through `agents_command` in the
 profile's machine.json. It prints one JSON object, times in Unix seconds:
     {"agents": [{"app": "Tern", "name": "fix the board", "model": "opus", "folder": "C:/x", "state": "working", "at": 1}],
      "notes": [{"app": "Tern", "author": "codex-1a2b3c", "kind": "fact", "text": "...", "folder": "C:/x", "at": 1}],
@@ -19,7 +19,7 @@ import sqlite3
 import time
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +32,7 @@ MAX_NOTES = 5  # taken from one answer
 MAX_CHARS = 240
 HEAD_LINES = 20  # an OMP session says within these which folder it works in
 BAD_DATA = (sqlite3.Error, OSError, ValueError, LookupError, TypeError, AttributeError, ArithmeticError, RecursionError)
-_T3_RUNNING = {"preparing", "queued", "starting", "running", "waiting"}  # its other run states are all over
+
 
 _HEADING = re.compile(r"^[\s#>*_`-]*notes[*_`]*\s*:", re.IGNORECASE | re.MULTILINE)
 _LINE = re.compile(r"^[\s>*_`-]*(?:\d+[.)]\s*)?[*_`]*(fact|fail|done)[*_`]*\s*:[*_`]*\s*(\S.*)$", re.IGNORECASE)
@@ -94,7 +94,7 @@ def find(
     """Agents and notes whose folder is `inside`. Folders that aren't stay unread as far as possible."""
     now, home, found = time.time() if now is None else now, home or Path.home(), Found()
     readers = {
-        "T3": lambda: _t3(home / ".t3" / "userdata" / "statev2.sqlite", inside, now),
+
         "OMP": lambda: _omp(home / ".omp" / "agent" / "sessions", inside, now),
         "Tern": lambda: _probe(command, cwd or Path.cwd(), inside, now),
     }
@@ -114,60 +114,6 @@ def find(
 
 def _seconds(stamp: str) -> float:
     return datetime.fromisoformat(stamp).timestamp()
-
-
-def _t3(db: Path, inside: Callable[[str], bool], now: float) -> Iterator[Agent | Note]:
-    """Threads that are open or running, and the notes in recent answers."""
-    if not db.is_file():
-        return
-    with contextlib.closing(sqlite3.connect(f"{db.absolute().as_uri()}?mode=ro", uri=True, timeout=5)) as conn:
-        roots = dict(conn.execute("select project_id, workspace_root from projection_projects"))
-        threads = conn.execute(
-            "select thread_id, project_id, title, updated_at, payload_json from orchestration_v2_projection_threads"
-            " where archived_at is null and deleted_at is null"
-        ).fetchall()
-        unreadable = 0
-        for row in threads:
-            try:
-                yield from _t3_thread(conn, row, roots, inside, now - RECENT_S)
-            except BAD_DATA:
-                unreadable += 1
-        if unreadable:  # said last, so the other chats still count
-            raise ValueError(f"{unreadable} of {len(threads)} chats")
-
-
-def _t3_thread(
-    conn: sqlite3.Connection, row: tuple[Any, ...], roots: dict[str, str], inside: Callable[[str], bool], since: float
-) -> Iterator[Agent | Note]:
-    thread, project, title, updated, raw = row
-    info = json.loads(raw)
-    folder = info.get("worktreePath") or roots.get(project)
-    if not folder or not inside(folder):
-        return
-    run = conn.execute(
-        "select status, requested_at from orchestration_v2_projection_runs"
-        " where thread_id = ? order by ordinal desc limit 1", (thread,)
-    ).fetchone()
-    running = run is not None and run[0] in _T3_RUNNING
-    if running or not info.get("settledAt"):
-        asked = running and conn.execute(
-            "select 1 from orchestration_v2_projection_runtime_requests where thread_id = ? and status = 'pending'", (thread,)
-        ).fetchone()
-        model = (info.get("modelSelection") or {}).get("model") or "?"
-        state = "waiting" if asked else "working" if running else "open"
-        at = max(_seconds(updated), _seconds(run[1]) if running else 0.0)
-        yield Agent("T3", one_line(title, 60), one_line(model, 40), folder, state, at)
-    if _seconds(updated) < since:
-        return
-    day_before = datetime.fromtimestamp(since - 86400, timezone.utc).isoformat()  # text, so only good for a first cut
-    for created, message in conn.execute(
-        "select created_at, payload_json from orchestration_v2_projection_messages"
-        " where thread_id = ? and created_at >= ? and role = 'assistant'", (thread, day_before)
-    ):
-        if _seconds(created) < since:
-            continue
-        for kind, text in parse_notes(json.loads(message).get("text") or ""):
-            yield Note("T3", one_line(title, 40), kind, text, folder, _seconds(created))
 
 
 def _entries(path: Path) -> Iterator[dict[str, Any]]:

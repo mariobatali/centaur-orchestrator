@@ -36,7 +36,7 @@ class Fakes:
         return next({"version": self.latest[t.id]} for t in updates.TOOLS if t.package and t.package in url)
 
     def __enter__(self):
-        names = {"run": self.run, "fetch": self.fetch, "t3": lambda: [], "running": lambda: set(self.programs), "_tail": lambda _: self.log}
+        names = {"run": self.run, "fetch": self.fetch, "running": lambda: set(self.programs), "_tail": lambda _: self.log}
         self.patches = [patch.object(updates, k, v) for k, v in names.items()]
         for p in self.patches:
             p.start()

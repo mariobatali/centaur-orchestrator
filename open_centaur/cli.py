@@ -45,7 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_brief.add_argument("topic", nargs="?", default="", help="Quoted keywords, or - to read a whole brief from standard input")
     p_brief.add_argument("--repo", help="Name in machine.json or a folder (default: the current repo)")
     p_brief.add_argument("--delegate", action="store_true", help="Only the lines to end a delegate's brief with, if any: recent notes on the repo and the wiki's on the task. Not for judges")
-    p_brief.add_argument("--skip", action="append", default=[], metavar="APP", help="Leave out one app's agents and notes (Tern, T3 or OMP)")
+    p_brief.add_argument("--skip", action="append", default=[], metavar="APP", help="Leave out one app's agents and notes (Tern or OMP)")
 
     p_updates = sub.add_parser("updates", help="Which agent apps are behind, and the phone's download link")
     p_updates.add_argument("--apply", nargs="*", metavar="APP", help="Update claude, codex or agy (default: all that are behind and not in use)")
@@ -99,7 +99,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_route = sub.add_parser("route", help="Resolve deterministic delegate args for a task from core/routes.toml")
     p_route.add_argument("task", help="Task key (quick, scan, plan, build, complex, debate, eyecheck, judge_static, judge_test, verdict)")
-    p_route.add_argument("--runtime", choices=routes.SUPPORTED_RUNTIMES, default="tern", help="Target orchestration protocol (default: tern; t3 is deprecated)")
+    p_route.add_argument("--runtime", choices=routes.SUPPORTED_RUNTIMES, default="tern", help=argparse.SUPPRESS)
     p_route.add_argument("--author", help="Comma-separated author families to exclude (gemini, openai, anthropic)")
     p_route.add_argument("--unavailable", default="", help="Comma-separated unavailable slots/providers/families/models (e.g. opus,astra,codex,claudeAgent)")
     p_route.add_argument("--effort", help="Explicit effort override (checked against slot capabilities and confirm gates)")

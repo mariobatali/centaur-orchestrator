@@ -1,11 +1,11 @@
-"""One-command install and read-only audit across rules, skills, theme and wiki."""
+"""One-command install and read-only audit across rules, skills and wiki."""
 
 from __future__ import annotations
 
 import shutil
 from pathlib import Path
 
-from open_centaur import board, machine, rules, skills, theme, wiki
+from open_centaur import board, machine, rules, skills, wiki
 from open_centaur.paths import detect_profile, get_home, get_profile_dir, get_repo_root, get_workspace_root
 from open_centaur.sys1 import ollama_available
 
@@ -68,13 +68,6 @@ def run_bootstrap(
 
     _step("Global skills (all installed providers)")
     run_step("skills drift", skills.sync_skills, repo_root=r_root, home=home_dir)
-
-    dirs = theme.theme_dirs(prof_dir, home_dir)
-    if dirs is None:
-        _step("T3 Code theme assets (skipped: no profile theme or ~/.t3/userdata)")
-    else:
-        _step(f"T3 Code theme assets ({dirs[1]})")
-        issues.extend(f"theme asset {name}" for name in theme.sync_theme(*dirs, check=check))
 
     print(f"\nOllama (optional for sys1): {'available' if ollama_available() else 'unavailable'}")
 

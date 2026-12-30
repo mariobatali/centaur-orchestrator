@@ -1,4 +1,4 @@
-"""Unit tests for the shared modules: report.Audit, fsutil, theme, skills install errors, sys1 schemas."""
+"""Unit tests for the shared modules: report.Audit, fsutil, skills install errors, sys1 schemas."""
 
 import contextlib
 import io
@@ -9,7 +9,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from open_centaur import cli, fsutil, report, skills, sys1, theme
+from open_centaur import cli, fsutil, report, skills, sys1
 
 
 class AuditTests(unittest.TestCase):
@@ -32,23 +32,6 @@ class FsutilTests(unittest.TestCase):
             fsutil.atomic_write_text(target, "two\n")
             self.assertEqual(target.read_bytes(), b"two\n", "rules files stay LF on Windows")
             self.assertEqual([p.name for p in target.parent.iterdir()], ["rules.md"])
-
-
-class ThemeTests(unittest.TestCase):
-    def test_check_install_check_transitions(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home, profile = Path(tmp) / "home", Path(tmp) / "profile"
-            (profile / "theme").mkdir(parents=True)
-            (profile / "theme" / "a.json").write_text("{}", encoding="utf-8")
-            self.assertIsNone(theme.theme_dirs(profile, home), "no ~/.t3/userdata means skip")
-            (home / ".t3" / "userdata").mkdir(parents=True)
-            src, dst = theme.theme_dirs(profile, home)
-            with contextlib.redirect_stdout(io.StringIO()) as out:
-                self.assertEqual(theme.sync_theme(src, dst, check=True), ["a.json"])
-                self.assertFalse(dst.exists(), "check mode must not write")
-                self.assertEqual(theme.sync_theme(src, dst), [])
-                self.assertEqual(theme.sync_theme(src, dst, check=True), [])
-            self.assertEqual([line.split()[0] for line in out.getvalue().splitlines()], ["OUTDATED", "synced", "current"])
 
 
 class SkillsInstallErrorTests(unittest.TestCase):

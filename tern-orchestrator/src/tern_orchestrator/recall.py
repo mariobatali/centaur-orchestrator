@@ -1,5 +1,4 @@
-"""What earlier work already learned about a delegate's task: the wiki's notes on it, and what agents in T3
-and OMP just noted on the same repo. `cent-orc brief --delegate` finds them; this only asks.
+"""What earlier work already learned about a delegate's task: the wiki's notes on it, and what agents in OMP just noted on the same repo. `cent-orc brief --delegate` finds them; this only asks.
 
 Nice to have, never a reason not to start: without `cent-orc`, or when it is slow or fails, there is nothing.
 """

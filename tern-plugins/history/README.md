@@ -34,8 +34,8 @@ It stores times, model names, session ids and token counts. No prompts, replies 
 | App | Read from |
 |---|---|
 | Claude Code | `~/.claude/projects` |
-| Codex | `~/.codex/sessions` and `archived_sessions` (also `.jsonl.zst`), T3's Codex samples |
-| Antigravity | `conversations/*.db` of the app, the CLI and T3. The older `.pb` chats aren't readable |
+| Codex | `~/.codex/sessions` and `archived_sessions` (also `.jsonl.zst`) |
+| Antigravity | `conversations/*.db` of the app and CLI. The older `.pb` chats aren't readable |
 | OMP | `~/.omp/stats.db`, which OMP updates itself |
 
 ## What the numbers mean
@@ -44,9 +44,7 @@ It stores times, model names, session ids and token counts. No prompts, replies 
   come from LiteLLM's public list, fetched at most daily (the only network request; nothing is sent).
   Older calls are priced at today's list. A model that leaves the list keeps its last price.
 - **Unpriced** calls have no listed price. Their tokens count, their cost doesn't.
-- Counting follows T3 Code's Usage page. Over the same 30 days and time zone, Codex and Antigravity came
-  out the same to the cent (2026-12-24). T3 leaves OMP out, so this page's total is higher.
-- Days are this PC's local days. T3 on a phone uses the phone's time zone.
+- Days follow the computer's local time zone. Calls already in the ledger stay there even when a log source is removed.
 
 ## On a phone
 

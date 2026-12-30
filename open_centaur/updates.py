@@ -1,6 +1,6 @@
 """`cent-orc updates`: which agent apps are behind, and updating the ones that can be updated safely.
 
-An app that updates itself (Tern, T3 Code, an OMP that Tern installed) is only reported: it installs
+An app that updates itself (Tern or its bundled OMP) is only reported: it installs
 when the owner restarts it. A phone can't be reached from here, so it gets the download's address.
 """
 
@@ -22,7 +22,7 @@ from pathlib import Path
 
 BUILDS = "https://build.stencil.so"
 NPM = "https://registry.npmjs.org/{}/latest"
-T3 = "https://api.github.com/repos/pingdotgg/t3code/releases/latest"
+
 
 
 @dataclass
@@ -170,29 +170,6 @@ def omp() -> list[App]:
     return [app]
 
 
-def t3() -> list[App]:
-    if os.name != "nt":
-        return []
-    import winreg
-
-    app = App("t3", "T3 Code")
-    where = r"Software\Microsoft\Windows\CurrentVersion\Uninstall"
-    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, where) as root:
-        for index in range(winreg.QueryInfoKey(root)[0]):
-            with winreg.OpenKey(root, winreg.EnumKey(root, index)) as key:
-                try:
-                    if str(winreg.QueryValueEx(key, "DisplayName")[0]).startswith("T3 Code"):
-                        app.have = str(winreg.QueryValueEx(key, "DisplayVersion")[0])
-                except OSError:
-                    continue
-    if not app.have:
-        return []
-    app.latest = version(fetch(T3)["tag_name"])
-    app.behind = older(app.have, app.latest)
-    app.note = "it installs its update when you quit and reopen it" if app.behind else ""
-    return [app]
-
-
 def tool(spec: Tool) -> list[App]:
     app = App(spec.id, spec.name, version(run([spec.id, "--version"])), can_update=True)
     if spec.package:
@@ -207,7 +184,7 @@ def look() -> list[App]:
     """Every app found here. One that isn't installed is left out, and one that can't be read says so."""
     probes: list[tuple[str, str, Callable[[], list[App]]]] = [("tern", "Tern on this computer", tern)]
     probes += [(t.id, t.name, lambda t=t: tool(t)) for t in TOOLS]
-    probes += [("omp", "OMP", omp), ("t3", "T3 Code", t3)]
+    probes.append(("omp", "OMP", omp))
 
     def one(probe: tuple[str, str, Callable[[], list[App]]]) -> list[App]:
         try:

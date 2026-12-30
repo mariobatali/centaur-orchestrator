@@ -106,7 +106,7 @@
 
   <!-- 3B: Claude -->
   <rect x="786" y="170" width="306" height="68" rx="10" fill="#131c31" stroke="#c084fc" stroke-width="1.4"/>
-  <text x="800" y="189" class="kicker" fill="#c084fc">Claude (claude / claudeAgent)</text>
+  <text x="800" y="189" class="kicker" fill="#c084fc">Claude Code (claude)</text>
   <text x="800" y="208" class="code mono">~/.claude/CLAUDE.md</text>
   <text x="800" y="225" class="muted mono">~/.claude/skills/&lt;6 skills&gt;</text>
 

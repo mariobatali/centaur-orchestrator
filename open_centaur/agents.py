@@ -93,7 +93,6 @@ def find(
     """Agents and notes whose folder is `inside`. Folders that aren't stay unread as far as possible."""
     now, home, found = time.time() if now is None else now, home or Path.home(), Found()
     readers = {
-
         "OMP": lambda: _omp(home / ".omp" / "agent" / "sessions", inside, now),
         "Tern": lambda: _probe(command, cwd or Path.cwd(), inside, now),
     }

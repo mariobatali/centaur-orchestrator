@@ -1,13 +1,13 @@
 # Provider terms and local CLI use
 
-Reviewed 2026-12-29 for one person running Centaur locally with their own accounts. We designed this workflow around documented CLI features. Google explicitly permits this use. For Anthropic and OpenAI, the scripting documentation and the general restrictions below both matter. We cannot guarantee that every plan or workload qualifies.
+Reviewed 2026-12-29 for one person running Centaur locally with their own accounts. We designed this workflow around documented CLI features. Google explicitly permits calling its unmodified CLI as a subagent. For Anthropic and OpenAI, the scripting documentation and the general restrictions below both matter. We cannot guarantee that every plan or workload qualifies.
 
 ## What Centaur runs
 
-The [delegate launcher](../tern-orchestrator/src/tern_orchestrator/providers.py) starts the installed `claude -p`, `codex exec` or `agy -p` command and collects its output. Each CLI handles its own sign-in. Centaur does not offer a separate provider login or extract OAuth tokens from the CLI's credential store.
+The [delegate launcher](../tern-orchestrator/src/tern_orchestrator/providers.py) starts the installed `claude -p`, `codex exec` or `agy -p` command and collects its output. Optional OMP helpers run `omp -p`. For shared work, Centaur can configure hooks and an MCP server for the live board. Each CLI handles its own sign-in. Centaur does not offer a separate provider login or extract OAuth tokens from the CLI's credential store.
 
 - **Environment.** Direct helpers strip the variables listed in `API_KEY_VARS`, including common vendor API keys and `ANTHROPIC_AUTH_TOKEN`. Other environment variables and CLI settings can still supply credentials. OMP can inherit `OPENCODE_API_KEY` when OpenCode is enabled.
-- **Limits.** The router checks reported usage and can wait or select another configured provider. It does not rotate accounts or reset a provider's limits. Missing usage data and parallel work can make estimates inaccurate.
+- **Limits.** The [status checks](../tern-orchestrator/src/tern_orchestrator/server.py) use CLI commands and local records, including Codex session logs. The router can select another configured provider or block a dispatch. It does not rotate accounts or reset a provider's limits. Missing usage data and parallel work can make estimates inaccurate.
 - **Permissions.** Claude and Antigravity write helpers use auto mode. Codex runs in a read-only or workspace-write sandbox with escalation disabled. OMP write helpers automatically approve their enabled tools, including shell commands. Review the repository, hooks and local settings before delegating.
 
 ## What the providers say

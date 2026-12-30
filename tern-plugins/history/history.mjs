@@ -4,7 +4,6 @@
 //
 //   node history.mjs DIR                          update DIR/ledger.db, then DIR/summary.json
 //   node history.mjs DIR --custom FROM TO         read DIR/ledger.db, write DIR/custom.json + custom PNGs
-//
 
 import fs from 'node:fs';
 import os from 'node:os';
@@ -330,7 +329,6 @@ const stampOf = (f) => { try { const s = fs.statSync(f); return s.size ? `${s.si
 
 export function sources(home = os.homedir()) {
 	const agy = ['antigravity', 'antigravity-cli', 'antigravity-ide'].map((d) => path.join(home, '.gemini', d));
-
 	return {
 		claude: [path.join(home, '.claude', 'projects')],
 		codex: [path.join(home, '.codex', 'sessions'), path.join(home, '.codex', 'archived_sessions')],
